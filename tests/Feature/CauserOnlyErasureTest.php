@@ -870,3 +870,58 @@ it('matches a top-level credential with an uppercase UUID and a unicode-escaped 
         ->and($rawProperties)->not->toContain($keyPublicId)
         ->and(preg_match('/"ip"\s*:\s*"erased"/', $rawProperties))->toBe(1);
 });
+
+it('matches a top-level credential when a letter in the key is JSON-escaped', function (): void {
+    $keyPublicId = (string) Str::uuid();
+    $activityId = seedCausedActivity('project', '7', '1', [], [
+        'attributes' => ['note' => 'Ada'],
+    ]);
+
+    // `\u0069` is `i`: key-name LIKE fragments miss this; the UUID value must select the row.
+    DB::table('activity_log')->where('id', $activityId)->update([
+        'properties' => '{"api_key_\\u0069d":"'.$keyPublicId.'","ip":"203.0.113.9"}',
+    ]);
+
+    $report = app(AuditEraser::class)->erase(
+        userId: '99',
+        userPublicId: (string) Str::uuid(),
+        mode: AuditEraser::ANONYMISE,
+        publicIds: [$keyPublicId],
+        identifiers: ['Ada'],
+    );
+
+    expect($report->changed())->toBe(1)
+        ->and(erasedActivityJson($activityId, 'attribute_changes'))->toEqual([
+            'attributes' => ['note' => 'erased'],
+        ])
+        ->and((string) DB::table('activity_log')->where('id', $activityId)->value('properties'))
+        ->not->toContain($keyPublicId);
+});
+
+it('matches a top-level creator link when a letter in the key is JSON-escaped', function (): void {
+    $creatorPublicId = (string) Str::uuid();
+    $activityId = seedCausedActivity('project', '7', '1', [], [
+        'attributes' => ['note' => 'Ada'],
+    ]);
+
+    // `\u0063` is `c` in `created_by`.
+    DB::table('activity_log')->where('id', $activityId)->update([
+        'properties' => '{"api_key_\\u0063reated_by":"'.$creatorPublicId.'","email":"someone-else@example.test"}',
+    ]);
+
+    $report = app(AuditEraser::class)->erase(
+        userId: '99',
+        userPublicId: $creatorPublicId,
+        mode: AuditEraser::ANONYMISE,
+        identifiers: ['Ada'],
+    );
+
+    expect($report->changed())->toBe(1)
+        ->and(erasedActivityJson($activityId, 'attribute_changes'))->toEqual([
+            'attributes' => ['note' => 'erased'],
+        ])
+        ->and((string) DB::table('activity_log')->where('id', $activityId)->value('description'))
+        ->toBe('Project updated')
+        ->and((string) DB::table('activity_log')->where('id', $activityId)->value('properties'))
+        ->toContain('someone-else@example.test');
+});

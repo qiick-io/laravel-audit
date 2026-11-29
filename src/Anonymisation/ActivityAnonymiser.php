@@ -154,23 +154,17 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
                 }
 
                 if ($publicIds !== []) {
-                    // Morph id columns, plus a portable text contains on the
-                    // UUID. JSON path operators abort on PostgreSQL when a
-                    // sibling key holds `\u0000`; ownership is re-checked in
-                    // PHP with rawJsonHasPublicId so odd keys stay safe.
+                    // Morph id columns, plus every row that has properties.
+                    // Never prefilter on raw key-name text: JSON may escape any
+                    // letter (`api_key_\u0069d`) so LIKE cannot be a sound
+                    // superset. JSON path operators abort on PostgreSQL when a
+                    // sibling key holds `\u0000`. Ownership is decided only in
+                    // PHP after propertiesMap() (top-level decoded keys).
                     foreach ([$subjectIdColumn, $causerIdColumn] as $selector) {
                         $query->orWhereIn(new LowercaseAuditColumnExpression($selector), $publicIds);
                     }
 
-                    // Key-name needles (not UUIDs): case-sensitive LIKE on the
-                    // UUID fails on server engines when attribution is stored
-                    // uppercase. `%api%key_id%` also matches a stored
-                    // `api\u005fkey_id` escape without engine-specific `\`
-                    // LIKE escaping. Ownership checks the decoded top-level
-                    // value case-insensitively in PHP.
-                    $query
-                        ->orWhere('properties', 'like', '%api%key_id%')
-                        ->orWhere('properties', 'like', '%api%key_created_by%');
+                    $query->orWhereNotNull('properties');
                 }
             });
 
