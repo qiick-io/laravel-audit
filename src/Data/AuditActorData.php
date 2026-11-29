@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Qiick\Audit\Contracts;
+namespace Qiick\Audit\Data;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Str;
@@ -10,17 +10,19 @@ use InvalidArgumentException;
 
 /**
  * Who acted, as bound by the server after it verified a credential; never
- * request input (design §4).
+ * request input.
  *
  * The ids it carries leave the database in `properties`, so they are public
- * ids only (C13, A6): `apiKeyId` and `oauthClientId` are UUIDs and
- * `apiKeyCreatedBy` is the creator's public id, never an internal bigint.
+ * ids only: `apiKeyId` and `oauthClientId` are UUIDs and `apiKeyCreatedBy` is
+ * the creator's public id, never an internal bigint.
  *
  * @api
  */
-// @pest-arch-ignore-next-line — design §4: readonly value object under Contracts/, not an interface
-final readonly class AuditActor
+final readonly class AuditActorData
 {
+    /** The nil UUID is never a public key a product can show. */
+    private const string NIL_UUID = '00000000-0000-0000-0000-000000000000';
+
     public ?string $apiKeyId;
 
     public ?string $oauthClientId;
@@ -50,7 +52,8 @@ final readonly class AuditActor
     }
 
     /**
-     * The ActorKind values of qiick/laravel-access (design §3.1).
+     * Actor kinds shared with qiick/laravel-access, so a row can be read by
+     * both packages without translating the value.
      *
      * @return list<string>
      */
@@ -73,7 +76,7 @@ final readonly class AuditActor
 
         $uuid = strtolower($uuid);
 
-        if (! Str::isUuid($uuid) || $uuid === '00000000-0000-0000-0000-000000000000') {
+        if (! Str::isUuid($uuid) || $uuid === self::NIL_UUID) {
             throw new InvalidArgumentException($message);
         }
 

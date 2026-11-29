@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Qiick\Audit\Support;
+namespace Qiick\Audit\Services;
 
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Query\Builder;
@@ -11,23 +11,22 @@ use InvalidArgumentException;
 use Qiick\Audit\Models\Activity;
 
 /**
- * Deletes activity rows past their retention floor (Luca, 2026-11-23, design
- * §10): rows outside the security logs after `audit.retention_days` (365),
- * rows of the security logs (`audit.security_log_names`: auth, security,
- * access, api-keys) after `audit.security_retention_days` (730).
+ * Deletes activity rows past their retention floor, a privacy obligation the
+ * maintainer set on 2026-11-23: rows outside the security logs after
+ * `audit.retention_days` and rows of the security logs
+ * (`audit.security_log_names`) after `audit.security_retention_days`.
  *
- * Every deleting path goes through here (audit:purge and Spatie's
- * activitylog:clean, through the package's clean action), so no path deletes
- * a row younger than its floor: a shorter age asked by a caller is raised to
- * the floor. Each pass deletes in chunks of `audit.purge.chunk_size` ids, so
- * no statement locks the whole table; the ids are read first because MySQL
- * refuses a DELETE whose subquery reads the same table. Two purges may
- * overlap (the scheduler prevents it, a manual run may not): deletes are
- * idempotent and recheck the cutoff, so the floors hold either way.
+ * Every deleting path goes through here (`audit:purge` and Spatie's
+ * activitylog:clean through the package's clean action), so a caller asking
+ * for a shorter age cannot purge below a floor. Each pass deletes in chunks
+ * of `audit.purge.chunk_size` ids, read first because MySQL refuses a DELETE
+ * whose subquery reads the same table. Two purges may overlap (the scheduler
+ * prevents it, a manual run may not): every delete is idempotent and checks
+ * the cutoff again, so the floors hold either way.
  *
  * @internal
  */
-final readonly class RetentionPurger
+final readonly class RetentionPurgeService
 {
     private function __construct(
         public int $retentionDays,
@@ -56,8 +55,8 @@ final readonly class RetentionPurger
     }
 
     /**
-     * A log name as the package stores it (LogActivityAction): trimmed and
-     * lower-cased, so `Auth` and `auth` are one log on every engine.
+     * A log name as the package stores it: trimmed and lower-cased, so `Auth`
+     * and `auth` are one log on every engine.
      */
     public static function normaliseLogName(string $logName): string
     {
@@ -133,10 +132,9 @@ final readonly class RetentionPurger
         $lastId = null;
 
         do {
-            // From the writer: a lagging read replica would keep returning rows
-            // already deleted. Each chunk also starts after the last id read, so
-            // a snapshot that still shows rows another session deleted (MySQL
-            // REPEATABLE READ) cannot make the loop read them again.
+            // From the writer: a lagging read replica could keep returning rows
+            // already deleted. Starting after the last id also stops a repeatable
+            // read snapshot from re-reading rows another session deleted.
             $query = $connection->table($table)->useWritePdo()->where('created_at', '<', $storedCutoff);
             $scopeToLogs($query);
             $ids = $query->when($lastId !== null, fn (Builder $chunkQuery) => $chunkQuery->where('id', '>', $lastId))

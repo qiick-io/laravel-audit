@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Qiick\Audit\Support;
+namespace Qiick\Audit\Services;
 
 use LogicException;
 use Qiick\Audit\Models\Activity;
@@ -11,15 +11,15 @@ use Spatie\Activitylog\Support\ActivityLogger as SpatieActivityLogger;
 /**
  * Spatie's logger, bound in its place by the package provider.
  *
- * Spatie decides whether a causer is already set by reading
- * getAttribute('causer_id') (Support/ActivityLogger.php:229), the one
- * hard-coded morph column on its write path. With `audit.columns` renamed
- * (design §6.3, externa 1.x) that read would always see null and replace a
- * set causer with the default one; this logger reads the configured column.
+ * Spatie decides whether a causer is already set by reading a hard-coded
+ * `causer_id` attribute. When `audit.columns` renames that column (a product
+ * adopting the package on an older table), the read would always see null
+ * and replace an already chosen causer with the default one; this logger
+ * reads the configured column instead.
  *
  * @internal
  */
-class ActivityLogger extends SpatieActivityLogger
+class ActivityLoggerService extends SpatieActivityLogger
 {
     protected function useDefaultCauserIfNoneWasGiven(): void
     {

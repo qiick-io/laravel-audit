@@ -4,6 +4,40 @@ This package is **pre-release** (`0.x`). Breaking changes are allowed between
 minor versions while the major is `0`, and each break is recorded here before a
 tagged release.
 
+## From 0.1.0-beta.2
+
+No schema change. One config key is renamed; the other changes are renames.
+The old class and interface names are aliases of the new ones (the same
+types), so existing type hints, bindings and implementations keep working;
+their removal will be recorded here before the release that removes them.
+
+- **Config.** Rename `audit.user_agent_max` to `audit.user_agent_max_length`
+  in a published `config/audit.php`. Boot stops while the old key is present,
+  so the rename cannot be missed.
+- **Services (internal).** `Qiick\Audit\Support\ActivityAttributor` is
+  `Qiick\Audit\Services\ActivityAttributionService`,
+  `Support\ActivityLogger` is `Services\ActivityLoggerService`,
+  `Support\RetentionPurger` is `Services\RetentionPurgeService`,
+  `Support\SecretAttributeFloor` is `Services\SecretAttributeFloorService`,
+  and `Support\AuditCommitService` is `Services\AuditCommitService`.
+- **Value objects.** `Qiick\Audit\Contracts\AuditActor` is
+  `Qiick\Audit\Data\AuditActorData`, `Contracts\AnonymisationReport` is
+  `Data\AnonymisationReportData`, `Contracts\MorphRef` is
+  `Data\MorphReferenceData`, and `Contracts\ErasureSubject` is
+  `Data\ErasureSubjectData`. The constructors and properties are unchanged.
+- **Contracts.** `Qiick\Audit\Contracts\AuditActorResolver` is
+  `AuditActorResolverContract`, `Contracts\OrganisationResolver` is
+  `OrganisationResolverContract`, and `FleetAuditAnonymiserContract` is
+  `AuditAnonymiserContract`. Bind a product resolver or anonymiser under
+  either name: each canonical name falls back to its 0.x binding, and the
+  package resolves the canonical names. `AuditAnonymiser` stays a separate,
+  deprecated interface for direct `anonymise()` calls, and
+  `app(AuditAnonymiser::class)` still returns that binding.
+- **Traits.** `LogsActivity`, `CausesActivity` and `HasActivity` now use
+  `LogsActivityTrait`, `CausesActivityTrait` and `HasActivityTrait`.
+  Models using the old names keep working; new code should use the suffixed
+  names.
+
 ## From 0.1.0-beta.1 to 0.1.0-beta.2
 
 No schema change: the `activity_log` migration is unchanged, so no database
@@ -13,7 +47,7 @@ refresh is needed.
   product's erasure orchestrator instead of `AuditAnonymiser::anonymise()`
   (step 7 of "Adopting the package in a product" below), and listen to
   `SubjectErasedEvent` (counts only) for reporting. A product that bound its
-  own `AuditAnonymiser` implements `FleetAuditAnonymiserContract` first.
+  own `AuditAnonymiser` implements `AuditAnonymiserContract` first.
 - **Deploy.** Add `php artisan audit:check` after `migrate`.
 - **Config.** An older published `config/audit.php` keeps working: missing
   nested keys take the package defaults. A `purge`, `migrations` or `columns`
@@ -89,9 +123,9 @@ For excubia-app, signaculum-core and instituta-core (design §6.1). externa
    the package fills `activity_model` and `actions.log_activity`. A product
    model or action must extend `Qiick\Audit\Models\Activity` /
    `Qiick\Audit\Actions\LogActivityAction`, or boot fails.
-3. Replace `LogsApplicationActivityTrait` with `Qiick\Audit\Concerns\LogsActivity`,
-   and Spatie's `CausesActivity` / `HasActivity` with the package traits of
-   the same name.
+3. Replace `LogsApplicationActivityTrait` with `Qiick\Audit\Concerns\LogsActivityTrait`,
+   and Spatie's `CausesActivity` / `HasActivity` with the package traits
+   `CausesActivityTrait` / `HasActivityTrait`.
    Per-model `logExcept()` lists of secrets can go: the floor covers
    `encrypted*` / `hashed` casts and `audit.sensitive_attributes`.
 4. Remove the `Activity::beforeLogging` blocks that add `ip`, `user_agent`,
@@ -100,7 +134,7 @@ For excubia-app, signaculum-core and instituta-core (design §6.1). externa
 5. In the API key or OAuth middleware, once the credential is verified, call
    `AuditContext::bindCredential()` with the owner principal as causer and the
    key's public UUID, prefix and creator's public id.
-6. Bind `Qiick\Audit\Contracts\OrganisationResolver` to the product's
+6. Bind `Qiick\Audit\Contracts\OrganisationResolverContract` to the product's
    resolver: the organisation of the current team context, never a user's
    first membership.
 7. Call `Qiick\Audit\Erasure\AuditEraser` from the product orchestrator with
@@ -108,7 +142,7 @@ For excubia-app, signaculum-core and instituta-core (design §6.1). externa
    eraser joins any transaction on the activity model's connection. Update
    fleet erasure listeners to use the counts-only `SubjectErasedEvent`. If the
    product replaces `AuditAnonymiser`, its binding must implement
-   `FleetAuditAnonymiserContract` before switching to `AuditEraser`.
+   `AuditAnonymiserContract` before switching to `AuditEraser`.
    A legacy-only binding makes fleet calls fail closed before any write or
    event, including dry runs. Direct `AuditAnonymiser::anonymise()` calls
    still use that binding.

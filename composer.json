@@ -54,7 +54,10 @@
     "autoload": {
         "psr-4": {
             "Qiick\\Audit\\": "src/"
-        }
+        },
+        "files": [
+            "aliases.php"
+        ]
     },
     "autoload-dev": {
         "psr-4": {

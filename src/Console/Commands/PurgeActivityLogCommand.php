@@ -7,12 +7,12 @@ namespace Qiick\Audit\Console\Commands;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use InvalidArgumentException;
-use Qiick\Audit\Support\RetentionPurger;
+use Qiick\Audit\Services\RetentionPurgeService;
 
 /**
  * The retention purge (Luca, 2026-11-23, design §10), scheduled daily by the
  * provider: two passes on `created_at`, so the two floors can never be
- * conflated (RetentionPurger):
+ * conflated (RetentionPurgeService):
  * 1. rows outside the security logs (`log_name IS NULL OR log_name NOT IN
  *    audit.security_log_names`) older than `audit.retention_days` (365);
  * 2. rows of the security logs older than `audit.security_retention_days`
@@ -29,7 +29,7 @@ final class PurgeActivityLogCommand extends Command
     public function handle(ConfigRepository $config): int
     {
         try {
-            $purger = RetentionPurger::fromConfig($config);
+            $purger = RetentionPurgeService::fromConfig($config);
         } catch (InvalidArgumentException $invalidConfiguration) {
             $this->error($invalidConfiguration->getMessage());
 

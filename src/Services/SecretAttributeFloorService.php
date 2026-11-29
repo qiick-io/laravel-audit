@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Qiick\Audit\Support;
+namespace Qiick\Audit\Services;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\Relation;
@@ -17,27 +17,27 @@ use Spatie\Activitylog\Support\ChangeDetector;
  *
  * A secret value never reaches the log, but the fact that it changed does:
  * its value becomes `[redacted]` and the key stays, so "the password changed"
- * or "two-factor was confirmed" is still recorded (OWASP Logging; review B5).
+ * or "two-factor was confirmed" is still recorded without the value itself.
  *
  * A value is secret when:
  * - the model that owns the attribute casts it as encrypted* or hashed;
  * - its name, normalised (lower case, no `_ - .` or whitespace), equals a
- *   floor name: the built-in list, `audit.sensitive_attributes`;
+ *   floor name: the built-in list or `audit.sensitive_attributes`;
  * - its name contains a secret part (`password`, `token`, …) or a part from
  *   `audit.sensitive_parts`, unless the name or cast says the value is a
- *   moment, a flag or a count (`two_factor_confirmed_at`, a `datetime`,
- *   `boolean` or `integer` cast), which is not a secret itself.
+ *   moment, a flag or a count, which is not a secret itself.
  *
  * It covers every path Spatie can log: JSON paths (`settings->secret`),
  * relation paths (`owner.password`, checked on the related model through
  * relation methods typed as a Relation, never by calling another method),
  * and keys nested at any depth in a logged JSON value. A path that names a
  * relation, or goes through a segment that is not one, is not logged at all,
- * nor is any value that holds a model (review B1).
+ * nor is any value that holds a model, because serialising it would expose
+ * the related model's decrypted secrets.
  *
  * @internal
  */
-final class SecretAttributeFloor
+final class SecretAttributeFloorService
 {
     /** What a secret value is replaced with. */
     public const string REDACTED = '[redacted]';
@@ -59,9 +59,9 @@ final class SecretAttributeFloor
     }
 
     /**
-     * Parts of a name that make it secret wherever they appear (review B4).
-     * Short abbreviations (`pass`, `pin`) are exact names instead, or they
-     * would match `passport` or `shipping`.
+     * Parts of a name that make it secret wherever they appear. Short
+     * abbreviations (`pass`, `pin`) are exact names instead, or they would
+     * match `passport` or `shipping`.
      *
      * @return list<string>
      */
@@ -190,7 +190,7 @@ final class SecretAttributeFloor
     /**
      * Spatie's resolved values without the values that hold a model (a
      * relation logged by name, `owner.owner`): their toArray() would carry
-     * the related model's secrets, decrypted (review B1).
+     * the related model's secrets, decrypted.
      *
      * @param  array<array-key, mixed>  $changes  attribute path => value
      * @return array<array-key, mixed>
@@ -213,32 +213,37 @@ final class SecretAttributeFloor
         $redactedChanges = [];
 
         foreach ($attributeChanges as $section => $valuesByPath) {
-            if (! is_array($valuesByPath)) {
-                $redactedChanges[$section] = $this->redactNestedKeys($valuesByPath);
-
-                continue;
-            }
-
-            $redactedSection = [];
-
-            foreach ($valuesByPath as $attributePath => $value) {
-                $isSecret = is_string($attributePath) && ($subject instanceof Model
-                    ? $this->isSecret($subject, $attributePath)
-                    : $this->namesAFloorKey(explode('.', str_replace('->', '.', $attributePath))));
-
-                $redactedSection[$attributePath] = $isSecret ? self::REDACTED : $this->redactNestedKeys($value);
-            }
-
-            $redactedChanges[$section] = $redactedSection;
+            $redactedChanges[$section] = is_array($valuesByPath)
+                ? $this->redactChangePaths($valuesByPath, $subject)
+                : $this->redactNestedKeys($valuesByPath);
         }
 
         return $redactedChanges;
     }
 
+    /**
+     * @param  array<array-key, mixed>  $valuesByPath
+     * @return array<array-key, mixed>
+     */
+    private function redactChangePaths(array $valuesByPath, mixed $subject): array
+    {
+        $redactedSection = [];
+
+        foreach ($valuesByPath as $attributePath => $value) {
+            $isSecret = is_string($attributePath) && ($subject instanceof Model
+                ? $this->isSecret($subject, $attributePath)
+                : $this->namesAFloorKey(explode('.', str_replace('->', '.', $attributePath))));
+
+            $redactedSection[$attributePath] = $isSecret ? self::REDACTED : $this->redactNestedKeys($value);
+        }
+
+        return $redactedSection;
+    }
+
     private function redactNestedKeys(mixed $value): mixed
     {
-        // Collections, array objects and value objects reach the log as
-        // their JSON form, so they are redacted in that form.
+        // Collections, array objects and value objects reach the log as their
+        // JSON form, so they are redacted in that form.
         if (is_object($value)) {
             $value = json_decode(json_encode($value, JSON_THROW_ON_ERROR), true, flags: JSON_THROW_ON_ERROR);
         }
@@ -259,10 +264,10 @@ final class SecretAttributeFloor
     }
 
     /**
-     * A name is on the floor when, normalised, it equals a floor name, or
-     * when it contains a secret part and is not the name of a moment, a flag
-     * or a count (review B5: `two_factor_confirmed_at` records who turned
-     * two-factor on, and its value is a time, not a secret).
+     * A name is on the floor when, normalised, it equals a floor name, or when
+     * it contains a secret part and is not the name of a moment, a flag or a
+     * count (`two_factor_confirmed_at` records who enabled it, and its value
+     * is a time, not a secret).
      */
     private function isFloorName(string $name, ?string $castType = null): bool
     {
@@ -401,9 +406,9 @@ final class SecretAttributeFloor
     }
 
     /**
-     * A column name that resolves to a relation method logs the related
-     * model whole. Only a method whose declared return type is a Relation
-     * counts, so no model method is called to find out.
+     * A column name that resolves to a relation method logs the related model
+     * whole. Only a method whose declared return type is a Relation counts, so
+     * no model method is called to find out.
      */
     private function namesARelation(Model $model, string $column): bool
     {
@@ -414,7 +419,7 @@ final class SecretAttributeFloor
      * The relation method a path segment names (Spatie's own lookup: as
      * written, snake_case or camelCase), when its declared return type is a
      * Relation. Only such a method is ever called: an untyped or other method
-     * (`delete`, `touch`, `replicate`) is never run to find out (review B3).
+     * (`delete`, `touch`, `replicate`) is never run to find out.
      */
     private static function typedRelationMethod(Model $model, string $segment): ?string
     {

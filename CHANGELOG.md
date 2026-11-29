@@ -8,6 +8,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `blank_line_before_statement` in `pint.json`, so the fleet blank-line rule
+  is enforced by the formatter instead of being left to review.
+- The 0.x names of every renamed class and interface stay as `class_alias()`
+  aliases (`aliases.php`, loaded by Composer), so they are the same types as
+  the canonical names: old type hints, `instanceof` checks and beta.2
+  anonymiser signatures keep working. The renamed traits keep their old names
+  as wrappers. New code should use the canonical names.
+
+### Changed
+
+- **Breaking before 1.0:** the published config key `audit.user_agent_max` is
+  now `audit.user_agent_max_length`, which names the unit. Boot stops with a
+  message naming both keys while a published config still has the old one, so
+  a changed length is never silently replaced by the default.
+- Public names now follow the fleet role suffixes, with no behaviour change.
+  `Support/` classes moved to `Services/` (`ActivityAttributionService`,
+  `ActivityLoggerService`, `AuditCommitService`, `RetentionPurgeService` and
+  `SecretAttributeFloorService`); the value objects moved from `Contracts/`
+  to `Data/` (`AuditActorData`, `AnonymisationReportData`,
+  `MorphReferenceData` and `ErasureSubjectData`); interfaces gained
+  `Contract`; and the three Spatie-compatible traits gained `Trait`.
+- `AuditAnonymiser` is unified under `AuditAnonymiserContract`: the new
+  contract extends the old interface so an existing product anonymiser keeps
+  its binding. `FleetAuditAnonymiserContract` is now an alias of it.
+  `AuditEraser` is built with the `AuditAnonymiserContract` binding, which
+  falls back to the `AuditAnonymiser` binding, so a product anonymiser bound
+  under either name is the one fleet erasure runs.
+- The service provider's `register()` and `boot()` are split into one private
+  method per feature. `ActivityAnonymiser::scrubRows()` is split into query
+  and per-row helpers so the scan can be read and tested in pieces. Comments
+  moved with the code they describe.
+
 ## [0.1.0-beta.2] - 2026-11-27
 
 Second pre-release, the 1.0 release candidate contract: what freezes at

@@ -8,14 +8,14 @@ use Qiick\Access\Contracts\ActorContext;
 use Qiick\Access\Contracts\ActorKind;
 use Qiick\Access\Contracts\ActorResolver;
 use Qiick\Audit\AuditContext;
-use Qiick\Audit\Contracts\AuditActor;
-use Qiick\Audit\Contracts\AuditActorResolver;
+use Qiick\Audit\Contracts\AuditActorResolverContract;
+use Qiick\Audit\Data\AuditActorData;
 use Qiick\Audit\Resolvers\RequestAttributeActorResolver;
 use Qiick\Audit\Tests\Support\CreatesKeyedRecordTables;
 use Qiick\Audit\Tests\Support\Models\AuthenticatableRecord;
 
 /*
- * The default AuditActorResolver (design §4): a bound credential wins; else
+ * The default AuditActorResolverContract (design §4): a bound credential wins; else
  * the signed-in user is the causer, and actor_kind comes from laravel-access's
  * ActorContext when that package is installed (a suggest).
  */
@@ -39,12 +39,12 @@ function accessResolverReturning(ActorContext $context): ActorResolver
     };
 }
 
-it('is the default AuditActorResolver', function (): void {
-    expect(app(AuditActorResolver::class))->toBeInstanceOf(RequestAttributeActorResolver::class);
+it('is the default AuditActorResolverContract', function (): void {
+    expect(app(AuditActorResolverContract::class))->toBeInstanceOf(RequestAttributeActorResolver::class);
 });
 
 it('is unattended without a user, a credential or laravel-access', function (): void {
-    $actor = app(AuditActorResolver::class)->current();
+    $actor = app(AuditActorResolverContract::class)->current();
 
     expect($actor->actorKind)->toBe('unattended')
         ->and($actor->causer)->toBeNull();
@@ -54,7 +54,7 @@ it('makes the signed-in user a web session causer without laravel-access', funct
     $user = AuthenticatableRecord::query()->create(['name' => 'web']);
     $this->actingAs($user);
 
-    $actor = app(AuditActorResolver::class)->current();
+    $actor = app(AuditActorResolverContract::class)->current();
 
     expect($actor->actorKind)->toBe('web_session')
         ->and($actor->causer?->is($user))->toBeTrue();
@@ -62,10 +62,10 @@ it('makes the signed-in user a web session causer without laravel-access', funct
 
 it('returns the bound credential first', function (): void {
     $this->actingAs(AuthenticatableRecord::query()->create(['name' => 'web']));
-    $credential = new AuditActor(new AuthenticatableRecord, 'api_key', '0193a3b0-7c1d-7000-8000-000000000001');
+    $credential = new AuditActorData(new AuthenticatableRecord, 'api_key', '0193a3b0-7c1d-7000-8000-000000000001');
     AuditContext::bindCredential($credential);
 
-    expect(app(AuditActorResolver::class)->current())->toBe($credential);
+    expect(app(AuditActorResolverContract::class)->current())->toBe($credential);
 });
 
 it('takes actor_kind and the causer from laravel-access when it is installed', function (ActorKind $actorKind): void {
@@ -73,7 +73,7 @@ it('takes actor_kind and the causer from laravel-access when it is installed', f
     $this->actingAs(AuthenticatableRecord::query()->create(['name' => 'guard user']));
     app()->instance(ActorResolver::class, accessResolverReturning(new ActorContext($actorKind, $accessUser)));
 
-    $actor = app(AuditActorResolver::class)->current();
+    $actor = app(AuditActorResolverContract::class)->current();
 
     expect($actor->actorKind)->toBe($actorKind->value)
         ->and($actor->causer?->is($accessUser))->toBeTrue();
@@ -83,7 +83,7 @@ it('has no causer when laravel-access has no user', function (): void {
     $this->actingAs(AuthenticatableRecord::query()->create(['name' => 'guard user']));
     app()->instance(ActorResolver::class, accessResolverReturning(new ActorContext(ActorKind::Unattended, null)));
 
-    $actor = app(AuditActorResolver::class)->current();
+    $actor = app(AuditActorResolverContract::class)->current();
 
     expect($actor->actorKind)->toBe('unattended')
         ->and($actor->causer)->toBeNull();
@@ -100,7 +100,7 @@ it('refuses a laravel-access resolver that does not return an ActorContext', fun
         }
     });
 
-    expect(fn () => app(AuditActorResolver::class)->current())
+    expect(fn () => app(AuditActorResolverContract::class)->current())
         ->toThrow(LogicException::class, 'The laravel-access ActorResolver must return an ActorContext with an ActorKind.');
 })->with([
     'null' => [null],
@@ -111,7 +111,7 @@ it('refuses a laravel-access resolver that does not return an ActorContext', fun
 it('ignores a signed-in user that is not an Eloquent model', function (): void {
     $this->actingAs(new GenericUser(['id' => 5]));
 
-    $actor = app(AuditActorResolver::class)->current();
+    $actor = app(AuditActorResolverContract::class)->current();
 
     expect($actor->actorKind)->toBe('web_session')
         ->and($actor->causer)->toBeNull();
@@ -120,7 +120,7 @@ it('ignores a signed-in user that is not an Eloquent model', function (): void {
 it('refuses a laravel-access binding that is not a resolver', function (mixed $binding): void {
     app()->instance(ActorResolver::class, $binding);
 
-    expect(fn () => app(AuditActorResolver::class)->current())
+    expect(fn () => app(AuditActorResolverContract::class)->current())
         ->toThrow(LogicException::class, 'The laravel-access ActorResolver must return an ActorContext with an ActorKind.');
 })->with([
     'object without current()' => [new stdClass],
@@ -132,7 +132,7 @@ it('ignores a laravel-access user that is not an Eloquent model', function (): v
         new ActorContext(ActorKind::WebSession, new GenericUser(['id' => 5])),
     ));
 
-    $actor = app(AuditActorResolver::class)->current();
+    $actor = app(AuditActorResolverContract::class)->current();
 
     expect($actor->actorKind)->toBe('web_session')
         ->and($actor->causer)->toBeNull();

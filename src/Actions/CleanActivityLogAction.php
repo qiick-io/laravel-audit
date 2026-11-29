@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Qiick\Audit\Actions;
 
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
-use Qiick\Audit\Support\RetentionPurger;
+use Qiick\Audit\Services\RetentionPurgeService;
 use Spatie\Activitylog\Actions\CleanActivityLogAction as SpatieCleanActivityLogAction;
 
 /**
@@ -22,7 +22,7 @@ class CleanActivityLogAction extends SpatieCleanActivityLogAction
 {
     public function execute(int $maxAgeInDays, ?string $logName = null): int
     {
-        $deletedRows = RetentionPurger::fromConfig(app(ConfigRepository::class))->purge($maxAgeInDays, $logName);
+        $deletedRows = RetentionPurgeService::fromConfig(app(ConfigRepository::class))->purge($maxAgeInDays, $logName);
 
         return $deletedRows['general'] + $deletedRows['security'];
     }

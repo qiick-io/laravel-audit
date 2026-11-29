@@ -5,7 +5,7 @@ declare(strict_types=1);
 /*
  * qiick/laravel-audit configuration (design §4, retention §10).
  *
- * The package also merges its defaults into Spatie's `activitylog` key, so
+ * The package merges its defaults into Spatie's `activitylog` key, so
  * Spatie keeps reading its own configuration.
  */
 return [
@@ -46,14 +46,14 @@ return [
     'erasure_tombstone' => 'erased',
 
     /* The user agent stored in `properties.user_agent` is cut to this length. */
-    'user_agent_max' => 512,
+    'user_agent_max_length' => 512,
 
     /*
-     * Retention (Luca, 2026-11-23): every log is kept 365 days, the security
-     * logs 730 days. Which logs hold security events is a list (Team Leader
-     * bot, 2026-11-24, applying Luca's "security events two years"); log
-     * names compare in lower case. The daily `audit:purge` deletes in two chunked passes so
-     * the two floors cannot be conflated. retention_days also feeds Spatie's
+     * Retention: general logs are kept 365 days and security logs 730 days,
+     * because security events must remain available for two years. The list
+     * below selects those logs; names compare in lower case. The daily
+     * `audit:purge` deletes in two chunked passes so the two floors cannot be
+     * conflated. retention_days also feeds Spatie's
      * activitylog.clean_after_days, and Spatie's activitylog:clean goes
      * through the same two floors (the package's clean action).
      */
