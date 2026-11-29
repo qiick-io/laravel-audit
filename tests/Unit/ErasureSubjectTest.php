@@ -70,6 +70,7 @@ it('refuses an erasure subject that could not be erased cleanly', function (arra
     'blank identifier' => [[new MorphRef('user', '1')], 'erased-1', ['  '], 'An identifier must be a non-empty string.'],
     'non-string identifier' => [[new MorphRef('user', '1')], 'erased-1', [42], 'An identifier must be a non-empty string.'],
     'tombstone contains an identifier' => [[new MorphRef('user', '1')], 'erased-ada', ['ADA'], 'The tombstone must not contain an identifier, or erasure would never settle.'],
+    'tombstone contains a URL-encoded form' => [[new MorphRef('user', '1')], 'Ada%20Lovelace!', ['Ada Lovelace'], 'The tombstone must not contain an identifier, or erasure would never settle.'],
 ]);
 
 it('reports the anonymised row count', function (): void {
