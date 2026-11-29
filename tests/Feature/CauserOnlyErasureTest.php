@@ -813,3 +813,60 @@ it('scrubs an exact international mailbox after NFC', function (): void {
         ->and($report->stores['cleartext:activity_log.causer_id']['kept'] ?? null)->toBe(1)
         ->and($report->stores['cleartext:activity_log.subject_id']['kept'] ?? null)->toBe(0);
 });
+
+it('does not claim ownership from a nested api_key_id', function (): void {
+    $keyPublicId = (string) Str::uuid();
+    $activityId = seedCausedActivity('project', '7', '1', [
+        'name' => 'Shop',
+        'email' => 'shop@example.test',
+        'context' => ['api_key_id' => $keyPublicId],
+    ], [
+        'attributes' => ['title' => 'kept'],
+    ]);
+
+    $report = app(AuditEraser::class)->erase(
+        userId: '99',
+        userPublicId: (string) Str::uuid(),
+        mode: AuditEraser::ANONYMISE,
+        publicIds: [$keyPublicId],
+        identifiers: ['Shop'],
+    );
+
+    expect($report->changed())->toBe(0)
+        ->and(erasedActivityJson($activityId, 'properties'))->toEqual([
+            'name' => 'Shop',
+            'email' => 'shop@example.test',
+            'context' => ['api_key_id' => $keyPublicId],
+        ])
+        ->and(DB::table('activity_log')->where('id', $activityId)->value('anonymised_at'))->toBeNull();
+});
+
+it('matches a top-level credential with an uppercase UUID and a unicode-escaped key', function (): void {
+    $keyPublicId = (string) Str::uuid();
+    $activityId = seedCausedActivity('project', '7', '1', [], [
+        'attributes' => ['note' => 'Ada'],
+    ]);
+
+    // Uppercase UUID (case-sensitive LIKE on server engines) and \u005f in the key.
+    DB::table('activity_log')->where('id', $activityId)->update([
+        'properties' => '{"api\\u005fkey_id":"'.strtoupper($keyPublicId).'","ip":"203.0.113.9"}',
+    ]);
+
+    $report = app(AuditEraser::class)->erase(
+        userId: '99',
+        userPublicId: (string) Str::uuid(),
+        mode: AuditEraser::ANONYMISE,
+        publicIds: [$keyPublicId],
+        identifiers: ['Ada'],
+    );
+
+    $rawProperties = (string) DB::table('activity_log')->where('id', $activityId)->value('properties');
+
+    expect($report->changed())->toBe(1)
+        ->and(erasedActivityJson($activityId, 'attribute_changes'))->toEqual([
+            'attributes' => ['note' => 'erased'],
+        ])
+        ->and($rawProperties)->not->toContain(strtoupper($keyPublicId))
+        ->and($rawProperties)->not->toContain($keyPublicId)
+        ->and(preg_match('/"ip"\s*:\s*"erased"/', $rawProperties))->toBe(1);
+});
