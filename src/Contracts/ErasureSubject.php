@@ -9,9 +9,10 @@ use InvalidArgumentException;
 /**
  * The data subject whose audit data an erasure anonymises (design §4, §5).
  *
- * The tombstone is the product's unique tombstone for this person (C17); it
- * replaces every personal value. It must not contain an identifier, or each
- * run would find the identifier again and erasure would never settle.
+ * The tombstone replaces each personal value. Identifier forms used while
+ * scrubbing (URL- and `\uXXXX`-encoded) must not match inside the tombstone,
+ * or a single replacement would create another match. Replacing the entire
+ * tombstone with itself is safe.
  *
  * @api
  */
@@ -37,9 +38,79 @@ final readonly class ErasureSubject
                 throw new InvalidArgumentException('An identifier must be a non-empty string.');
             }
 
-            if (mb_stripos($tombstone, $identifier) !== false) {
-                throw new InvalidArgumentException('The tombstone must not contain an identifier, or erasure would never settle.');
+            foreach (self::identifierForms([$identifier]) as $form) {
+                // A match of the whole tombstone is replacing it with itself — allowed
+                // (e.g. identifier ERASED with tombstone erased). A shorter match inside
+                // the tombstone would never settle.
+                if (preg_match(self::tokenPattern($form), $tombstone, $matches) === 1
+                    && ! self::sameToken($matches[0], $tombstone)) {
+                    throw new InvalidArgumentException('The tombstone must not contain an identifier, or erasure would never settle.');
+                }
             }
         }
+    }
+
+    /**
+     * @param  list<string>  $identifiers
+     * @return list<string> longest first, with URL- and unicode-encoded forms
+     */
+    public static function identifierForms(array $identifiers): array
+    {
+        $forms = [];
+
+        foreach ($identifiers as $identifier) {
+            $forms[] = $identifier;
+
+            $urlEncoded = rawurlencode($identifier);
+
+            if ($urlEncoded !== $identifier) {
+                $forms[] = $urlEncoded;
+            }
+
+            if (str_contains($identifier, '@')) {
+                $forms[] = str_replace('@', '\\u0040', $identifier);
+            }
+
+            // Spaces as \\u0020 (Ada\\u0020Lovelace in JSON text).
+            if (str_contains($identifier, ' ')) {
+                $forms[] = str_replace(' ', '\\u0020', $identifier);
+            }
+        }
+
+        usort($forms, fn (string $left, string $right): int => mb_strlen($right) <=> mb_strlen($left));
+
+        return $forms;
+    }
+
+    /**
+     * @internal Match a scrub token at shared name/email boundaries.
+     *
+     * Email-shaped tokens (literal `@`, `%40`, or `\u0040`) use mailbox
+     * boundaries so `ada@example.test` does not match inside
+     * `billing.ada@example.test` or `billing+ada@example.test`, while a
+     * trailing sentence period after the TLD still matches.
+     */
+    public static function tokenPattern(string $token): string
+    {
+        if (self::isEmailShaped($token)) {
+            return '/(?<![\p{L}\p{N}._%+-])'.preg_quote($token, '/').'(?![\p{L}\p{N}_%+-]|\.[\p{L}\p{N}])/iu';
+        }
+
+        return '/(?<![\p{L}\p{N}])'.preg_quote($token, '/').'(?![\p{L}\p{N}])/iu';
+    }
+
+    /** @internal */
+    public static function sameToken(string $left, string $right): bool
+    {
+        return mb_strtolower($left, 'UTF-8') === mb_strtolower($right, 'UTF-8');
+    }
+
+    private static function isEmailShaped(string $token): bool
+    {
+        $normalised = strtolower($token);
+
+        return str_contains($normalised, '@')
+            || str_contains($normalised, '%40')
+            || str_contains($normalised, '\\u0040');
     }
 }

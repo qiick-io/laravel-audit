@@ -28,6 +28,10 @@ additive migrations, with `subject_ref` / `causer_ref` named in
 | `properties` | json | yes | null | — | Reserved keys written by the package (see `docs/public-api.md`) |
 | `schema_version` | unsignedSmallInteger | no | `1` | — | `1` current row format, `0` legacy externa row |
 | `request_id` | string(128) | yes | null | index | From Laravel's context `request_id` (http-basics accepts up to 128) |
+| `trace_id` | char(32) | yes | null | index | W3C Trace Context trace id (32 lowercase hex), as http-basics `idempotency_records.trace_id`; not written yet |
+| `content_hash` | char(64) | yes | null | — | Reserved for the hash chain (issue #34); null in 0.x |
+| `previous_hash` | char(64) | yes | null | — | Reserved for the hash chain (issue #34); null in 0.x |
+| `batch_uuid` | uuid | yes | null | — | Reserved for batches (Spatie v5 dropped its own); null in 0.x |
 | `anonymised_at` | dateTime | yes | null | — | Set by the anonymiser |
 | `created_at` | dateTime | no | — (written in UTC by the code) | index; (`log_name`, `created_at`), (`organisation_id`, `created_at`) | Retention and date filters scan it |
 | `updated_at` | dateTime | yes | null | — | |
@@ -43,6 +47,29 @@ additive migrations, with `subject_ref` / `causer_ref` named in
   `public_id` unique index.
 - MySQL / MariaDB index sizes: `subject` and `causer` are (255 + 64) × 4 =
   1,276 bytes, under 3,072.
+
+### Reserved columns
+
+`trace_id`, `content_hash`, `previous_hash` and `batch_uuid` exist so the
+features need no migration on the table frozen at 1.0. In 0.x they are
+always null, are never mass-assigned, and hold no personal data. Historical
+rows are never rewritten to fill them.
+
+Planned hash-chain algorithm (a placeholder, binding only once the feature
+lands):
+
+- `content_hash` = lowercase hex SHA-256 of `previous_hash` (empty for the
+  first row of a chain) followed by the canonical JSON (sorted keys, UTC
+  `Y-m-d H:i:s` timestamps) of only the columns that never identify a
+  person and that the package generates or the product code names:
+  `public_id`, `log_name`, `event`, `subject_type`, `causer_type`,
+  `organisation_id`, `schema_version`, `batch_uuid`, `created_at`.
+- `previous_hash` = the `content_hash` of the row before it in the chain.
+- Outside the hash: `subject_id` and `causer_id` (they point at a person),
+  `request_id` and `trace_id` (an inbound caller may choose them),
+  `description`, `properties` and `attribute_changes` (personal data). A
+  hash of any of them would be a pseudonymous trace of the person that
+  erasure (design §5) cannot scrub without breaking the chain.
 
 ### Value sets
 

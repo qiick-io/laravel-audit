@@ -30,9 +30,14 @@ and `AuditContext::httpRequest()` are `@internal` methods of a public class.
 - `Qiick\Audit\Contracts\AuditActorResolver` (interface)
 - `Qiick\Audit\Contracts\AuditAnonymiser` (interface)
 - `Qiick\Audit\Contracts\ErasureSubject` (class)
+- `Qiick\Audit\Contracts\FleetAuditAnonymiserContract` (interface)
 - `Qiick\Audit\Contracts\MorphRef` (class)
 - `Qiick\Audit\Contracts\OrganisationResolver` (interface)
-- `Qiick\Audit\Events\ActivityAnonymised` (class)
+- `Qiick\Audit\Erasure\AuditEraser` (class)
+- `Qiick\Audit\Erasure\ErasureReport` (class)
+- `Qiick\Audit\Erasure\OrganisationScopeUnsupportedException` (class)
+- `Qiick\Audit\Events\ActivityAnonymisedEvent` (class)
+- `Qiick\Audit\Events\SubjectErasedEvent` (class)
 - `Qiick\Audit\Laravel\AuditServiceProvider` (class)
 - `Qiick\Audit\Models\Activity` (class)
 - `Qiick\Audit\Resolvers\NullOrganisationResolver` (class)
@@ -50,6 +55,7 @@ Every key sits in `config/audit.php`, which documents each one:
 - `audit.sensitive_attributes`
 - `audit.sensitive_parts`
 - `audit.personal_keys`
+- `audit.erasure_tombstone`
 - `audit.user_agent_max`
 - `audit.retention_days`
 - `audit.security_log_names`
@@ -77,17 +83,26 @@ fails.
 
 Written by the package on every row, never by callers (design §3.1): `ip`,
 `user_agent`, `actor_kind`, `api_key_id`, `api_key_prefix`,
-`api_key_created_by`, `oauth_client_id`.
+`api_key_created_by`, `oauth_client_id`, `impersonator_id`.
+
+`impersonator_id` is reserved for impersonation, which lands after 1.0: the
+package removes a caller's value and writes none yet. When it does, it will be
+the impersonating principal's public id, and erasure will clear it like
+`api_key_created_by`.
 
 ## Events
 
-- `Qiick\Audit\Events\ActivityAnonymised` after an erasure.
+- `Qiick\Audit\Events\ActivityAnonymisedEvent` after a direct `AuditAnonymiser::anonymise()` call commits.
+- `Qiick\Audit\Events\SubjectErasedEvent` after a real `AuditEraser::erase()` call commits, with an `ErasureReport` containing counts and retention reasons.
 
 ## Artisan commands
 
 - `audit:purge` (scheduled daily by the provider unless `audit.purge.schedule`
   is false). Spatie's `activitylog:clean` stays available and goes through the
   same retention floors.
+- `audit:check` (the deploy check: exits non-zero when the retention floors,
+  the purge time of the package schedule or the `activity_log` columns, under
+  the configured morph names, are wrong).
 
 ## Publish tags
 
@@ -105,3 +120,32 @@ Written by the package on every row, never by callers (design §3.1): `ip`,
   externa shape; readers branch on it.
 - `[redacted]` is the value of a secret in `attribute_changes`.
 - Log names are stored trimmed and lower-cased.
+
+## Frozen at 1.0.0
+
+From `1.0.0` these change only through the deprecation policy and a new
+migration, never in place:
+
+- **Morph columns.** `audit.columns` names exactly two columns, `subject_id`
+  and `causer_id`, each a nullable `string(64)` holding a bigint, UUID or ULID
+  key as a string. Every read and write path (model relations, scopes,
+  `ActivityLogger`, the anonymiser, the eraser) uses the configured names. No
+  other column is configurable, and widening a column in place is excluded
+  (design §6.2).
+- **Row formats.** `schema_version` `0` (legacy externa shape: bigint
+  `api_key_id`, attribution keys not guaranteed) and `1` (current: §3.1
+  reserved keys, UUID `api_key_id`, string morph refs). A value above `1` is a
+  future additive format; readers branch on the value and fail closed on one
+  they do not know. Rows are never rewritten from `0` to `1`.
+- **Retention.** Two floors (`audit.retention_days`, default 365;
+  `audit.security_retention_days`, default 730, never shorter) on `created_at`,
+  the security logs named by `audit.security_log_names` (trimmed, lower case),
+  `audit:purge` as the deleting command, scheduled daily by the package unless
+  `audit.purge.schedule` is false, and `activitylog:clean` bound to the same
+  floors.
+- **Erasure interfaces.** `AuditEraser::erase()` with its named arguments and
+  `DELETE` / `ANONYMISE` modes and the optional organisation scope, `FleetAuditAnonymiserContract`, `ErasureReport`
+  and its counts, `SubjectErasedEvent` (counts only, after the outermost
+  commit), `AuditAnonymiser::anonymise()` with `ErasureSubject` and
+  `AnonymisationReport`, the erasure event for direct anonymiser calls, and
+  the constant `audit.erasure_tombstone`.

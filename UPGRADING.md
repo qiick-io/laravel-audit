@@ -4,6 +4,73 @@ This package is **pre-release** (`0.x`). Breaking changes are allowed between
 minor versions while the major is `0`, and each break is recorded here before a
 tagged release.
 
+## From 0.1.0-beta.1 to 0.1.0-beta.2
+
+No schema change: the `activity_log` migration is unchanged, so no database
+refresh is needed.
+
+- **Erasure.** `Qiick\Audit\Erasure\AuditEraser` is new: call it from the
+  product's erasure orchestrator instead of `AuditAnonymiser::anonymise()`
+  (step 7 of "Adopting the package in a product" below), and listen to
+  `SubjectErasedEvent` (counts only) for reporting. A product that bound its
+  own `AuditAnonymiser` implements `FleetAuditAnonymiserContract` first.
+- **Deploy.** Add `php artisan audit:check` after `migrate`.
+- **Config.** An older published `config/audit.php` keeps working: missing
+  nested keys take the package defaults. A `purge`, `migrations` or `columns`
+  block that is not an array, or an `audit.purge.schedule` /
+  `audit.migrations.load` that is not a boolean, now fails at boot. New key
+  `audit.erasure_tombstone` (default `erased`): the one replacement fleet
+  erasure writes for everyone.
+- **Erasure scope.** In a row the erased person only caused about another
+  subject, the subject's `attribute_changes` now keep their keys (a project's
+  `name` stays); only the person's identifiers, email addresses and phone
+  numbers are replaced there. A product that relied on those attributes being
+  blanked passes the values it must remove as `identifiers`.
+- `Qiick\Audit\Events\ActivityAnonymised` is renamed
+  `Qiick\Audit\Events\ActivityAnonymisedEvent`, with the same `rows` and
+  `refs` payload. Update `Event::listen()` registrations, listener type hints
+  and `Event::fake()` / assertions, then rebuild the event cache if the app
+  caches discovered listeners. Drain queued listeners that hold the old class
+  before deploying.
+- In a row the erased person only caused about another subject, the
+  subject's `attribute_changes` now keep their keys (a project's `name`
+  stays); only the person's identifiers, email addresses and phone numbers
+  are replaced. A product that relied on those attributes being blanked
+  passes the values it must remove as `identifiers`.
+
+- `activity_log` gains `trace_id` (char(32), indexed), `content_hash`,
+  `previous_hash` (char(64)) and `batch_uuid` (uuid), all nullable and unused
+  until their features land after 1.0. The `create_` migration was edited in
+  place under the same name, so `migrate` alone does nothing: the
+  `migrations` table already records it, and dropping `activity_log` by hand
+  only leaves the table missing. Pick one:
+  - **Audit rows you can lose** (local, staging): `php artisan migrate:fresh`,
+    or remove the record and the table, then migrate:
+
+    ```sql
+    DROP TABLE activity_log;
+    DELETE FROM migrations WHERE migration = '2026_11_24_000000_create_activity_log_table';
+    ```
+
+    and run `php artisan migrate`, which creates the table with the new
+    columns.
+  - **Rows you must keep:** leave the migration record alone and add the
+    columns in a product migration, nullable, with the `trace_id` index:
+
+    ```php
+    Schema::table('activity_log', function (Blueprint $table): void {
+        $table->char('trace_id', 32)->nullable()->index();
+        $table->char('content_hash', 64)->nullable();
+        $table->char('previous_hash', 64)->nullable();
+        $table->uuid('batch_uuid')->nullable();
+    });
+    ```
+
+    Existing rows keep null in all four. The 1.0 schema is the one in
+    `docs/reference-schema.md`.
+- `impersonator_id` is a reserved property key: a value a caller puts there
+  is now removed.
+
 ## Migrations before 1.0.0
 
 Migrations freeze at the first stable release (`1.0.0`). Until then, schema
@@ -36,14 +103,15 @@ For excubia-app, signaculum-core and instituta-core (design §6.1). externa
 6. Bind `Qiick\Audit\Contracts\OrganisationResolver` to the product's
    resolver: the organisation of the current team context, never a user's
    first membership.
-7. Call `Qiick\Audit\Contracts\AuditAnonymiser` from the erasure job, in the
-   same transaction as the user tombstoning, on the activity model's
-   connection (the default one unless the product's activity model names
-   another): only a transaction on that connection rolls the anonymisation
-   back with the tombstoning. Rows written before the product
-   set a morph map store the class name as morph type: pass a
-   `new MorphRef(User::class, (string) $user->getKey())` next to
-   `MorphRef::of($user)` so those rows are found too.
+7. Call `Qiick\Audit\Erasure\AuditEraser` from the product orchestrator with
+   the snapshot captured before deletion or principal deactivation. The
+   eraser joins any transaction on the activity model's connection. Update
+   fleet erasure listeners to use the counts-only `SubjectErasedEvent`. If the
+   product replaces `AuditAnonymiser`, its binding must implement
+   `FleetAuditAnonymiserContract` before switching to `AuditEraser`.
+   A legacy-only binding makes fleet calls fail closed before any write or
+   event, including dry runs. Direct `AuditAnonymiser::anonymise()` calls
+   still use that binding.
 8. `activitylog:clean` can be removed from the schedule: the package
    schedules `audit:purge` daily (365 days, 730 for the security logs `auth`,
    `security`, `access` and `api-keys`). If it

@@ -4,49 +4,56 @@ declare(strict_types=1);
 
 namespace Qiick\Audit\Anonymisation;
 
-use Illuminate\Database\Connection;
-use Illuminate\Database\DatabaseTransactionRecord;
-use Illuminate\Database\DatabaseTransactionsManager;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Carbon;
 use InvalidArgumentException;
+use JsonException;
 use Qiick\Audit\Contracts\AnonymisationReport;
-use Qiick\Audit\Contracts\AuditAnonymiser;
 use Qiick\Audit\Contracts\ErasureSubject;
-use Qiick\Audit\Events\ActivityAnonymised;
+use Qiick\Audit\Contracts\FleetAuditAnonymiserContract;
+use Qiick\Audit\Erasure\ErasureReport;
+use Qiick\Audit\Events\ActivityAnonymisedEvent;
 use Qiick\Audit\Models\Activity;
+use Qiick\Audit\Support\AuditCommitService;
 use Qiick\Audit\Support\SecretAttributeFloor;
 use RuntimeException;
 use stdClass;
 use UnexpectedValueException;
 
 /**
- * The default AuditAnonymiser (design §5).
+ * The default AuditAnonymiser (design §5; decision 2026-11-29).
  *
  * For every row whose causer or subject is one of the subject's morph refs
  * (compared through the stored morph type, so a morph map is honoured, A7):
  * - every personal key in `properties` and `attribute_changes`, at any depth
- *   and in any spelling (`firstName`, `last-name`, `Phone Number`, compared
- *   like the secret floor), gets the tombstone: ip, ip_address, user_agent,
- *   email, username, name, first_name, last_name and `audit.personal_keys`;
- * - every string, in those JSON columns and in `description`, has the
- *   subject's identifiers replaced by the tombstone as whole words, then
- *   every email address and phone-like sequence (A14);
+ *   and in any spelling, gets the tombstone;
+ * - every free-text string is decoded (`\uXXXX` including surrogate pairs,
+ *   `%XX`), NFC-normalised, then has exact identifier tokens removed in one
+ *   pass with Unicode letter boundaries; undecodable values become the
+ *   tombstone (fail closed per value, never the whole JSON column);
+ * - optional generic email/phone patterns run once and must leave no further
+ *   match, or the value becomes the tombstone;
  * - `anonymised_at` is set.
  *
  * It never deletes a row and never changes the event, the log, the
- * timestamps or the morphs (A8). It is idempotent: a row whose content does
- * not change and that is already marked is skipped, so a second run reports
- * 0 rows, while a row anonymised earlier for someone else is still scrubbed
- * for this subject. Rows are read lazily in chunks by id, inside one
+ * timestamps or the morphs (A8). It never throws on stored JSON or free text.
+ * It is idempotent: a row whose content does not change and that is already
+ * marked is skipped. Rows are read lazily in chunks by id, inside one
  * transaction.
  *
  * @api The default AuditAnonymiser binding.
  */
-final class ActivityAnonymiser implements AuditAnonymiser
+final class ActivityAnonymiser implements FleetAuditAnonymiserContract
 {
-    /** Email addresses, the most common PII in free text. */
-    private const string EMAIL_PATTERN = '/[A-Z0-9._%+-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}/i';
+    /**
+     * Mailboxes with Unicode local-parts and letter-aware edges (A14).
+     * ASCII-only local parts would mask the suffix of `é.ada@…` and leave the
+     * full IDN address unmatched after restore.
+     */
+    private const string EMAIL_PATTERN = '/(?<![\p{L}\p{N}])[\p{L}\p{N}._%+-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}(?![\p{L}\p{N}])/iu';
+
+    /** Placeholder host for masking mailboxes during username scrubbing. */
+    private const string MAILBOX_MASK_PREFIX = "\x00MB";
 
     /**
      * Phone-like sequences: 8 to 15 digits (E.164), with an optional `+` and
@@ -69,108 +76,525 @@ final class ActivityAnonymiser implements AuditAnonymiser
 
     public function anonymise(ErasureSubject $subject): AnonymisationReport
     {
+        $activityModel = Activity::newConfiguredModel();
+        $connection = $activityModel->getConnection();
+
+        return $connection->transaction(function () use ($activityModel, $connection, $subject): AnonymisationReport {
+            $counts = $this->scrubRows($activityModel, $subject);
+            AuditCommitService::afterCommit($connection, fn () => event(new ActivityAnonymisedEvent($counts['anonymised'], $subject->refs)));
+
+            return new AnonymisationReport($counts['anonymised']);
+        });
+    }
+
+    public function anonymiseForErasure(
+        Activity $activityModel,
+        ErasureSubject $subject,
+        array $publicIds,
+        ?string $organisationId,
+        string $mode,
+        bool $isDryRun,
+    ): ErasureReport {
+        $counts = $this->scrubRows($activityModel, $subject, $publicIds, $organisationId, $isDryRun);
+        $table = $activityModel->getTable();
+
+        return new ErasureReport('qiick/laravel-audit', $mode, $isDryRun, [
+            $table => self::storeCounts($counts['anonymised'], $counts['kept']),
+            'cleartext:'.$table.'.'.Activity::idColumn('subject_id') => self::storeCounts(0, $counts['subjectIds']),
+            'cleartext:'.$table.'.'.Activity::idColumn('causer_id') => self::storeCounts(0, $counts['causerIds']),
+        ]);
+    }
+
+    /** @return array{deleted: int, anonymised: int, kept: int, reason: ?string} */
+    private static function storeCounts(int $anonymised, int $kept): array
+    {
+        return [
+            'deleted' => 0,
+            'anonymised' => $anonymised,
+            'kept' => $kept,
+            'reason' => $kept > 0 ? 'legal_obligation' : null,
+        ];
+    }
+
+    /**
+     * The same scan plans and applies scrubbing, so the dry run predicts the
+     * real run without issuing any write. Real runs lock by primary key to
+     * avoid InnoDB range locks during the candidate scan at REPEATABLE READ.
+     *
+     * @param  list<string>  $publicIds  Empty for the original anonymiser API.
+     * @return array{anonymised: int, kept: int, subjectIds: int, causerIds: int}
+     */
+    private function scrubRows(
+        Activity $activityModel,
+        ErasureSubject $subject,
+        array $publicIds = [],
+        ?string $organisationId = null,
+        bool $isDryRun = false,
+    ): array {
         // A tombstone the patterns match would be scrubbed again on every run.
         if ($this->scrubText($subject->tombstone, [], "\0") !== $subject->tombstone) {
             throw new InvalidArgumentException('The tombstone must not look like an email address or a phone number.');
         }
 
         $personalKeys = $this->personalKeys();
+        // identifierForms() sorts scrub tokens; identifier order itself does not matter.
         $identifiers = $subject->identifiers;
-        usort($identifiers, fn (string $left, string $right): int => mb_strlen($right) <=> mb_strlen($left));
 
-        $activityModel = Activity::newConfiguredModel();
         $connection = $activityModel->getConnection();
+        $table = $activityModel->getTable();
         $subjectIdColumn = Activity::idColumn('subject_id');
         $causerIdColumn = Activity::idColumn('causer_id');
-        $anonymisedRows = 0;
+        $query = $connection->table($table)
+            ->select(['id', 'description', 'properties', 'attribute_changes', 'anonymised_at', 'subject_type', 'causer_type', $subjectIdColumn, $causerIdColumn])
+            ->where(function (Builder $query) use ($subject, $subjectIdColumn, $causerIdColumn, $publicIds): void {
+                foreach ($subject->refs as $ref) {
+                    $query
+                        ->orWhere(fn (Builder $refQuery) => $refQuery->where('subject_type', $ref->type)->where($subjectIdColumn, $ref->id))
+                        ->orWhere(fn (Builder $refQuery) => $refQuery->where('causer_type', $ref->type)->where($causerIdColumn, $ref->id));
+                }
 
-        $connection->transaction(function () use ($activityModel, $connection, $subject, $subjectIdColumn, $causerIdColumn, $personalKeys, $identifiers, &$anonymisedRows): void {
-            $connection->table($activityModel->getTable())
-                ->select(['id', 'description', 'properties', 'attribute_changes', 'anonymised_at'])
-                ->where(function (Builder $query) use ($subject, $subjectIdColumn, $causerIdColumn): void {
-                    foreach ($subject->refs as $ref) {
-                        $query
-                            ->orWhere(fn (Builder $refQuery) => $refQuery->where('subject_type', $ref->type)->where($subjectIdColumn, $ref->id))
-                            ->orWhere(fn (Builder $refQuery) => $refQuery->where('causer_type', $ref->type)->where($causerIdColumn, $ref->id));
+                if ($publicIds !== []) {
+                    // Morph id columns, plus every row that has properties.
+                    // Never prefilter on raw key-name text: JSON may escape any
+                    // letter (`api_key_\u0069d`) so LIKE cannot be a sound
+                    // superset. JSON path operators abort on PostgreSQL when a
+                    // sibling key holds `\u0000`. Ownership is decided only in
+                    // PHP after propertiesMap() (top-level decoded keys).
+                    foreach ([$subjectIdColumn, $causerIdColumn] as $selector) {
+                        $query->orWhereIn(new LowercaseAuditColumnExpression($selector), $publicIds);
                     }
-                })
-                // A row can belong to two people (causer and subject): locking it
-                // makes a concurrent erasure wait for this commit and read the
-                // scrubbed row, instead of writing back its stale copy.
-                ->lockForUpdate()
-                ->lazyById()
-                ->each(function (stdClass $row) use ($activityModel, $connection, $subject, $personalKeys, $identifiers, &$anonymisedRows): void {
-                    if ($this->anonymiseRow($row, $activityModel, $connection, $subject->tombstone, $personalKeys, $identifiers)) {
-                        $anonymisedRows++;
-                    }
-                });
 
-            // Bound to this transaction's own record: Connection::afterCommit()
-            // attaches to the newest transaction on any connection, which can
-            // be one another connection opened during the erasure. The event
-            // follows the audit connection's outermost commit and is dropped
-            // when the product's erasure transaction rolls back.
-            $finalCount = $anonymisedRows;
-            $dispatch = fn () => event(new ActivityAnonymised($finalCount, $subject->refs));
-            /** @var DatabaseTransactionsManager $transactions */
-            $transactions = app('db.transactions');
+                    $query->orWhereNotNull('properties');
+                }
+            });
 
-            $auditTransaction = $transactions->callbackApplicableTransactions()
-                ->last(fn (DatabaseTransactionRecord $transaction): bool => $transaction->connection === $connection->getName())
-                ?? throw new RuntimeException('The erasure transaction is not tracked by the transactions manager.');
-            $auditTransaction->addCallback($dispatch);
-        });
+        if ($organisationId !== null) {
+            $query->where('organisation_id', $organisationId);
+        }
 
-        return new AnonymisationReport($anonymisedRows);
+        // Unlocked, chunked scan by id: decide ownership from the page row, then
+        // lock and recheck only eligible ids. Locking every properties-bearing
+        // candidate would wait on unrelated rows held by other sessions.
+        $counts = ['anonymised' => 0, 'kept' => 0, 'subjectIds' => 0, 'causerIds' => 0];
+
+        foreach ($query->lazyById() as $scanned) {
+            $ownership = self::rowOwnership($scanned, $subject, $publicIds, $subjectIdColumn, $causerIdColumn);
+
+            if ($ownership === null) {
+                continue;
+            }
+
+            $row = $scanned;
+
+            if (! $isDryRun) {
+                $row = (clone $query)->where('id', $scanned->id)->lockForUpdate()->first();
+
+                if ($row === null) {
+                    continue;
+                }
+
+                $ownership = self::rowOwnership($row, $subject, $publicIds, $subjectIdColumn, $causerIdColumn);
+
+                if ($ownership === null) {
+                    continue;
+                }
+            }
+
+            ['hasSubjectRef' => $hasSubjectRef, 'hasCauserRef' => $hasCauserRef, 'hasCredential' => $hasCredential, 'isOwnActivity' => $isOwnActivity] = $ownership;
+
+            $counts['kept']++;
+            $counts['subjectIds'] += $hasSubjectRef ? 1 : 0;
+            $counts['causerIds'] += $hasCauserRef ? 1 : 0;
+            // A row the person only caused about another subject is evidence
+            // about that subject: `properties` (the request's context) lose
+            // every personal key; the subject's `attribute_changes` keep their
+            // keys and only the person's identifiers (including encoded forms
+            // and numeric phones) are replaced — never generic email/phone
+            // patterns, which would wipe the other subject's contacts
+            // (decision 2026-11-27). Acting through their API key is still
+            // "only caused": the credential links them as actor, not as subject.
+            // Both morph columns must be present: a legacy type without an id
+            // is not "another subject".
+            $hasOtherSubject = $row->subject_type !== null && $row->{$subjectIdColumn} !== null;
+            $isCauserOnly = ! $hasSubjectRef
+                && $hasOtherSubject
+                && ($hasCauserRef || $hasCredential);
+            $propertyKeys = $isOwnActivity ? $personalKeys : [];
+
+            // The request credential prefix names the actor. Scrub it when this
+            // person caused the row or acted through their key — not when they
+            // are only the subject and someone else's key is on the request.
+            if ($hasCauserRef || $hasCredential) {
+                $propertyKeys = [...$propertyKeys, 'apikeyprefix'];
+            }
+
+            $properties = self::tryDecodeJsonColumn($row, 'properties');
+            $updates = $this->rowUpdates(
+                $row,
+                $properties,
+                $subject->tombstone,
+                $propertyKeys,
+                $isCauserOnly ? [] : $propertyKeys,
+                $identifiers,
+                shouldScrubPropertyPatterns: $isOwnActivity,
+                shouldScrubChangePatterns: $isOwnActivity && ! $isCauserOnly,
+            );
+
+            if ($updates === [] && $row->anonymised_at !== null) {
+                continue;
+            }
+
+            if (! $isDryRun) {
+                $updates['anonymised_at'] = $activityModel->fromDateTime(Carbon::now('UTC'));
+                $connection->table($table)->where('id', $row->id)->update($updates);
+            }
+
+            $counts['anonymised']++;
+        }
+
+        return $counts;
     }
 
     /**
-     * @param  list<string>  $personalKeys  normalised (SecretAttributeFloor::normalise())
-     * @param  list<string>  $identifiers  longest first
+     * Whether this scanned row belongs to the erasure subject. Null means skip
+     * without locking. Top-level credential/creator keys only.
+     *
+     * @param  list<string>  $publicIds
+     * @return array{hasSubjectRef: bool, hasCauserRef: bool, hasCredential: bool, isOwnActivity: bool}|null
      */
-    private function anonymiseRow(stdClass $row, Activity $activityModel, Connection $connection, string $tombstone, array $personalKeys, array $identifiers): bool
+    private static function rowOwnership(
+        stdClass $row,
+        ErasureSubject $subject,
+        array $publicIds,
+        string $subjectIdColumn,
+        string $causerIdColumn,
+    ): ?array {
+        $propertiesRaw = $row->properties === null ? null : self::stringColumn($row, 'properties');
+        $hasSubjectRef = self::hasMorph($row->subject_type, $row->{$subjectIdColumn}, $subject, $publicIds);
+        $hasCauserRef = self::hasMorph($row->causer_type, $row->{$causerIdColumn}, $subject, $publicIds);
+        // Fleet runs verify exact ownership because a case-insensitive
+        // collation can return broader morph matches.
+        $hasMorph = $publicIds === [] || $hasSubjectRef || $hasCauserRef;
+        $propertiesMap = self::propertiesMap($propertiesRaw);
+        $hasCredential = self::hasPublicId($propertiesMap['api_key_id'] ?? null, $publicIds);
+        $hasCreator = self::hasPublicId($propertiesMap['api_key_created_by'] ?? null, $publicIds);
+        $isOwnActivity = $hasMorph || $hasCredential;
+
+        if (! $isOwnActivity && ! $hasCreator) {
+            return null;
+        }
+
+        return [
+            'hasSubjectRef' => $hasSubjectRef,
+            'hasCauserRef' => $hasCauserRef,
+            'hasCredential' => $hasCredential,
+            'isOwnActivity' => $isOwnActivity,
+        ];
+    }
+
+    /** @param list<string> $publicIds */
+    private static function hasMorph(mixed $type, mixed $id, ErasureSubject $subject, array $publicIds): bool
     {
+        $refs = array_map(fn ($ref): array => [$ref->type, $ref->id], $subject->refs);
+
+        return in_array([$type, $id], $refs, true) || self::hasPublicId($id, $publicIds);
+    }
+
+    /** @param list<string> $publicIds */
+    private static function hasPublicId(mixed $value, array $publicIds): bool
+    {
+        return is_string($value) && in_array(strtolower($value), $publicIds, true);
+    }
+
+    /**
+     * Top-level properties as a map. `\u0000` in keys is rewritten so PHP can
+     * decode; `\uXXXX` in key names (e.g. `api\u005fkey_id`) becomes the real
+     * key. Nested objects stay nested — callers must not walk them for
+     * reserved attribution.
+     *
+     * @return array<string, mixed>
+     */
+    private static function propertiesMap(?string $raw): array
+    {
+        if ($raw === null) {
+            return [];
+        }
+
+        $decoded = self::tryDecodeAssociativeMap($raw)
+            ?? self::tryDecodeAssociativeMap(str_ireplace('\\u0000', '\\uFFFD', $raw));
+
+        return $decoded ?? [];
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private static function tryDecodeAssociativeMap(string $raw): ?array
+    {
+        try {
+            $decoded = json_decode($raw, true, flags: JSON_THROW_ON_ERROR);
+        } catch (JsonException) {
+            return null;
+        }
+
+        if (! is_array($decoded)) {
+            return null;
+        }
+
+        $map = [];
+
+        foreach ($decoded as $key => $value) {
+            if (is_string($key)) {
+                $map[$key] = $value;
+            }
+        }
+
+        return $map;
+    }
+
+    /**
+     * Attribution alone can link somebody else's activity to a creator.
+     * Scrub the supplied identifiers there without blanking the other
+     * person's names, email addresses, IP address or user agent.
+     *
+     * @param  list<string>  $propertyKeys  scrubbed in `properties`, normalised (SecretAttributeFloor::normalise())
+     * @param  list<string>  $changeKeys  scrubbed in `attribute_changes`, normalised
+     * @param  list<string>  $identifiers  longest first
+     * @return array<string, string>
+     */
+    private function rowUpdates(
+        stdClass $row,
+        mixed $properties,
+        string $tombstone,
+        array $propertyKeys,
+        array $changeKeys,
+        array $identifiers,
+        bool $shouldScrubPropertyPatterns,
+        bool $shouldScrubChangePatterns,
+    ): array {
         $updates = [];
 
         $description = self::stringColumn($row, 'description');
-        $scrubbedDescription = $this->scrubText($description, $identifiers, $tombstone);
+        $scrubbedDescription = $this->scrubText(
+            $description,
+            $identifiers,
+            $tombstone,
+            $shouldScrubPropertyPatterns,
+        );
 
         if ($scrubbedDescription !== $description) {
             $updates['description'] = $scrubbedDescription;
         }
 
-        foreach (['properties', 'attribute_changes'] as $jsonColumn) {
-            if ($row->{$jsonColumn} === null) {
-                continue;
-            }
+        $scrubbedProperties = $this->scrubJsonColumn(
+            $row,
+            'properties',
+            $properties,
+            $propertyKeys,
+            $identifiers,
+            $tombstone,
+            $shouldScrubPropertyPatterns,
+        );
 
-            $decoded = json_decode(self::stringColumn($row, $jsonColumn), true, flags: JSON_THROW_ON_ERROR);
-            $scrubbed = $this->scrubValue($decoded, $personalKeys, $identifiers, $tombstone);
-
-            if ($scrubbed !== $decoded) {
-                $updates[$jsonColumn] = json_encode($scrubbed, JSON_THROW_ON_ERROR);
-            }
+        if ($scrubbedProperties !== null) {
+            $updates['properties'] = $scrubbedProperties;
         }
 
-        if ($updates === [] && $row->anonymised_at !== null) {
-            return false;
+        $changes = self::tryDecodeJsonColumn($row, 'attribute_changes');
+        $scrubbedChanges = $this->scrubJsonColumn(
+            $row,
+            'attribute_changes',
+            $changes,
+            $changeKeys,
+            $identifiers,
+            $tombstone,
+            $shouldScrubChangePatterns,
+        );
+
+        if ($scrubbedChanges !== null) {
+            $updates['attribute_changes'] = $scrubbedChanges;
         }
 
-        $updates['anonymised_at'] = $activityModel->fromDateTime(Carbon::now('UTC'));
+        return $updates;
+    }
 
-        $connection->table($activityModel->getTable())->where('id', $row->id)->update($updates);
+    /**
+     * Scrub a JSON column without ever replacing it with `{}`. Unreadable
+     * payloads are patched per string / personal-key value.
+     *
+     * @param  list<string>  $personalKeys
+     * @param  list<string>  $identifiers
+     */
+    private function scrubJsonColumn(
+        stdClass $row,
+        string $column,
+        mixed $decoded,
+        array $personalKeys,
+        array $identifiers,
+        string $tombstone,
+        bool $shouldScrubPatterns,
+    ): ?string {
+        if ($row->{$column} === null) {
+            return null;
+        }
 
-        return true;
+        $raw = self::stringColumn($row, $column);
+
+        if ($decoded === null && $raw !== 'null') {
+            return $this->scrubJsonRaw($raw, $personalKeys, $identifiers, $tombstone, $shouldScrubPatterns);
+        }
+
+        $isDirty = false;
+        $scrubbed = $this->scrubValue($decoded, $personalKeys, $identifiers, $tombstone, $shouldScrubPatterns, $isDirty);
+
+        if (! $isDirty) {
+            return null;
+        }
+
+        try {
+            return json_encode($scrubbed, JSON_THROW_ON_ERROR);
+        } catch (JsonException) {
+            return $this->scrubJsonRaw($raw, $personalKeys, $identifiers, $tombstone, $shouldScrubPatterns);
+        }
     }
 
     /**
      * @param  list<string>  $personalKeys
      * @param  list<string>  $identifiers
      */
-    private function scrubValue(mixed $value, array $personalKeys, array $identifiers, string $tombstone): mixed
+    private function scrubJsonRaw(
+        string $raw,
+        array $personalKeys,
+        array $identifiers,
+        string $tombstone,
+        bool $shouldScrubPatterns,
+    ): ?string {
+        $isDirty = false;
+        $encodedTombstone = json_encode($tombstone, JSON_THROW_ON_ERROR);
+
+        $patched = preg_replace_callback(
+            '/("(?:\\\\.|[^"\\\\])*")(\s*:\s*)("(?:\\\\.|[^"\\\\])*"|true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/',
+            function (array $match) use ($personalKeys, $encodedTombstone, &$isDirty): string {
+                $key = json_decode($match[1]);
+
+                if (! is_string($key) || ! in_array(SecretAttributeFloor::normalise($key), $personalKeys, true)) {
+                    return $match[0];
+                }
+
+                if ($match[3] === $encodedTombstone) {
+                    return $match[0];
+                }
+
+                $isDirty = true;
+
+                return $match[1].$match[2].$encodedTombstone;
+            },
+            $raw,
+        ) ?? $raw;
+
+        $patched = preg_replace_callback(
+            '/"(?:\\\\.|[^"\\\\])*"/',
+            function (array $match) use ($identifiers, $tombstone, $shouldScrubPatterns, $encodedTombstone, &$isDirty): string {
+                $decoded = json_decode($match[0]);
+
+                if (! is_string($decoded)) {
+                    $isDirty = true;
+
+                    return $encodedTombstone;
+                }
+
+                $scrubbed = $this->scrubText($decoded, $identifiers, $tombstone, $shouldScrubPatterns);
+
+                if ($scrubbed === $decoded) {
+                    return $match[0];
+                }
+
+                $isDirty = true;
+
+                return json_encode($scrubbed, JSON_THROW_ON_ERROR);
+            },
+            $patched,
+        ) ?? $patched;
+
+        return $isDirty ? $patched : null;
+    }
+
+    /**
+     * Decode when PHP can; null means "unreadable, scrub as text" (except the
+     * JSON null literal, which decodes to null with a readable raw of `null`).
+     */
+    private static function tryDecodeJsonColumn(stdClass $row, string $column): mixed
     {
+        if ($row->{$column} === null) {
+            return null;
+        }
+
+        try {
+            return json_decode(self::stringColumn($row, $column), flags: JSON_THROW_ON_ERROR);
+        } catch (JsonException) {
+            return null;
+        }
+    }
+
+    /**
+     * @param  list<string>  $personalKeys
+     * @param  list<string>  $identifiers
+     */
+    private function scrubValue(
+        mixed $value,
+        array $personalKeys,
+        array $identifiers,
+        string $tombstone,
+        bool $shouldScrubPatterns,
+        bool &$isDirty,
+    ): mixed {
         if (is_string($value)) {
-            return $this->scrubText($value, $identifiers, $tombstone);
+            $scrubbed = $this->scrubText($value, $identifiers, $tombstone, $shouldScrubPatterns);
+
+            if ($scrubbed !== $value) {
+                $isDirty = true;
+            }
+
+            return $scrubbed;
+        }
+
+        if (is_int($value) || is_float($value)) {
+            if ($this->scalarMatchesIdentifier((string) $value, $identifiers)) {
+                $isDirty = true;
+
+                return $tombstone;
+            }
+
+            return $value;
+        }
+
+        if ($value instanceof stdClass) {
+            $scrubbed = new stdClass;
+
+            // get_object_vars yields int keys for {"42":…}; cast for comparisons.
+            foreach (get_object_vars($value) as $key => $nestedValue) {
+                $keyName = is_string($key) ? $key : (string) $key;
+
+                // Drop only map entries keyed by a full identity id (UUID). Never
+                // delete structural keys that happen to equal a username ("old").
+                if ($this->isRemovableIdentityKey($keyName, $identifiers)) {
+                    $isDirty = true;
+
+                    continue;
+                }
+
+                $scrubbed->{$keyName} = $this->scrubKeyOrValue(
+                    $keyName,
+                    $nestedValue,
+                    $personalKeys,
+                    $identifiers,
+                    $tombstone,
+                    $shouldScrubPatterns,
+                    $isDirty,
+                );
+            }
+
+            return $scrubbed;
         }
 
         if (! is_array($value)) {
@@ -180,33 +604,292 @@ final class ActivityAnonymiser implements AuditAnonymiser
         $scrubbed = [];
 
         foreach ($value as $key => $nestedValue) {
-            $scrubbed[$key] = is_string($key) && in_array(SecretAttributeFloor::normalise($key), $personalKeys, true)
-                ? $tombstone
-                : $this->scrubValue($nestedValue, $personalKeys, $identifiers, $tombstone);
+            if (is_string($key) && $this->isRemovableIdentityKey($key, $identifiers)) {
+                $isDirty = true;
+
+                continue;
+            }
+
+            $scrubbed[$key] = is_string($key)
+                ? $this->scrubKeyOrValue(
+                    $key,
+                    $nestedValue,
+                    $personalKeys,
+                    $identifiers,
+                    $tombstone,
+                    $shouldScrubPatterns,
+                    $isDirty,
+                )
+                : $this->scrubValue($nestedValue, $personalKeys, $identifiers, $tombstone, $shouldScrubPatterns, $isDirty);
         }
 
         return $scrubbed;
     }
 
     /**
-     * @param  list<string>  $identifiers  longest first
+     * @param  list<string>  $personalKeys
+     * @param  list<string>  $identifiers
      */
-    private function scrubText(string $text, array $identifiers, string $tombstone): string
-    {
-        foreach ($identifiers as $identifier) {
-            // Whole words only: a short name (`Al`) must not corrupt `Alarm`.
-            $text = preg_replace('/(?<![\p{L}\p{N}])'.preg_quote($identifier, '/').'(?![\p{L}\p{N}])/iu', $tombstone, $text)
-                ?? throw new RuntimeException('An identifier could not be scrubbed.');
+    private function scrubKeyOrValue(
+        string $key,
+        mixed $nestedValue,
+        array $personalKeys,
+        array $identifiers,
+        string $tombstone,
+        bool $shouldScrubPatterns,
+        bool &$isDirty,
+    ): mixed {
+        if (in_array(SecretAttributeFloor::normalise($key), $personalKeys, true)) {
+            if ($nestedValue !== $tombstone) {
+                $isDirty = true;
+            }
+
+            return $tombstone;
         }
 
-        $text = preg_replace(self::EMAIL_PATTERN, $tombstone, $text)
-            ?? throw new RuntimeException('Email addresses could not be scrubbed.');
+        return $this->scrubValue($nestedValue, $personalKeys, $identifiers, $tombstone, $shouldScrubPatterns, $isDirty);
+    }
+
+    /**
+     * Decode escapes, NFC-normalise, remove exact identifier tokens in one
+     * pass (mailboxes masked so usernames cannot carve into addresses), then
+     * optional generic patterns once. Fail closed when a second pass would
+     * still change the value.
+     *
+     * @param  list<string>  $identifiers
+     */
+    private function scrubText(
+        string $text,
+        array $identifiers,
+        string $tombstone,
+        bool $shouldScrubPatterns = true,
+    ): string {
+        $decoded = self::decodeEscapes($text);
+
+        if ($decoded === null) {
+            return $tombstone;
+        }
+
+        $working = self::nfc($decoded);
+        $canonicalIdentifiers = [];
+
+        foreach ($identifiers as $identifier) {
+            $decodedIdentifier = self::decodeEscapes($identifier);
+
+            if ($decodedIdentifier === null) {
+                return $tombstone;
+            }
+
+            $canonical = self::nfc($decodedIdentifier);
+
+            // Empty tokens match at every offset and never advance the walker.
+            if ($canonical === '') {
+                return $tombstone;
+            }
+
+            $canonicalIdentifiers[] = $canonical;
+        }
+
+        $forms = ErasureSubject::identifierForms($canonicalIdentifiers);
+        $working = self::applyIdentifierForms($working, $forms, $tombstone);
+
+        if ($shouldScrubPatterns) {
+            $working = self::scrubGenericPatterns($working, $tombstone);
+        }
+
+        $settled = self::applyIdentifierForms($working, $forms, $tombstone);
+
+        if ($shouldScrubPatterns && self::scrubGenericPatterns($settled, $tombstone) !== $settled) {
+            return $tombstone;
+        }
+
+        return $settled === $working ? $working : $tombstone;
+    }
+
+    /** Replace emails and phone-like sequences; ISO dates are kept. */
+    private static function scrubGenericPatterns(string $text, string $tombstone): string
+    {
+        // Callback (not preg_replace replacement): the tombstone may contain `$1`.
+        $text = preg_replace_callback(
+            self::EMAIL_PATTERN,
+            static fn (): string => $tombstone,
+            $text,
+        ) ?? throw new RuntimeException('Email addresses could not be scrubbed.');
 
         return preg_replace_callback(
             self::PHONE_PATTERN,
-            fn (array $match): string => preg_match('/\A\d{4}-\d{2}-\d{2}\z/', $match[0]) === 1 ? $match[0] : $tombstone,
+            function (array $match) use ($tombstone): string {
+                if (preg_match('/\A\d{4}-\d{2}-\d{2}\z/', $match[0])) {
+                    return $match[0];
+                }
+
+                return $tombstone;
+            },
             $text,
         ) ?? throw new RuntimeException('Phone numbers could not be scrubbed.');
+    }
+
+    /**
+     * @param  list<string>  $forms
+     */
+    private static function applyIdentifierForms(string $text, array $forms, string $tombstone): string
+    {
+        /** @var array<int, string> $maskedMailboxes */
+        $maskedMailboxes = [];
+        $masked = preg_replace_callback(
+            self::EMAIL_PATTERN,
+            function (array $match) use (&$maskedMailboxes): string {
+                $index = count($maskedMailboxes);
+                $maskedMailboxes[$index] = $match[0];
+
+                return self::MAILBOX_MASK_PREFIX.$index."\x00";
+            },
+            $text,
+        );
+
+        if (! is_string($masked)) {
+            return $tombstone;
+        }
+
+        foreach ($forms as $form) {
+            $masked = self::replaceIdentifierTokens($masked, $form, $tombstone);
+        }
+
+        $restored = preg_replace_callback(
+            '/'.preg_quote(self::MAILBOX_MASK_PREFIX, '/').'(\d+)\x00/',
+            function (array $match) use ($maskedMailboxes, $forms, $tombstone): string {
+                $mailbox = $maskedMailboxes[$match[1]] ?? $match[0];
+
+                foreach ($forms as $form) {
+                    if (str_contains($form, '@') && ErasureSubject::sameToken($mailbox, $form)) {
+                        return $tombstone;
+                    }
+                }
+
+                return $mailbox;
+            },
+            $masked,
+        );
+
+        return is_string($restored) ? $restored : $tombstone;
+    }
+
+    private static function replaceIdentifierTokens(string $text, string $identifier, string $tombstone): string
+    {
+        $pattern = ErasureSubject::tokenPattern($identifier);
+        $offset = 0;
+        $out = '';
+
+        while (preg_match($pattern, $text, $matches, PREG_OFFSET_CAPTURE, $offset) === 1) {
+            $matchText = $matches[0][0];
+            $matchStart = $matches[0][1];
+            $matchEnd = $matchStart + strlen($matchText);
+
+            // Zero-width: fail closed so the walker cannot hang on one offset.
+            if ($matchText === '') {
+                return $tombstone;
+            }
+
+            $out .= substr($text, $offset, $matchStart - $offset);
+
+            if (! str_contains($identifier, '@')
+                && preg_match('/^[\p{L}\p{N}.]+/u', substr($text, $matchEnd), $tail) === 1) {
+                $matchEnd += strlen($tail[0]);
+            }
+
+            $out .= $tombstone;
+            $offset = $matchEnd;
+        }
+
+        return $out.substr($text, $offset);
+    }
+
+    /**
+     * Decode `\uXXXX` (pairing UTF-16 surrogates) and `%XX`. Returns null when
+     * a lone surrogate appears — caller fail-closes the value.
+     */
+    private static function decodeEscapes(string $text): ?string
+    {
+        $failed = false;
+
+        $decoded = preg_replace_callback(
+            '/\\\\u([dD][89aAbB][0-9a-fA-F]{2})\\\\u([dD][c-fC-F][0-9a-fA-F]{2})/',
+            static fn (array $match): string => mb_chr(
+                0x10000 + ((intval($match[1], 16) - 0xD800) << 10) + (intval($match[2], 16) - 0xDC00),
+                'UTF-8',
+            ) ?: "\u{FFFD}",
+            $text,
+        );
+
+        if (! is_string($decoded)) {
+            return null;
+        }
+
+        $decoded = preg_replace_callback(
+            '/\\\\u([0-9a-fA-F]{4})/',
+            static function (array $match) use (&$failed): string {
+                // Every UTF-16 surrogate code unit (U+D800–U+DFFF) fails closed.
+                // The previous class omitted U+DD00–U+DEFF (`[cfCF]` without d/e).
+                if (preg_match('/^[dD][89aAbBc-fC-F][0-9a-fA-F]{2}$/', $match[1]) === 1) {
+                    $failed = true;
+
+                    return "\u{FFFD}";
+                }
+
+                return mb_chr(intval($match[1], 16), 'UTF-8') ?: "\u{FFFD}";
+            },
+            $decoded,
+        );
+
+        if ($failed || ! is_string($decoded)) {
+            return null;
+        }
+
+        return rawurldecode($decoded);
+    }
+
+    private static function nfc(string $text): string
+    {
+        $normalised = \Normalizer::normalize($text, \Normalizer::FORM_C);
+
+        if (! is_string($normalised)) {
+            return $text;
+        }
+
+        return $normalised;
+    }
+
+    /**
+     * @param  list<string>  $identifiers
+     */
+    private function isRemovableIdentityKey(string $key, array $identifiers): bool
+    {
+        foreach ($identifiers as $identifier) {
+            if (self::isUuidLike($identifier) && ErasureSubject::sameToken($key, $identifier)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static function isUuidLike(string $value): bool
+    {
+        return preg_match('/\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/i', $value) === 1;
+    }
+
+    /**
+     * @param  list<string>  $identifiers
+     */
+    private function scalarMatchesIdentifier(string $value, array $identifiers): bool
+    {
+        foreach (ErasureSubject::identifierForms($identifiers) as $identifier) {
+            if (ErasureSubject::sameToken($value, $identifier)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static function stringColumn(stdClass $row, string $column): string
