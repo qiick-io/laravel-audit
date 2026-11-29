@@ -39,11 +39,11 @@ final readonly class ErasureSubject
             }
 
             foreach (self::identifierForms([$identifier]) as $form) {
-                if (self::sameToken($form, $tombstone)) {
-                    continue;
-                }
-
-                if (preg_match(self::tokenPattern($form), $tombstone) === 1) {
+                // A match of the whole tombstone is replacing it with itself — allowed
+                // (e.g. identifier ERASED with tombstone erased). A shorter match inside
+                // the tombstone would never settle.
+                if (preg_match(self::tokenPattern($form), $tombstone, $matches) === 1
+                    && ! self::sameToken($matches[0], $tombstone)) {
                     throw new InvalidArgumentException('The tombstone must not contain an identifier, or erasure would never settle.');
                 }
             }
@@ -107,8 +107,10 @@ final readonly class ErasureSubject
 
     private static function isEmailShaped(string $token): bool
     {
-        return str_contains($token, '@')
-            || str_contains($token, '%40')
-            || str_contains(strtolower($token), '\\u0040');
+        $normalised = strtolower($token);
+
+        return str_contains($normalised, '@')
+            || str_contains($normalised, '%40')
+            || str_contains($normalised, '\\u0040');
     }
 }
