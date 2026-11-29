@@ -23,5 +23,12 @@ opened another.
    becomes the tombstone.
 5. Escaped identifiers such as `J\u00f6rg` are covered by decoding the value
    before matching, not by enumerating every escape form.
+6. Every UTF-16 surrogate code unit (U+D800–U+DFFF) fails closed; empty
+   canonical identifiers and zero-width token matches never hang the walker.
+7. Credential rows are selected without JSON path operators (portable `LIKE`
+   on the UUID) and ownership is confirmed on the raw JSON text, so odd keys
+   such as `\u0000…` never abort the transaction or skip the row.
+8. Unicode mailbox local-parts are matched as whole tokens after NFC (so
+   `é.ada@…` is scrubbed when that exact address is an identifier).
 
 **Tests.** `tests/Feature/CauserOnlyErasureTest.php`.

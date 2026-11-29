@@ -45,8 +45,12 @@ use UnexpectedValueException;
  */
 final class ActivityAnonymiser implements FleetAuditAnonymiserContract
 {
-    /** Email addresses with Unicode-aware edges (A14). */
-    private const string EMAIL_PATTERN = '/(?<![\p{L}\p{N}])[A-Z0-9._%+-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}(?![\p{L}\p{N}])/iu';
+    /**
+     * Mailboxes with Unicode local-parts and letter-aware edges (A14).
+     * ASCII-only local parts would mask the suffix of `é.ada@…` and leave the
+     * full IDN address unmatched after restore.
+     */
+    private const string EMAIL_PATTERN = '/(?<![\p{L}\p{N}])[\p{L}\p{N}._%+-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}(?![\p{L}\p{N}])/iu';
 
     /** Placeholder host for masking mailboxes during username scrubbing. */
     private const string MAILBOX_MASK_PREFIX = "\x00MB";
@@ -150,11 +154,16 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
                 }
 
                 if ($publicIds !== []) {
-                    // Reserved attribution also links a user who created a
-                    // key used by another causer. JSON selectors let Laravel
-                    // choose the appropriate SQL for each database engine.
-                    foreach ([$subjectIdColumn, $causerIdColumn, 'properties->api_key_id', 'properties->api_key_created_by'] as $selector) {
+                    // Morph id columns, plus a portable text contains on the
+                    // UUID. JSON path operators abort on PostgreSQL when a
+                    // sibling key holds `\u0000`; ownership is re-checked in
+                    // PHP with rawJsonHasPublicId so odd keys stay safe.
+                    foreach ([$subjectIdColumn, $causerIdColumn] as $selector) {
                         $query->orWhereIn(new LowercaseAuditColumnExpression($selector), $publicIds);
+                    }
+
+                    foreach ($publicIds as $publicId) {
+                        $query->orWhere('properties', 'like', '%'.$publicId.'%');
                     }
                 }
             });
@@ -178,14 +187,17 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
             }
 
             $properties = self::tryDecodeJsonColumn($row, 'properties');
+            $propertiesRaw = $row->properties === null ? null : self::stringColumn($row, 'properties');
             $hasSubjectRef = self::hasMorph($row->subject_type, $row->{$subjectIdColumn}, $subject, $publicIds);
             $hasCauserRef = self::hasMorph($row->causer_type, $row->{$causerIdColumn}, $subject, $publicIds);
             // The older API scrubs every row selected by its original
             // database predicates. Fleet runs verify exact ownership because
             // a case-insensitive collation can return broader matches.
             $hasMorph = $publicIds === [] || $hasSubjectRef || $hasCauserRef;
-            $hasCredential = self::hasPublicId(data_get($properties ?? new stdClass, 'api_key_id'), $publicIds);
-            $hasCreator = self::hasPublicId(data_get($properties ?? new stdClass, 'api_key_created_by'), $publicIds);
+            // Read credentials from the raw JSON text: PHP's decoder rejects
+            // documents whose keys hold `\u0000`, and the UUID needle is enough.
+            $hasCredential = $propertiesRaw !== null && self::rawJsonHasPublicId($propertiesRaw, 'api_key_id', $publicIds);
+            $hasCreator = $propertiesRaw !== null && self::rawJsonHasPublicId($propertiesRaw, 'api_key_created_by', $publicIds);
             $isOwnActivity = $hasMorph || $hasCredential;
 
             if (! $isOwnActivity && ! $hasCreator) {
@@ -256,6 +268,27 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
     private static function hasPublicId(mixed $value, array $publicIds): bool
     {
         return is_string($value) && in_array(strtolower($value), $publicIds, true);
+    }
+
+    /**
+     * Match a reserved UUID in the raw JSON text without decoding (odd keys
+     * like `\u0000…` make PHP's decoder reject the whole document).
+     *
+     * @param  list<string>  $publicIds
+     */
+    private static function rawJsonHasPublicId(string $raw, string $key, array $publicIds): bool
+    {
+        foreach ($publicIds as $publicId) {
+            // `\s*` absorbs MySQL's spaced JSON re-serialisation after `:`.
+            if (preg_match(
+                '/"'.preg_quote($key, '/').'"\s*:\s*"'.preg_quote($publicId, '/').'"/i',
+                $raw,
+            ) === 1) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -586,7 +619,14 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
                 return $tombstone;
             }
 
-            $canonicalIdentifiers[] = self::nfc($decodedIdentifier);
+            $canonical = self::nfc($decodedIdentifier);
+
+            // Empty tokens match at every offset and never advance the walker.
+            if ($canonical === '') {
+                return $tombstone;
+            }
+
+            $canonicalIdentifiers[] = $canonical;
         }
 
         $forms = ErasureSubject::identifierForms($canonicalIdentifiers);
@@ -682,8 +722,14 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
         while (preg_match($pattern, $text, $matches, PREG_OFFSET_CAPTURE, $offset) === 1) {
             $matchText = $matches[0][0];
             $matchStart = $matches[0][1];
-            $out .= substr($text, $offset, $matchStart - $offset);
             $matchEnd = $matchStart + strlen($matchText);
+
+            // Zero-width: fail closed so the walker cannot hang on one offset.
+            if ($matchText === '') {
+                return $tombstone;
+            }
+
+            $out .= substr($text, $offset, $matchStart - $offset);
 
             if (! str_contains($identifier, '@')
                 && preg_match('/^[\p{L}\p{N}.]+/u', substr($text, $matchEnd), $tail) === 1) {
@@ -707,12 +753,10 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
 
         $decoded = preg_replace_callback(
             '/\\\\u([dD][89aAbB][0-9a-fA-F]{2})\\\\u([dD][c-fC-F][0-9a-fA-F]{2})/',
-            static function (array $match): string {
-                return mb_chr(
-                    0x10000 + ((intval($match[1], 16) - 0xD800) << 10) + (intval($match[2], 16) - 0xDC00),
-                    'UTF-8',
-                ) ?: '';
-            },
+            static fn (array $match): string => mb_chr(
+                0x10000 + ((intval($match[1], 16) - 0xD800) << 10) + (intval($match[2], 16) - 0xDC00),
+                'UTF-8',
+            ) ?: "\u{FFFD}",
             $text,
         );
 
@@ -723,14 +767,15 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
         $decoded = preg_replace_callback(
             '/\\\\u([0-9a-fA-F]{4})/',
             static function (array $match) use (&$failed): string {
-                // Surrogate code units are not scalar Unicode scalar values.
-                if (preg_match('/^[dD][89aAbBcfCF][0-9a-fA-F]{2}$/', $match[1]) === 1) {
+                // Every UTF-16 surrogate code unit (U+D800–U+DFFF) fails closed.
+                // The previous class omitted U+DD00–U+DEFF (`[cfCF]` without d/e).
+                if (preg_match('/^[dD][89aAbBc-fC-F][0-9a-fA-F]{2}$/', $match[1]) === 1) {
                     $failed = true;
 
-                    return '';
+                    return "\u{FFFD}";
                 }
 
-                return mb_chr(intval($match[1], 16), 'UTF-8') ?: '';
+                return mb_chr(intval($match[1], 16), 'UTF-8') ?: "\u{FFFD}";
             },
             $decoded,
         );
