@@ -738,3 +738,78 @@ it('fail-closes glued generic mailboxes so a second run is idle', function (): v
         ->and($second->changed())->toBe(0)
         ->and(DB::table('activity_log')->where('id', $activityId)->value('description'))->toBe($description);
 });
+
+it('tombstones a low-surrogate escape instead of hanging on a zero-width token', function (): void {
+    $activityId = seedCausedActivity('project', '7', '42', [], [
+        'attributes' => ['note' => 'Historical \\uDE00 value'],
+    ]);
+
+    $report = app(AuditEraser::class)->erase(
+        userId: '42',
+        userPublicId: (string) Str::uuid(),
+        mode: AuditEraser::ANONYMISE,
+        identifiers: ['\\uDE00'],
+    );
+
+    expect($report->changed())->toBe(1)
+        ->and(erasedActivityJson($activityId, 'attribute_changes'))->toEqual([
+            'attributes' => ['note' => 'erased'],
+        ])
+        ->and((string) DB::table('activity_log')->where('id', $activityId)->value('attribute_changes'))
+        ->not->toContain('Historical');
+});
+
+it('scrubs a credential-only row when properties also hold a NUL-prefixed key', function (): void {
+    $keyPublicId = (string) Str::uuid();
+    $activityId = seedCausedActivity('project', '7', '1', [
+        'api_key_id' => $keyPublicId,
+        'ip' => '203.0.113.9',
+    ], [
+        'attributes' => ['note' => 'Ada'],
+    ]);
+
+    // Sibling key with \u0000: valid stored JSON; PHP cannot decode the object,
+    // and PostgreSQL rejects JSON path operators over it.
+    DB::table('activity_log')->where('id', $activityId)->update([
+        'properties' => '{"api_key_id":"'.$keyPublicId.'","\\u0000meta":"x","ip":"203.0.113.9"}',
+    ]);
+
+    $report = app(AuditEraser::class)->erase(
+        userId: '42',
+        userPublicId: (string) Str::uuid(),
+        mode: AuditEraser::ANONYMISE,
+        publicIds: [$keyPublicId],
+        identifiers: ['Ada'],
+    );
+
+    $rawProperties = (string) DB::table('activity_log')->where('id', $activityId)->value('properties');
+
+    expect($report->changed())->toBe(1)
+        ->and(DB::table('activity_log')->where('id', $activityId)->value('anonymised_at'))->not->toBeNull()
+        ->and(erasedActivityJson($activityId, 'attribute_changes'))->toEqual([
+            'attributes' => ['note' => 'erased'],
+        ])
+        ->and(preg_match('/"api_key_id"\s*:\s*"erased"/', $rawProperties))->toBe(1)
+        ->and(preg_match('/"ip"\s*:\s*"erased"/', $rawProperties))->toBe(1)
+        ->and($rawProperties)->not->toBe('{}');
+});
+
+it('scrubs an exact international mailbox after NFC', function (): void {
+    $activityId = seedCausedActivity('project', '7', '42', [], [
+        'old' => ['email' => 'é.ada@example.test'],
+    ]);
+
+    $report = app(AuditEraser::class)->erase(
+        userId: '42',
+        userPublicId: (string) Str::uuid(),
+        mode: AuditEraser::ANONYMISE,
+        identifiers: ['é.ada@example.test'],
+    );
+
+    expect(erasedActivityJson($activityId, 'attribute_changes'))->toEqual([
+        'old' => ['email' => 'erased'],
+    ])
+        // Causer morph kept-count must stay exact (ternary on hasSubjectRef).
+        ->and($report->stores['cleartext:activity_log.causer_id']['kept'] ?? null)->toBe(1)
+        ->and($report->stores['cleartext:activity_log.subject_id']['kept'] ?? null)->toBe(0);
+});
