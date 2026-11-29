@@ -235,6 +235,58 @@ it('allows other InnoDB sessions to append and update unrelated activity during 
     }
 });
 
+/*
+ * Codex scan brief (audit-31-scan): `properties IS NOT NULL` admits ordinary
+ * metadata rows. Ownership must be decided unlocked; only eligible ids take
+ * FOR UPDATE. Holding a lock on an unrelated `{"source":"web"}` row must not
+ * abort a credential erasure under a short lock_timeout.
+ */
+it('completes when another session holds a lock on an unrelated properties row', function (): void {
+    if (in_array(DB::getDriverName(), ['sqlite'], true)) {
+        $this->markTestSkipped('Needs two sessions on a server engine.');
+    }
+
+    $credentialId = (string) Str::uuid();
+    $unrelatedId = seedFleetActivity([
+        'description' => 'Unrelated event',
+        'properties' => json_encode(['source' => 'web'], JSON_THROW_ON_ERROR),
+    ]);
+    $matchingId = seedFleetActivity([
+        'description' => 'Invoice updated by ada@example.test',
+        'properties' => json_encode(['api_key_id' => $credentialId], JSON_THROW_ON_ERROR),
+    ]);
+
+    $defaultConnection = DB::getDefaultConnection();
+    config()->set('database.connections.unrelated_locker', config("database.connections.{$defaultConnection}"));
+    DB::purge('unrelated_locker');
+    $locker = DB::connection('unrelated_locker');
+    $locker->beginTransaction();
+
+    try {
+        $locker->table('activity_log')->where('id', $unrelatedId)->lockForUpdate()->first();
+
+        DB::connection()->statement(DB::getDriverName() === 'pgsql'
+            ? "SET lock_timeout = '250ms'"
+            : 'SET SESSION innodb_lock_wait_timeout = 1');
+
+        $report = app(AuditEraser::class)->erase(
+            '420000',
+            (string) Str::uuid(),
+            AuditEraser::ANONYMISE,
+            [$credentialId],
+        );
+
+        expect($report->changed())->toBe(1)
+            ->and(json_decode((string) DB::table('activity_log')->where('id', $matchingId)->value('properties'), true, flags: JSON_THROW_ON_ERROR))
+            ->toMatchArray(['api_key_id' => 'erased'])
+            ->and(json_decode((string) DB::table('activity_log')->where('id', $unrelatedId)->value('properties'), true, flags: JSON_THROW_ON_ERROR))
+            ->toBe(['source' => 'web']);
+    } finally {
+        $locker->rollBack();
+        DB::purge('unrelated_locker');
+    }
+});
+
 it('continues to the next candidate when retention removes a row before it is locked', function (): void {
     $attributes = ['causer_type' => 'user', 'causer_id' => '420000', 'description' => 'Ed changed settings'];
     $purgedId = seedFleetActivity($attributes);
