@@ -43,9 +43,16 @@ final readonly class ErasureSubject
         }
     }
 
-    /** @internal Match identifiers at the same boundaries in validation and scrubbing. */
+    /**
+     * @internal Match identifiers at the same boundaries in validation and scrubbing.
+     *
+     * Email identifiers also treat `.` as part of a longer local-part, so
+     * `ada@example.test` does not match inside `billing.ada@example.test`.
+     */
     public static function identifierPattern(string $identifier): string
     {
-        return '/(?<![\p{L}\p{N}])'.preg_quote($identifier, '/').'(?![\p{L}\p{N}])/iu';
+        $boundaryClass = str_contains($identifier, '@') ? '\p{L}\p{N}.' : '\p{L}\p{N}';
+
+        return '/(?<!['.$boundaryClass.'])'.preg_quote($identifier, '/').'(?!['.$boundaryClass.'])/iu';
     }
 }

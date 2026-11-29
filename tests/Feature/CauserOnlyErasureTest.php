@@ -303,9 +303,102 @@ it('does not rewrite a causer-only row on a second erasure run', function (): vo
     );
 
     expect($first->changed())->toBe(1)
+        ->and($afterFirst)->toEqual(['attributes' => ['title' => 'Ticket for erased']])
         ->and($second->changed())->toBe(0)
         ->and(erasedActivityJson($activityId, 'attribute_changes'))->toEqual($afterFirst)
         ->and(DB::table('activity_log')->where('id', $activityId)->value('anonymised_at'))->toBe($anonymisedAt);
+});
+
+it('scrubs an authentic erased.net identifier after the row was anonymised for the subject', function (): void {
+    $activityId = seedCausedActivity('user', '99', '42', [], [
+        'old' => ['owner' => 'erased.net', 'name' => 'Shop'],
+    ]);
+
+    app(AuditEraser::class)->erase(
+        userId: '99',
+        userPublicId: (string) Str::uuid(),
+        mode: AuditEraser::ANONYMISE,
+        identifiers: ['Other Person'],
+    );
+
+    expect(DB::table('activity_log')->where('id', $activityId)->value('anonymised_at'))->not->toBeNull()
+        ->and(erasedActivityJson($activityId, 'attribute_changes')['old']['owner'])->toBe('erased.net');
+
+    $causerPass = app(AuditEraser::class)->erase(
+        userId: '42',
+        userPublicId: (string) Str::uuid(),
+        mode: AuditEraser::ANONYMISE,
+        identifiers: ['erased.net'],
+    );
+
+    expect($causerPass->changed())->toBe(1)
+        ->and(erasedActivityJson($activityId, 'attribute_changes'))->toEqual([
+            'old' => ['owner' => 'erased', 'name' => 'erased'],
+        ]);
+});
+
+it('settles pre-ada.l.net in one run when both pre-erased.net and ada.l are identifiers', function (): void {
+    $activityId = seedCausedActivity('project', '7', '42', [], [
+        'attributes' => ['title' => 'pre-ada.l.net'],
+    ]);
+
+    $first = app(AuditEraser::class)->erase(
+        userId: '42',
+        userPublicId: (string) Str::uuid(),
+        mode: AuditEraser::ANONYMISE,
+        identifiers: ['pre-erased.net', 'ada.l'],
+    );
+    $afterFirst = erasedActivityJson($activityId, 'attribute_changes');
+
+    $second = app(AuditEraser::class)->erase(
+        userId: '42',
+        userPublicId: (string) Str::uuid(),
+        mode: AuditEraser::ANONYMISE,
+        identifiers: ['pre-erased.net', 'ada.l'],
+    );
+
+    expect($first->changed())->toBe(1)
+        ->and($afterFirst)->toEqual(['attributes' => ['title' => 'erased']])
+        ->and($second->changed())->toBe(0)
+        ->and(erasedActivityJson($activityId, 'attribute_changes'))->toEqual($afterFirst);
+});
+
+it('does not scrub a longer email that only contains the person\'s address as a suffix', function (): void {
+    $activityId = seedCausedActivity('project', '7', '42', [], [
+        'old' => ['email' => 'billing.ada@example.test', 'name' => 'Store'],
+    ]);
+
+    app(AuditEraser::class)->erase(
+        userId: '42',
+        userPublicId: (string) Str::uuid(),
+        mode: AuditEraser::ANONYMISE,
+        identifiers: ['ada@example.test'],
+    );
+
+    expect(erasedActivityJson($activityId, 'attribute_changes'))->toEqual([
+        'old' => ['email' => 'billing.ada@example.test', 'name' => 'Store'],
+    ]);
+});
+
+it('keeps another person\'s api_key_prefix when the erased person is only the subject', function (): void {
+    $otherKeyId = (string) Str::uuid();
+    $activityId = seedCausedActivity('user', '42', '1', [
+        'api_key_id' => $otherKeyId,
+        'api_key_prefix' => 'exc_live_bob',
+        'ip' => '203.0.113.9',
+    ], [
+        'attributes' => ['name' => 'Countess'],
+    ]);
+
+    eraseAda('42');
+
+    expect(erasedActivityJson($activityId, 'properties'))->toEqual([
+        'api_key_id' => $otherKeyId,
+        'api_key_prefix' => 'exc_live_bob',
+        'ip' => 'erased',
+    ])->and(erasedActivityJson($activityId, 'attribute_changes'))->toEqual([
+        'attributes' => ['name' => 'erased'],
+    ]);
 });
 
 it('keeps empty JSON objects as objects when scrubbing another value in the same column', function (): void {
