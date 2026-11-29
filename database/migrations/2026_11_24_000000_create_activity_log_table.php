@@ -16,6 +16,11 @@ use Illuminate\Support\Facades\Schema;
  * - organisation_id as uuid, joinable with a uuid organisation key on PostgreSQL;
  * - schema_version (1 = current row format, 0 = legacy externa row);
  * - request_id (up to 128 characters) for correlation and anonymised_at for provable erasure;
+ * - trace_id, the W3C Trace Context trace id (32 lowercase hex characters),
+ *   as qiick/laravel-http-basics stores it in idempotency_records.trace_id;
+ * - content_hash, previous_hash and batch_uuid, reserved for the hash chain
+ *   and for batches (issue #34): always null in 0.x, added now so the
+ *   features need no migration on the table frozen at 1.0;
  * - DATETIME columns, never MySQL TIMESTAMP (which ends on 2038-01-19), and
  *   a NOT NULL created_at, written in UTC by the code, so the retention
  *   purge sees every row.
@@ -45,6 +50,11 @@ return new class extends Migration
             $table->unsignedSmallInteger('schema_version')->default(1);
             // 128: qiick/laravel-http-basics accepts request ids of up to 128 characters.
             $table->string('request_id', 128)->nullable()->index();
+            $table->char('trace_id', 32)->nullable()->index();
+            // SHA-256 as 64 hex characters; the planned algorithm is in docs/reference-schema.md.
+            $table->char('content_hash', 64)->nullable();
+            $table->char('previous_hash', 64)->nullable();
+            $table->uuid('batch_uuid')->nullable();
             $table->dateTime('anonymised_at')->nullable();
             // No database default: CURRENT_TIMESTAMP follows the session time zone,
             // while the package writes created_at in UTC itself.
