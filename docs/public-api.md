@@ -73,10 +73,11 @@ The internal `Qiick\Audit\Support\*` classes are aliased to their
 Container bindings the provider registers with `bindIf` (a product binding
 wins): `AuditActorResolver` → `RequestAttributeActorResolver`,
 `OrganisationResolver` → `NullOrganisationResolver`, `AuditAnonymiser` →
-`ActivityAnonymiser`. Each canonical contract name resolves through its 0.x
-binding unless the product binds the canonical name itself, so a product binds
-either name. `AuditEraser` is built with the `AuditAnonymiserContract`
-binding. `AuditContext` is scoped.
+`ActivityAnonymiser`. Each canonical contract name resolves through that 0.x
+binding unless the product binds the canonical name itself. Products bind the
+canonical name: aliases do not merge container keys, so a binding under
+`FleetAuditAnonymiserContract` is never read. `AuditEraser` is built with the
+`AuditAnonymiserContract` binding. `AuditContext` is scoped.
 
 ## Config keys
 
