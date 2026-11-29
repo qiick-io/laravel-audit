@@ -203,6 +203,14 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
                 && $row->subject_type !== null
                 && ($hasCauserRef || $hasCredential);
             $propertyKeys = $isOwnActivity ? $personalKeys : [];
+
+            // The request credential prefix names the actor. Scrub it when this
+            // person caused the row or acted through their key — not when they
+            // are only the subject and someone else's key is on the request.
+            if ($hasCauserRef || $hasCredential) {
+                $propertyKeys = [...$propertyKeys, 'apikeyprefix'];
+            }
+
             $updates = $this->rowUpdates(
                 $row,
                 $properties,
@@ -212,8 +220,6 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
                 $identifiers,
                 shouldScrubPropertyPatterns: $isOwnActivity,
                 shouldScrubChangePatterns: $isOwnActivity && ! $isCauserOnly,
-                isOwnActivity: $isOwnActivity,
-                isAlreadyAnonymised: $row->anonymised_at !== null,
             );
 
             if ($updates === [] && $row->anonymised_at !== null) {
@@ -264,11 +270,8 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
         array $identifiers,
         bool $shouldScrubPropertyPatterns,
         bool $shouldScrubChangePatterns,
-        bool $isOwnActivity,
-        bool $isAlreadyAnonymised,
     ): array {
         $updates = [];
-        $skipTombstonePrefixedIdentifiers = $isAlreadyAnonymised;
 
         $description = self::stringColumn($row, 'description');
         $scrubbedDescription = $this->scrubText(
@@ -276,17 +279,10 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
             $identifiers,
             $tombstone,
             $shouldScrubPropertyPatterns,
-            $skipTombstonePrefixedIdentifiers,
         );
 
         if ($scrubbedDescription !== $description) {
             $updates['description'] = $scrubbedDescription;
-        }
-
-        // The request's credential prefix names the person even when the row
-        // only links them as causer (no matching api_key_id in publicIds).
-        if ($isOwnActivity) {
-            $propertyKeys = [...$propertyKeys, 'apikeyprefix'];
         }
 
         $scrubbedProperties = $this->scrubValue(
@@ -295,7 +291,6 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
             $identifiers,
             $tombstone,
             $shouldScrubPropertyPatterns,
-            $skipTombstonePrefixedIdentifiers,
         );
 
         if (self::jsonPayload($scrubbedProperties) !== self::jsonPayload($properties)) {
@@ -309,7 +304,6 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
             $identifiers,
             $tombstone,
             $shouldScrubChangePatterns,
-            $skipTombstonePrefixedIdentifiers,
         );
 
         if (self::jsonPayload($scrubbedChanges) !== self::jsonPayload($changes)) {
@@ -345,14 +339,13 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
         array $identifiers,
         string $tombstone,
         bool $shouldScrubPatterns,
-        bool $skipTombstonePrefixedIdentifiers,
     ): mixed {
         if (is_string($value)) {
-            return $this->scrubText($value, $identifiers, $tombstone, $shouldScrubPatterns, $skipTombstonePrefixedIdentifiers);
+            return $this->scrubText($value, $identifiers, $tombstone, $shouldScrubPatterns);
         }
 
         if (is_int($value) || is_float($value)) {
-            return $this->scalarMatchesIdentifier((string) $value, $identifiers, $skipTombstonePrefixedIdentifiers, $tombstone)
+            return $this->scalarMatchesIdentifier((string) $value, $identifiers)
                 ? $tombstone
                 : $value;
         }
@@ -366,7 +359,7 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
 
                 // A map keyed by the person (UUID / id) is their data: drop the key
                 // so the identifier does not remain in the JSON shape.
-                if ($this->scalarMatchesIdentifier($keyName, $identifiers, $skipTombstonePrefixedIdentifiers, $tombstone)) {
+                if ($this->scalarMatchesIdentifier($keyName, $identifiers)) {
                     continue;
                 }
 
@@ -377,7 +370,6 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
                     $identifiers,
                     $tombstone,
                     $shouldScrubPatterns,
-                    $skipTombstonePrefixedIdentifiers,
                 );
             }
 
@@ -399,9 +391,8 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
                     $identifiers,
                     $tombstone,
                     $shouldScrubPatterns,
-                    $skipTombstonePrefixedIdentifiers,
                 )
-                : $this->scrubValue($nestedValue, $personalKeys, $identifiers, $tombstone, $shouldScrubPatterns, $skipTombstonePrefixedIdentifiers);
+                : $this->scrubValue($nestedValue, $personalKeys, $identifiers, $tombstone, $shouldScrubPatterns);
         }
 
         return $scrubbed;
@@ -418,18 +409,17 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
         array $identifiers,
         string $tombstone,
         bool $shouldScrubPatterns,
-        bool $skipTombstonePrefixedIdentifiers,
     ): mixed {
         if (in_array(SecretAttributeFloor::normalise($key), $personalKeys, true)) {
             return $tombstone;
         }
 
         // A map keyed by the person's public id is their data, not the subject's.
-        if ($this->scalarMatchesIdentifier($key, $identifiers, $skipTombstonePrefixedIdentifiers, $tombstone)) {
+        if ($this->scalarMatchesIdentifier($key, $identifiers)) {
             return $tombstone;
         }
 
-        return $this->scrubValue($nestedValue, $personalKeys, $identifiers, $tombstone, $shouldScrubPatterns, $skipTombstonePrefixedIdentifiers);
+        return $this->scrubValue($nestedValue, $personalKeys, $identifiers, $tombstone, $shouldScrubPatterns);
     }
 
     /**
@@ -440,20 +430,23 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
         array $identifiers,
         string $tombstone,
         bool $shouldScrubPatterns = true,
-        bool $skipTombstonePrefixedIdentifiers = false,
     ): string {
         // Treat the configured tombstone as text, even if it contains "$1".
         $replacement = static fn (): string => $tombstone;
+        $forms = $this->identifierForms($identifiers);
 
-        foreach ($this->identifierForms($identifiers) as $identifier) {
-            if ($skipTombstonePrefixedIdentifiers && self::startsWithTombstone($identifier, $tombstone)) {
-                continue;
+        // Settle chains in one pass (ada.l → erased.net → erased) so a second
+        // run finds nothing left to change. The tombstone must not contain an
+        // identifier (ErasureSubject), so the loop always ends.
+        do {
+            $previous = $text;
+
+            foreach ($forms as $identifier) {
+                // Whole words only: a short name (`Al`) must not corrupt `Alarm`.
+                $text = preg_replace_callback(ErasureSubject::identifierPattern($identifier), $replacement, $text)
+                    ?? throw new RuntimeException('An identifier could not be scrubbed.');
             }
-
-            // Whole words only: a short name (`Al`) must not corrupt `Alarm`.
-            $text = preg_replace_callback(ErasureSubject::identifierPattern($identifier), $replacement, $text)
-                ?? throw new RuntimeException('An identifier could not be scrubbed.');
-        }
+        } while ($text !== $previous);
 
         if (! $shouldScrubPatterns) {
             return $text;
@@ -505,30 +498,15 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
     /**
      * @param  list<string>  $identifiers
      */
-    private function scalarMatchesIdentifier(
-        string $value,
-        array $identifiers,
-        bool $skipTombstonePrefixedIdentifiers,
-        string $tombstone,
-    ): bool {
+    private function scalarMatchesIdentifier(string $value, array $identifiers): bool
+    {
         foreach ($this->identifierForms($identifiers) as $identifier) {
-            if ($skipTombstonePrefixedIdentifiers && self::startsWithTombstone($identifier, $tombstone)) {
-                continue;
-            }
-
             if (strcasecmp($value, $identifier) === 0) {
                 return true;
             }
         }
 
         return false;
-    }
-
-    private static function startsWithTombstone(string $identifier, string $tombstone): bool
-    {
-        return str_starts_with(mb_strtolower($identifier), mb_strtolower($tombstone))
-            && (mb_strlen($identifier) === mb_strlen($tombstone)
-                || ! preg_match('/\A[\p{L}\p{N}]/u', mb_substr($identifier, mb_strlen($tombstone))));
     }
 
     private static function stringColumn(stdClass $row, string $column): string
