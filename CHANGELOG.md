@@ -8,6 +8,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-beta.2] - 2026-11-27
+
+Second pre-release, the 1.0 release candidate contract: what freezes at
+`1.0.0` is listed in `docs/public-api.md`.
+
+### Upgrade notes
+
+- Before `1.0.0`, migrations are still editable: beta.2 folds the reserved
+  `trace_id`, `content_hash`, `previous_hash` and `batch_uuid` columns into
+  the existing `create_activity_log_table` migration. A product already on
+  `0.1.0-beta.1` should review "From 0.1.0-beta.1 to 0.1.0-beta.2" in
+  `UPGRADING.md`; adopting the new schema may require a fresh database in a
+  beta environment.
+- Rename listeners and fakes of `ActivityAnonymised` to
+  `ActivityAnonymisedEvent`, wire `AuditEraser` into the product's erasure
+  orchestrator, and add `php artisan audit:check` to the deploy: see
+  "From 0.1.0-beta.1 to 0.1.0-beta.2" in `UPGRADING.md`.
+
 ### Added
 
 - Reserved, nullable `activity_log` columns for features after 1.0:
@@ -21,6 +39,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   retention floors, on an invalid purge time while the package schedules the
   purge, and on an `activity_log` table that lacks a column the package
   writes, purges or erases by.
+- README threat model, `docs/standards-traceability.md` (MUST / SHOULD /
+  LATER mapping) and the "Frozen at 1.0.0" contract in `docs/public-api.md`.
+- CI on app-ui's shared package matrix, without PHP 8.3 (Spatie activitylog
+  v5 requires 8.4), and a whole-source mutation gate.
 
 ### Changed
 
@@ -29,8 +51,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   same. See UPGRADING.md.
 - Erasure keeps another subject's attributes in a row the person only caused
   (a project they renamed keeps its name): `attribute_changes` lose only the
-  person's identifiers, email addresses and phone numbers there; `properties`
-  still lose every personal key.
+  person's identifiers (including encoded emails and numeric phones); generic
+  email/phone patterns are not applied there so the other subject's contacts
+  stay; `properties` still lose every personal key.
+- `activity_log` reserves the nullable package columns `trace_id`
+  (W3C Trace Context, indexed), `content_hash`, `previous_hash` and
+  `batch_uuid`, and `impersonator_id` is now a reserved property key whose
+  caller-supplied value is dropped.
 
 ### Fixed
 
@@ -40,6 +67,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or skip the `activity_log` migration. A block that is not an array, or an
   `audit.purge.schedule` / `audit.migrations.load` that is not a boolean (a
   string `'true'` from an env file), fails at boot with its key name (F1, #11).
+
+### Security
+
+- Fleet security checks now run in CI, and `actions/checkout` is bumped to
+  `v7.0.1`.
 
 ## [0.1.0-beta.1] - 2026-11-26
 
@@ -214,5 +246,6 @@ First pre-release. Before `1.0.0` any minor version may break the public API
   `composer.json` `require` entry with constraint rationale, usage,
   maintainer, license, known risk and an in-package exit plan.
 
-[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v0.1.0-beta.1...HEAD
+[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v0.1.0-beta.2...HEAD
+[0.1.0-beta.2]: https://github.com/qiick-io/laravel-audit/compare/v0.1.0-beta.1...v0.1.0-beta.2
 [0.1.0-beta.1]: https://github.com/qiick-io/laravel-audit/releases/tag/v0.1.0-beta.1
