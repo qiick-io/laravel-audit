@@ -28,9 +28,12 @@ their removal will be recorded here before the release that removes them.
 - **Contracts.** `Qiick\Audit\Contracts\AuditActorResolver` is
   `AuditActorResolverContract`, `Contracts\OrganisationResolver` is
   `OrganisationResolverContract`, and `FleetAuditAnonymiserContract` is
-  `AuditAnonymiserContract`. Bind a product resolver or anonymiser under
-  either name: each canonical name falls back to its 0.x binding, and the
-  package resolves the canonical names. `AuditAnonymiser` stays a separate,
+  `AuditAnonymiserContract`. Bind a product resolver or anonymiser under the
+  canonical name, which is the one the package resolves. A class alias does
+  not merge container keys: a binding kept under `AuditActorResolver`,
+  `OrganisationResolver` or `AuditAnonymiser` is still reached through the
+  canonical name's fallback, but one under `FleetAuditAnonymiserContract` is
+  never read, so move it to `AuditAnonymiserContract`. `AuditAnonymiser` stays a separate,
   deprecated interface for direct `anonymise()` calls, and
   `app(AuditAnonymiser::class)` still returns that binding.
 - **Traits.** `LogsActivity`, `CausesActivity` and `HasActivity` now use

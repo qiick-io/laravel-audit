@@ -35,8 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   contract extends the old interface so an existing product anonymiser keeps
   its binding. `FleetAuditAnonymiserContract` is now an alias of it.
   `AuditEraser` is built with the `AuditAnonymiserContract` binding, which
-  falls back to the `AuditAnonymiser` binding, so a product anonymiser bound
-  under either name is the one fleet erasure runs.
+  falls back to the `AuditAnonymiser` binding; bind a product anonymiser under
+  `AuditAnonymiserContract` (a binding under the `FleetAuditAnonymiserContract`
+  alias is not read).
 - The service provider's `register()` and `boot()` are split into one private
   method per feature. `ActivityAnonymiser::scrubRows()` is split into query
   and per-row helpers so the scan can be read and tested in pieces. Comments
