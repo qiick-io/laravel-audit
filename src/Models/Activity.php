@@ -109,10 +109,20 @@ class Activity extends SpatieActivity
      */
     private static function packageColumns(): array
     {
-        return [
-            'id', 'public_id', 'organisation_id', 'schema_version', 'request_id', 'anonymised_at',
-            'trace_id', 'content_hash', 'previous_hash', 'batch_uuid',
-        ];
+        return ['id', 'public_id', 'organisation_id', 'schema_version', 'request_id', 'anonymised_at', ...self::reservedColumns()];
+    }
+
+    /**
+     * Columns reserved for features after 1.0 (issue #34): null on every row
+     * the package writes until the feature that fills them lands.
+     *
+     * @internal
+     *
+     * @return list<string>
+     */
+    public static function reservedColumns(): array
+    {
+        return ['trace_id', 'content_hash', 'previous_hash', 'batch_uuid'];
     }
 
     /**

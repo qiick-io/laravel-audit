@@ -60,14 +60,16 @@ lands):
 
 - `content_hash` = lowercase hex SHA-256 of `previous_hash` (empty for the
   first row of a chain) followed by the canonical JSON (sorted keys, UTC
-  `Y-m-d H:i:s` timestamps) of the columns the anonymiser never changes:
-  `public_id`, `log_name`, `event`, `subject_type`, `subject_id`,
-  `causer_type`, `causer_id`, `organisation_id`, `schema_version`,
-  `request_id`, `trace_id`, `batch_uuid`, `created_at`.
+  `Y-m-d H:i:s` timestamps) of only the columns that never identify a
+  person and that the package generates or the product code names:
+  `public_id`, `log_name`, `event`, `subject_type`, `causer_type`,
+  `organisation_id`, `schema_version`, `batch_uuid`, `created_at`.
 - `previous_hash` = the `content_hash` of the row before it in the chain.
-- `description`, `properties` and `attribute_changes` stay outside the hash:
-  they hold personal data, and erasure (design §5) must be able to scrub
-  them without breaking the chain or keeping a hash of erased content.
+- Outside the hash: `subject_id` and `causer_id` (they point at a person),
+  `request_id` and `trace_id` (an inbound caller may choose them),
+  `description`, `properties` and `attribute_changes` (personal data). A
+  hash of any of them would be a pseudonymous trace of the person that
+  erasure (design §5) cannot scrub without breaking the chain.
 
 ### Value sets
 
