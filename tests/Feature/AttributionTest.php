@@ -172,6 +172,7 @@ it('overwrites reserved keys a caller forged (A2)', function (): void {
         'api_key_prefix' => 'forged',
         'api_key_created_by' => '1',
         'oauth_client_id' => OAUTH_CLIENT_UUID,
+        'impersonator_id' => 'usr_01JDZFORGED',
         'reason' => 'kept',
     ])->log('forged properties'));
 
@@ -191,7 +192,7 @@ it('overwrites reserved keys a caller forged (A2)', function (): void {
 });
 
 it('removes forged credential keys when no credential acts (A2)', function (): void {
-    activity()->withProperties(['api_key_id' => API_KEY_UUID, 'ip' => '10.0.0.1', 'oauth_client_id' => OAUTH_CLIENT_UUID])->log('forged');
+    activity()->withProperties(['api_key_id' => API_KEY_UUID, 'ip' => '10.0.0.1', 'oauth_client_id' => OAUTH_CLIENT_UUID, 'impersonator_id' => 'usr_01JDZFORGED'])->log('forged');
 
     expect(loggedProperties())->toEqual(['actor_kind' => 'unattended']);
 });

@@ -48,6 +48,10 @@ it('has exactly the design columns', function (): void {
         'properties',
         'schema_version',
         'request_id',
+        'trace_id',
+        'content_hash',
+        'previous_hash',
+        'batch_uuid',
         'anonymised_at',
         'created_at',
         'updated_at',
@@ -73,6 +77,12 @@ it('stores morph ids as strings of 64 characters for bigint, uuid and ulid keys'
 
     // http-basics accepts request ids of up to 128 characters.
     expect($columns['request_id']['type'])->toContain('128');
+
+    // W3C Trace Context trace id, as http-basics idempotency_records.trace_id;
+    // SHA-256 hex for the reserved hash chain (issue #34).
+    expect($columns['trace_id']['type'])->toContain('32')
+        ->and($columns['content_hash']['type'])->toContain('64')
+        ->and($columns['previous_hash']['type'])->toContain('64');
 })->skip(fn (): bool => DB::getDriverName() === 'sqlite', 'SQLite has no varchar length');
 
 it('defaults schema_version to 1', function (): void {
@@ -132,6 +142,7 @@ it('has the design indexes', function (): void {
         ['organisation_id', 'created_at'],
         ['log_name', 'created_at'],
         ['request_id'],
+        ['trace_id'],
         ['created_at'],
     ]);
 
@@ -160,6 +171,13 @@ it('stores a request id of 128 characters', function (): void {
 
     expect(DB::table('activity_log')->value('request_id'))->toBe(str_repeat('r', 128));
 })->skip(fn (): bool => DB::getDriverName() === 'sqlite', 'SQLite has no varchar length');
+
+it('leaves the reserved hash-chain and batch columns null on a logged row (issue #34)', function (): void {
+    activity()->log('reserved columns stay empty in 0.x');
+
+    expect((array) DB::table('activity_log')->first(['trace_id', 'content_hash', 'previous_hash', 'batch_uuid']))
+        ->toBe(['trace_id' => null, 'content_hash' => null, 'previous_hash' => null, 'batch_uuid' => null]);
+});
 
 it('refuses a duplicate public_id', function (): void {
     $publicId = (string) Str::uuid7();

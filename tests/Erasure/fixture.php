@@ -50,6 +50,13 @@ return new class implements ErasureFixture
                 'properties' => 'personal',
                 'schema_version' => 'other',
                 'request_id' => 'other',
+                // A random W3C trace id, not a person's.
+                'trace_id' => 'other',
+                // Reserved (issue #34): the planned hash covers no personal column,
+                // so erasure never needs to touch it or break the chain.
+                'content_hash' => 'other',
+                'previous_hash' => 'other',
+                'batch_uuid' => 'other',
                 'anonymised_at' => 'other',
                 'created_at' => 'other',
                 'updated_at' => 'other',

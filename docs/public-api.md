@@ -83,7 +83,12 @@ fails.
 
 Written by the package on every row, never by callers (design §3.1): `ip`,
 `user_agent`, `actor_kind`, `api_key_id`, `api_key_prefix`,
-`api_key_created_by`, `oauth_client_id`.
+`api_key_created_by`, `oauth_client_id`, `impersonator_id`.
+
+`impersonator_id` is reserved for impersonation, which lands after 1.0: the
+package removes a caller's value and writes none yet. When it does, it will be
+the impersonating principal's public id, and erasure will clear it like
+`api_key_created_by`.
 
 ## Events
 

@@ -180,6 +180,7 @@ every `beforeLogging` callback, so a caller can never forge it:
 | `actor_kind` | `web_session`, `api_key`, `oauth_grant`, `public_api` or `unattended` |
 | `api_key_id`, `api_key_prefix`, `api_key_created_by` | the bound API key: public UUID, display prefix, creator's public id |
 | `oauth_client_id` | the bound OAuth grant's client UUID |
+| `impersonator_id` | reserved for impersonation (after 1.0); never written yet |
 
 A caller's value for any of these keys is removed.
 
