@@ -33,6 +33,8 @@ use Spatie\Activitylog\Actions\LogActivityAction as SpatieLogActivityAction;
 use Spatie\Activitylog\Models\Activity as SpatieActivity;
 use Spatie\Activitylog\Support\ActivityLogger as SpatieActivityLogger;
 
+use function Qiick\Audit\registerDeprecatedAliases;
+
 /**
  * Registers the package in a Laravel app. Auto-discovered through
  * `extra.laravel.providers` in composer.json.
@@ -47,6 +49,8 @@ final class AuditServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
+        // Before anything type-checks a 0.x name (aliases.php explains why).
+        registerDeprecatedAliases();
         $this->registerConfiguration();
         $this->registerBindings();
     }
