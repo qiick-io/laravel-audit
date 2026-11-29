@@ -303,11 +303,39 @@ it('does not rewrite a causer-only row on a second erasure run', function (): vo
     );
 
     expect($first->changed())->toBe(1)
-        // Single pass + fail-closed: ada.l leaves erased.net, which still matches.
-        ->and($afterFirst)->toEqual(['attributes' => ['title' => 'erased']])
+        // One pass expands ada.l through .net in a single replacement.
+        ->and($afterFirst)->toEqual(['attributes' => ['title' => 'Ticket for erased']])
         ->and($second->changed())->toBe(0)
         ->and(erasedActivityJson($activityId, 'attribute_changes'))->toEqual($afterFirst)
         ->and(DB::table('activity_log')->where('id', $activityId)->value('anonymised_at'))->toBe($anonymisedAt);
+});
+
+it('keeps third-party text when ada.l expands inside a dotted token', function (): void {
+    $activityId = seedCausedActivity('project', '7', '42', [], [
+        'attributes' => ['title' => 'Ticket for ada.l.net, forward to shop@example.test'],
+    ]);
+
+    $first = app(AuditEraser::class)->erase(
+        userId: '42',
+        userPublicId: (string) Str::uuid(),
+        mode: AuditEraser::ANONYMISE,
+        identifiers: ['erased.net', 'ada.l'],
+    );
+    $afterFirst = erasedActivityJson($activityId, 'attribute_changes');
+
+    $second = app(AuditEraser::class)->erase(
+        userId: '42',
+        userPublicId: (string) Str::uuid(),
+        mode: AuditEraser::ANONYMISE,
+        identifiers: ['erased.net', 'ada.l'],
+    );
+
+    expect($first->changed())->toBe(1)
+        ->and($afterFirst)->toEqual([
+            'attributes' => ['title' => 'Ticket for erased, forward to shop@example.test'],
+        ])
+        ->and($second->changed())->toBe(0)
+        ->and(erasedActivityJson($activityId, 'attribute_changes'))->toEqual($afterFirst);
 });
 
 it('scrubs an authentic erased.net identifier after the row was anonymised for the subject', function (): void {
@@ -338,7 +366,7 @@ it('scrubs an authentic erased.net identifier after the row was anonymised for t
         ]);
 });
 
-it('settles pre-ada.l.net in one run when both pre-erased.net and ada.l are identifiers', function (): void {
+it('settles pre-ada.l.net in one run without chaining into a second identifier', function (): void {
     $activityId = seedCausedActivity('project', '7', '42', [], [
         'attributes' => ['title' => 'pre-ada.l.net'],
     ]);
@@ -359,7 +387,8 @@ it('settles pre-ada.l.net in one run when both pre-erased.net and ada.l are iden
     );
 
     expect($first->changed())->toBe(1)
-        ->and($afterFirst)->toEqual(['attributes' => ['title' => 'erased']])
+        // One pass: ada.l expands to ada.l.net → pre-erased; no second-token chain.
+        ->and($afterFirst)->toEqual(['attributes' => ['title' => 'pre-erased']])
         ->and($second->changed())->toBe(0)
         ->and(erasedActivityJson($activityId, 'attribute_changes'))->toEqual($afterFirst);
 });
@@ -436,7 +465,7 @@ it('refuses a tombstone that matches an URL-encoded identifier form', function (
         ->toThrow(InvalidArgumentException::class, 'The tombstone must not contain an identifier');
 });
 
-it('scrubs JSON that PHP cannot decode without aborting the erasure', function (): void {
+it('scrubs JSON that PHP cannot decode without wiping the column', function (): void {
     $activityId = seedCausedActivity('project', '7', '42', [], [
         'attributes' => ['name' => 'Shop'],
     ]);
@@ -448,11 +477,49 @@ it('scrubs JSON that PHP cannot decode without aborting the erasure', function (
 
     eraseAda('42');
 
-    // Fail closed: when the column cannot be re-decoded after a text scrub,
-    // the whole value becomes `{}` so the transaction still completes.
+    $raw = (string) DB::table('activity_log')->where('id', $activityId)->value('attribute_changes');
+
     expect(DB::table('activity_log')->where('id', $activityId)->value('anonymised_at'))->not->toBeNull()
-        ->and((string) DB::table('activity_log')->where('id', $activityId)->value('attribute_changes'))
-        ->not->toContain('Ada Lovelace');
+        ->and($raw)->not->toContain('Ada Lovelace')
+        // MySQL's JSON type may insert spaces after `:`; assert the sibling stays.
+        ->and(preg_match('/"title"\s*:\s*"kept"/', $raw))->toBe(1)
+        ->and($raw)->not->toBe('{}')
+        ->and($raw)->not->toBe('{ }');
+});
+
+it('scrubs personal keys in unreadable properties without wiping siblings', function (): void {
+    $activityId = seedCausedActivity('project', '7', '42', [
+        'ip' => '203.0.113.9',
+    ], []);
+
+    DB::table('activity_log')->where('id', $activityId)->update([
+        'properties' => '{"\\u0000meta":"x","name":"Ada Lovelace","user_agent":"Firefox","source":"settings"}',
+    ]);
+
+    $report = app(AuditEraser::class)->erase(
+        userId: '42',
+        userPublicId: (string) Str::uuid(),
+        mode: AuditEraser::ANONYMISE,
+        identifiers: ['Ada Lovelace'],
+    );
+
+    $raw = (string) DB::table('activity_log')->where('id', $activityId)->value('properties');
+
+    $second = app(AuditEraser::class)->erase(
+        userId: '42',
+        userPublicId: (string) Str::uuid(),
+        mode: AuditEraser::ANONYMISE,
+        identifiers: ['Ada Lovelace'],
+    );
+
+    expect($report->changed())->toBe(1)
+        ->and($raw)->not->toBe('{}')
+        ->and(preg_match('/"source"\s*:\s*"settings"/', $raw))->toBe(1)
+        ->and(preg_match('/"name"\s*:\s*"erased"/', $raw))->toBe(1)
+        ->and(preg_match('/"user_agent"\s*:\s*"erased"/', $raw))->toBe(1)
+        ->and($raw)->not->toContain('Ada Lovelace')
+        ->and($raw)->not->toContain('Firefox')
+        ->and($second->changed())->toBe(0);
 });
 
 it('keeps structural keys that equal a username identifier', function (): void {
@@ -492,11 +559,106 @@ it('scrubs complete mailbox tokens including encoded forms and trailing punctuat
 
     expect(erasedActivityJson($activityId, 'attribute_changes'))->toEqual([
         'attributes' => [
-            'note' => 'Contact erased. Also billing+ada@example.test and billing.ada%40example.test',
+            'note' => 'Contact erased. Also billing+ada@example.test and billing.ada@example.test',
+            // Decode-first: %40 / \u0061 become the mailbox, then match; \u0040 in a longer local-part decodes but does not match.
             'encoded' => 'see erased and erased',
-            'unicode_at' => 'billing.ada\\u0040example.test',
+            'unicode_at' => 'billing.ada@example.test',
         ],
     ]);
+});
+
+it('does not match an accented prefix of the person\'s mailbox', function (): void {
+    $activityId = seedCausedActivity('project', '7', '42', [], [
+        'attributes' => ['note' => 'Write éada@example.test and ada@example.test'],
+    ]);
+
+    app(AuditEraser::class)->erase(
+        userId: '42',
+        userPublicId: (string) Str::uuid(),
+        mode: AuditEraser::ANONYMISE,
+        identifiers: ['ada@example.test'],
+    );
+
+    expect(erasedActivityJson($activityId, 'attribute_changes'))->toEqual([
+        'attributes' => ['note' => 'Write éada@example.test and erased'],
+    ]);
+});
+
+it('does not let a username identifier carve into a third-party mailbox', function (): void {
+    $activityId = seedCausedActivity('project', '7', '42', [], [
+        'attributes' => ['note' => 'billing.ada@example.test'],
+    ]);
+
+    app(AuditEraser::class)->erase(
+        userId: '42',
+        userPublicId: (string) Str::uuid(),
+        mode: AuditEraser::ANONYMISE,
+        identifiers: ['ada@example.test', 'ada'],
+    );
+
+    expect(erasedActivityJson($activityId, 'attribute_changes'))->toEqual([
+        'attributes' => ['note' => 'billing.ada@example.test'],
+    ]);
+});
+
+it('scrubs escaped Unicode name and phone forms after decoding', function (): void {
+    $activityId = seedCausedActivity('project', '7', '42', [], [
+        'attributes' => [
+            'note' => 'Signed J\\u00f6rg, call 39\\u0033331234567',
+        ],
+    ]);
+
+    app(AuditEraser::class)->erase(
+        userId: '42',
+        userPublicId: (string) Str::uuid(),
+        mode: AuditEraser::ANONYMISE,
+        identifiers: ['Jörg', '393331234567'],
+    );
+
+    expect(erasedActivityJson($activityId, 'attribute_changes'))->toEqual([
+        'attributes' => ['note' => 'Signed erased, call erased'],
+    ]);
+});
+
+it('does not roll back earlier rows when a surrogate pair appears in free text', function (): void {
+    $firstId = seedCausedActivity('project', '7', '42', ['ip' => '203.0.113.9'], [
+        'attributes' => ['title' => 'first'],
+    ]);
+    $secondId = seedCausedActivity('project', '8', '42', [], [
+        'attributes' => ['note' => '\\uD83D\\uDE00ada@example.test'],
+    ]);
+
+    $report = app(AuditEraser::class)->erase(
+        userId: '42',
+        userPublicId: (string) Str::uuid(),
+        mode: AuditEraser::ANONYMISE,
+        identifiers: ['ada@example.test'],
+    );
+
+    expect($report->changed())->toBe(2)
+        ->and(erasedActivityJson($firstId, 'properties'))->toEqual(['ip' => 'erased'])
+        ->and(DB::table('activity_log')->where('id', $firstId)->value('anonymised_at'))->not->toBeNull()
+        // Exact form: paired surrogates decode to U+1F600, then the mailbox is scrubbed.
+        ->and(erasedActivityJson($secondId, 'attribute_changes')['attributes']['note'])->toBe("\u{1F600}erased")
+        ->and(DB::table('activity_log')->where('id', $secondId)->value('anonymised_at'))->not->toBeNull();
+});
+
+it('tombstones a value with a lone surrogate instead of throwing', function (): void {
+    $activityId = seedCausedActivity('project', '7', '42', [], [
+        'attributes' => ['note' => 'broken \\uD83D alone'],
+    ]);
+
+    $report = app(AuditEraser::class)->erase(
+        userId: '42',
+        userPublicId: (string) Str::uuid(),
+        mode: AuditEraser::ANONYMISE,
+        identifiers: ['ada@example.test'],
+    );
+
+    expect($report->changed())->toBe(1)
+        ->and(erasedActivityJson($activityId, 'attribute_changes'))->toEqual([
+            'attributes' => ['note' => 'erased'],
+        ]);
 });
 
 it('scrubs personal keys when the subject morph has a type but no id', function (): void {
@@ -544,6 +706,34 @@ it('does not rewrite after generic patterns settle on the first run', function (
 
     expect($first->changed())->toBe(1)
         // Email pattern yields pre/erased; that still matches the identifier → fail closed.
+        ->and($description)->toBe('erased')
+        ->and($second->changed())->toBe(0)
+        ->and(DB::table('activity_log')->where('id', $activityId)->value('description'))->toBe($description);
+});
+
+it('fail-closes glued generic mailboxes so a second run is idle', function (): void {
+    $activityId = seedCausedActivity('project', '7', '42', [], []);
+
+    DB::table('activity_log')->where('id', $activityId)->update([
+        'description' => 'Contact bob@example.test@example.net',
+    ]);
+
+    $first = app(AuditEraser::class)->erase(
+        userId: '42',
+        userPublicId: (string) Str::uuid(),
+        mode: AuditEraser::ANONYMISE,
+        identifiers: [],
+    );
+    $description = DB::table('activity_log')->where('id', $activityId)->value('description');
+
+    $second = app(AuditEraser::class)->erase(
+        userId: '42',
+        userPublicId: (string) Str::uuid(),
+        mode: AuditEraser::ANONYMISE,
+        identifiers: [],
+    );
+
+    expect($first->changed())->toBe(1)
         ->and($description)->toBe('erased')
         ->and($second->changed())->toBe(0)
         ->and(DB::table('activity_log')->where('id', $activityId)->value('description'))->toBe($description);

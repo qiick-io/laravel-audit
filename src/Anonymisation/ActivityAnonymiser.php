@@ -21,40 +21,35 @@ use stdClass;
 use UnexpectedValueException;
 
 /**
- * The default AuditAnonymiser (design §5).
+ * The default AuditAnonymiser (design §5; decision 2026-11-29).
  *
  * For every row whose causer or subject is one of the subject's morph refs
  * (compared through the stored morph type, so a morph map is honoured, A7):
  * - every personal key in `properties` and `attribute_changes`, at any depth
- *   and in any spelling (`firstName`, `last-name`, `Phone Number`, compared
- *   like the secret floor), gets the tombstone: ip, ip_address, user_agent,
- *   email, username, name, first_name, last_name and `audit.personal_keys`;
- * - every string, in those JSON columns and in `description`, has the
- *   subject's identifiers replaced by the tombstone as whole tokens, then
- *   every email address and phone-like sequence (A14);
+ *   and in any spelling, gets the tombstone;
+ * - every free-text string is decoded (`\uXXXX` including surrogate pairs,
+ *   `%XX`), NFC-normalised, then has exact identifier tokens removed in one
+ *   pass with Unicode letter boundaries; undecodable values become the
+ *   tombstone (fail closed per value, never the whole JSON column);
+ * - optional generic email/phone patterns run once and must leave no further
+ *   match, or the value becomes the tombstone;
  * - `anonymised_at` is set.
  *
- * Scrubbing is a single pass: each identifier form is applied once (tombstone
- * excluded), mailbox tokens are compared to email identifiers, then generic
- * patterns run. If an identifier form still matches, the whole string becomes
- * the tombstone (fail closed). It never deletes a row and never changes the
- * event, the log, the timestamps or the morphs (A8). It is idempotent: a row
- * whose content does not change and that is already marked is skipped. Rows
- * are read lazily in chunks by id, inside one transaction.
+ * It never deletes a row and never changes the event, the log, the
+ * timestamps or the morphs (A8). It never throws on stored JSON or free text.
+ * It is idempotent: a row whose content does not change and that is already
+ * marked is skipped. Rows are read lazily in chunks by id, inside one
+ * transaction.
  *
  * @api The default AuditAnonymiser binding.
  */
 final class ActivityAnonymiser implements FleetAuditAnonymiserContract
 {
-    /** Email addresses, the most common PII in free text. */
-    private const string EMAIL_PATTERN = '/[A-Z0-9._%+-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}/i';
+    /** Email addresses with Unicode-aware edges (A14). */
+    private const string EMAIL_PATTERN = '/(?<![\p{L}\p{N}])[A-Z0-9._%+-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}(?![\p{L}\p{N}])/iu';
 
-    /**
-     * Mailbox tokens in plain, `%40`, or `\u0040` form (and percent / `\uXXXX`
-     * escapes inside the local-part or domain) so a complete address can be
-     * compared to an email identifier after decoding.
-     */
-    private const string MAILBOX_PATTERN = '/(?:\\\\u[0-9a-f]{4}|%[0-9a-f]{2}|[A-Z0-9._%+-])+(?:@|%40|\\\\u0040)(?:\\\\u[0-9a-f]{4}|%[0-9a-f]{2}|[A-Z0-9.-])+\.[A-Z]{2,}/i';
+    /** Placeholder host for masking mailboxes during username scrubbing. */
+    private const string MAILBOX_MASK_PREFIX = "\x00MB";
 
     /**
      * Phone-like sequences: 8 to 15 digits (E.164), with an optional `+` and
@@ -330,9 +325,8 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
     }
 
     /**
-     * Scrub a JSON column. When PHP cannot decode or re-encode what the DB
-     * stored, scrub the raw string; if that is not valid JSON either, fail
-     * closed to `{}`. Untouched columns keep their exact stored bytes.
+     * Scrub a JSON column without ever replacing it with `{}`. Unreadable
+     * payloads are patched per string / personal-key value.
      *
      * @param  list<string>  $personalKeys
      * @param  list<string>  $identifiers
@@ -353,7 +347,7 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
         $raw = self::stringColumn($row, $column);
 
         if ($decoded === null && $raw !== 'null') {
-            return $this->scrubJsonAsText($raw, $identifiers, $tombstone, $shouldScrubPatterns);
+            return $this->scrubJsonRaw($raw, $personalKeys, $identifiers, $tombstone, $shouldScrubPatterns);
         }
 
         $isDirty = false;
@@ -366,32 +360,69 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
         try {
             return json_encode($scrubbed, JSON_THROW_ON_ERROR);
         } catch (JsonException) {
-            return '{}';
+            return $this->scrubJsonRaw($raw, $personalKeys, $identifiers, $tombstone, $shouldScrubPatterns);
         }
     }
 
     /**
+     * @param  list<string>  $personalKeys
      * @param  list<string>  $identifiers
      */
-    private function scrubJsonAsText(
+    private function scrubJsonRaw(
         string $raw,
+        array $personalKeys,
         array $identifiers,
         string $tombstone,
         bool $shouldScrubPatterns,
     ): ?string {
-        $scrubbed = $this->scrubText($raw, $identifiers, $tombstone, $shouldScrubPatterns);
+        $isDirty = false;
+        $encodedTombstone = json_encode($tombstone, JSON_THROW_ON_ERROR);
 
-        if ($scrubbed === $raw) {
-            return null;
-        }
+        $patched = preg_replace_callback(
+            '/("(?:\\\\.|[^"\\\\])*")(\s*:\s*)("(?:\\\\.|[^"\\\\])*"|true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/',
+            function (array $match) use ($personalKeys, $encodedTombstone, &$isDirty): string {
+                $key = json_decode($match[1]);
 
-        try {
-            json_decode($scrubbed, flags: JSON_THROW_ON_ERROR);
+                if (! is_string($key) || ! in_array(SecretAttributeFloor::normalise($key), $personalKeys, true)) {
+                    return $match[0];
+                }
 
-            return $scrubbed;
-        } catch (JsonException) {
-            return '{}';
-        }
+                if ($match[3] === $encodedTombstone) {
+                    return $match[0];
+                }
+
+                $isDirty = true;
+
+                return $match[1].$match[2].$encodedTombstone;
+            },
+            $raw,
+        ) ?? $raw;
+
+        $patched = preg_replace_callback(
+            '/"(?:\\\\.|[^"\\\\])*"/',
+            function (array $match) use ($identifiers, $tombstone, $shouldScrubPatterns, $encodedTombstone, &$isDirty): string {
+                $decoded = json_decode($match[0]);
+
+                if (! is_string($decoded)) {
+                    $isDirty = true;
+
+                    return $encodedTombstone;
+                }
+
+                $scrubbed = $this->scrubText($decoded, $identifiers, $tombstone, $shouldScrubPatterns);
+
+                if ($scrubbed === $decoded) {
+                    return $match[0];
+                }
+
+                $isDirty = true;
+
+                return json_encode($scrubbed, JSON_THROW_ON_ERROR);
+            },
+            $patched,
+        ) ?? $patched;
+
+        return $isDirty ? $patched : null;
     }
 
     /**
@@ -526,11 +557,12 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
     }
 
     /**
-     * Single pass: each identifier form once (tombstone excluded), then
-     * complete mailbox tokens, then optional email/phone patterns. If an
-     * identifier form still matches, the whole value becomes the tombstone.
+     * Decode escapes, NFC-normalise, remove exact identifier tokens in one
+     * pass (mailboxes masked so usernames cannot carve into addresses), then
+     * optional generic patterns once. Fail closed when a second pass would
+     * still change the value.
      *
-     * @param  list<string>  $identifiers  longest first
+     * @param  list<string>  $identifiers
      */
     private function scrubText(
         string $text,
@@ -538,97 +570,187 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
         string $tombstone,
         bool $shouldScrubPatterns = true,
     ): string {
-        // Treat the configured tombstone as text, even if it contains "$1".
-        $replacement = static fn (): string => $tombstone;
-        $forms = ErasureSubject::identifierForms($identifiers);
+        $decoded = self::decodeEscapes($text);
 
-        $text = self::applyIdentifierForms($text, $forms, $replacement);
+        if ($decoded === null) {
+            return $tombstone;
+        }
 
-        $emailIdentifiers = [];
+        $working = self::nfc($decoded);
+        $canonicalIdentifiers = [];
 
         foreach ($identifiers as $identifier) {
-            if (str_contains($identifier, '@')) {
-                $emailIdentifiers[] = $identifier;
+            $decodedIdentifier = self::decodeEscapes($identifier);
+
+            if ($decodedIdentifier === null) {
+                return $tombstone;
             }
+
+            $canonicalIdentifiers[] = self::nfc($decodedIdentifier);
         }
 
-        if ($emailIdentifiers !== []) {
-            $text = $this->scrubMailboxTokens($text, $emailIdentifiers, $tombstone);
-        }
+        $forms = ErasureSubject::identifierForms($canonicalIdentifiers);
+        $working = self::applyIdentifierForms($working, $forms, $tombstone);
 
         if ($shouldScrubPatterns) {
-            $text = preg_replace_callback(
-                self::EMAIL_PATTERN,
-                fn (array $match): string => ErasureSubject::sameToken($match[0], $tombstone) ? $match[0] : $tombstone,
-                $text,
-            ) ?? throw new RuntimeException('Email addresses could not be scrubbed.');
-
-            $text = preg_replace_callback(
-                self::PHONE_PATTERN,
-                function (array $match) use ($tombstone): string {
-                    if (preg_match('/\A\d{4}-\d{2}-\d{2}\z/', $match[0]) === 1 || ErasureSubject::sameToken($match[0], $tombstone)) {
-                        return $match[0];
-                    }
-
-                    return $tombstone;
-                },
-                $text,
-            ) ?? throw new RuntimeException('Phone numbers could not be scrubbed.');
+            $working = self::scrubGenericPatterns($working, $tombstone);
         }
 
-        // Fail closed: a second form pass must be a no-op. If identifiers still
-        // chain (ada.l → erased.net), scrub the whole value.
-        $settled = self::applyIdentifierForms($text, $forms, $replacement);
+        $settled = self::applyIdentifierForms($working, $forms, $tombstone);
 
-        return $settled === $text ? $text : $tombstone;
+        if ($shouldScrubPatterns && self::scrubGenericPatterns($settled, $tombstone) !== $settled) {
+            return $tombstone;
+        }
+
+        return $settled === $working ? $working : $tombstone;
+    }
+
+    /** Replace emails and phone-like sequences; ISO dates are kept. */
+    private static function scrubGenericPatterns(string $text, string $tombstone): string
+    {
+        // Callback (not preg_replace replacement): the tombstone may contain `$1`.
+        $text = preg_replace_callback(
+            self::EMAIL_PATTERN,
+            static fn (): string => $tombstone,
+            $text,
+        ) ?? throw new RuntimeException('Email addresses could not be scrubbed.');
+
+        return preg_replace_callback(
+            self::PHONE_PATTERN,
+            function (array $match) use ($tombstone): string {
+                if (preg_match('/\A\d{4}-\d{2}-\d{2}\z/', $match[0])) {
+                    return $match[0];
+                }
+
+                return $tombstone;
+            },
+            $text,
+        ) ?? throw new RuntimeException('Phone numbers could not be scrubbed.');
     }
 
     /**
      * @param  list<string>  $forms
-     * @param  callable(): string  $replacement
      */
-    private static function applyIdentifierForms(string $text, array $forms, callable $replacement): string
+    private static function applyIdentifierForms(string $text, array $forms, string $tombstone): string
     {
-        foreach ($forms as $form) {
-            $text = preg_replace_callback(ErasureSubject::tokenPattern($form), $replacement, $text)
-                ?? throw new RuntimeException('An identifier could not be scrubbed.');
+        /** @var array<int, string> $maskedMailboxes */
+        $maskedMailboxes = [];
+        $masked = preg_replace_callback(
+            self::EMAIL_PATTERN,
+            function (array $match) use (&$maskedMailboxes): string {
+                $index = count($maskedMailboxes);
+                $maskedMailboxes[$index] = $match[0];
+
+                return self::MAILBOX_MASK_PREFIX.$index."\x00";
+            },
+            $text,
+        );
+
+        if (! is_string($masked)) {
+            return $tombstone;
         }
 
-        return $text;
-    }
+        foreach ($forms as $form) {
+            $masked = self::replaceIdentifierTokens($masked, $form, $tombstone);
+        }
 
-    /**
-     * @param  list<string>  $emailIdentifiers
-     */
-    private function scrubMailboxTokens(string $text, array $emailIdentifiers, string $tombstone): string
-    {
-        return preg_replace_callback(
-            self::MAILBOX_PATTERN,
-            function (array $match) use ($emailIdentifiers, $tombstone): string {
-                $canonical = self::canonicalMailbox($match[0]);
+        $restored = preg_replace_callback(
+            '/'.preg_quote(self::MAILBOX_MASK_PREFIX, '/').'(\d+)\x00/',
+            function (array $match) use ($maskedMailboxes, $forms, $tombstone): string {
+                $mailbox = $maskedMailboxes[$match[1]] ?? $match[0];
 
-                foreach ($emailIdentifiers as $emailIdentifier) {
-                    if (ErasureSubject::sameToken($canonical, $emailIdentifier)) {
+                foreach ($forms as $form) {
+                    if (str_contains($form, '@') && ErasureSubject::sameToken($mailbox, $form)) {
                         return $tombstone;
                     }
                 }
 
-                return $match[0];
+                return $mailbox;
             },
-            $text,
-        ) ?? throw new RuntimeException('Mailbox tokens could not be scrubbed.');
+            $masked,
+        );
+
+        return is_string($restored) ? $restored : $tombstone;
     }
 
-    private static function canonicalMailbox(string $token): string
+    private static function replaceIdentifierTokens(string $text, string $identifier, string $tombstone): string
     {
-        $token = str_ireplace('\\u0040', '@', str_ireplace('%40', '@', $token));
-        $token = preg_replace_callback(
-            '/\\\\u([0-9a-f]{4})/i',
-            fn (array $match): string => mb_chr(intval($match[1], 16), 'UTF-8'),
-            $token,
-        ) ?? $token;
+        $pattern = ErasureSubject::tokenPattern($identifier);
+        $offset = 0;
+        $out = '';
 
-        return rawurldecode($token);
+        while (preg_match($pattern, $text, $matches, PREG_OFFSET_CAPTURE, $offset) === 1) {
+            $matchText = $matches[0][0];
+            $matchStart = $matches[0][1];
+            $out .= substr($text, $offset, $matchStart - $offset);
+            $matchEnd = $matchStart + strlen($matchText);
+
+            if (! str_contains($identifier, '@')
+                && preg_match('/^[\p{L}\p{N}.]+/u', substr($text, $matchEnd), $tail) === 1) {
+                $matchEnd += strlen($tail[0]);
+            }
+
+            $out .= $tombstone;
+            $offset = $matchEnd;
+        }
+
+        return $out.substr($text, $offset);
+    }
+
+    /**
+     * Decode `\uXXXX` (pairing UTF-16 surrogates) and `%XX`. Returns null when
+     * a lone surrogate appears — caller fail-closes the value.
+     */
+    private static function decodeEscapes(string $text): ?string
+    {
+        $failed = false;
+
+        $decoded = preg_replace_callback(
+            '/\\\\u([dD][89aAbB][0-9a-fA-F]{2})\\\\u([dD][c-fC-F][0-9a-fA-F]{2})/',
+            static function (array $match): string {
+                return mb_chr(
+                    0x10000 + ((intval($match[1], 16) - 0xD800) << 10) + (intval($match[2], 16) - 0xDC00),
+                    'UTF-8',
+                ) ?: '';
+            },
+            $text,
+        );
+
+        if (! is_string($decoded)) {
+            return null;
+        }
+
+        $decoded = preg_replace_callback(
+            '/\\\\u([0-9a-fA-F]{4})/',
+            static function (array $match) use (&$failed): string {
+                // Surrogate code units are not scalar Unicode scalar values.
+                if (preg_match('/^[dD][89aAbBcfCF][0-9a-fA-F]{2}$/', $match[1]) === 1) {
+                    $failed = true;
+
+                    return '';
+                }
+
+                return mb_chr(intval($match[1], 16), 'UTF-8') ?: '';
+            },
+            $decoded,
+        );
+
+        if ($failed || ! is_string($decoded)) {
+            return null;
+        }
+
+        return rawurldecode($decoded);
+    }
+
+    private static function nfc(string $text): string
+    {
+        $normalised = \Normalizer::normalize($text, \Normalizer::FORM_C);
+
+        if (! is_string($normalised)) {
+            return $text;
+        }
+
+        return $normalised;
     }
 
     /**
