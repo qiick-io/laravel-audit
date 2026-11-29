@@ -162,9 +162,15 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
                         $query->orWhereIn(new LowercaseAuditColumnExpression($selector), $publicIds);
                     }
 
-                    foreach ($publicIds as $publicId) {
-                        $query->orWhere('properties', 'like', '%'.$publicId.'%');
-                    }
+                    // Key-name needles (not UUIDs): case-sensitive LIKE on the
+                    // UUID fails on server engines when attribution is stored
+                    // uppercase. `%api%key_id%` also matches a stored
+                    // `api\u005fkey_id` escape without engine-specific `\`
+                    // LIKE escaping. Ownership checks the decoded top-level
+                    // value case-insensitively in PHP.
+                    $query
+                        ->orWhere('properties', 'like', '%api%key_id%')
+                        ->orWhere('properties', 'like', '%api%key_created_by%');
                 }
             });
 
@@ -194,10 +200,12 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
             // database predicates. Fleet runs verify exact ownership because
             // a case-insensitive collation can return broader matches.
             $hasMorph = $publicIds === [] || $hasSubjectRef || $hasCauserRef;
-            // Read credentials from the raw JSON text: PHP's decoder rejects
-            // documents whose keys hold `\u0000`, and the UUID needle is enough.
-            $hasCredential = $propertiesRaw !== null && self::rawJsonHasPublicId($propertiesRaw, 'api_key_id', $publicIds);
-            $hasCreator = $propertiesRaw !== null && self::rawJsonHasPublicId($propertiesRaw, 'api_key_created_by', $publicIds);
+            // Reserved attribution is top-level only (ActivityAttributor). Nested
+            // `context.api_key_id` must not claim ownership. Odd keys (`\u0000`)
+            // are sanitised so PHP can decode without JSON path operators.
+            $propertiesMap = self::propertiesMap($propertiesRaw);
+            $hasCredential = self::hasPublicId($propertiesMap['api_key_id'] ?? null, $publicIds);
+            $hasCreator = self::hasPublicId($propertiesMap['api_key_created_by'] ?? null, $publicIds);
             $isOwnActivity = $hasMorph || $hasCredential;
 
             if (! $isOwnActivity && ! $hasCreator) {
@@ -271,24 +279,49 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
     }
 
     /**
-     * Match a reserved UUID in the raw JSON text without decoding (odd keys
-     * like `\u0000…` make PHP's decoder reject the whole document).
+     * Top-level properties as a map. `\u0000` in keys is rewritten so PHP can
+     * decode; `\uXXXX` in key names (e.g. `api\u005fkey_id`) becomes the real
+     * key. Nested objects stay nested — callers must not walk them for
+     * reserved attribution.
      *
-     * @param  list<string>  $publicIds
+     * @return array<string, mixed>
      */
-    private static function rawJsonHasPublicId(string $raw, string $key, array $publicIds): bool
+    private static function propertiesMap(?string $raw): array
     {
-        foreach ($publicIds as $publicId) {
-            // `\s*` absorbs MySQL's spaced JSON re-serialisation after `:`.
-            if (preg_match(
-                '/"'.preg_quote($key, '/').'"\s*:\s*"'.preg_quote($publicId, '/').'"/i',
-                $raw,
-            ) === 1) {
-                return true;
+        if ($raw === null) {
+            return [];
+        }
+
+        $decoded = self::tryDecodeAssociativeMap($raw)
+            ?? self::tryDecodeAssociativeMap(str_ireplace('\\u0000', '\\uFFFD', $raw));
+
+        return $decoded ?? [];
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private static function tryDecodeAssociativeMap(string $raw): ?array
+    {
+        try {
+            $decoded = json_decode($raw, true, flags: JSON_THROW_ON_ERROR);
+        } catch (JsonException) {
+            return null;
+        }
+
+        if (! is_array($decoded)) {
+            return null;
+        }
+
+        $map = [];
+
+        foreach ($decoded as $key => $value) {
+            if (is_string($key)) {
+                $map[$key] = $value;
             }
         }
 
-        return false;
+        return $map;
     }
 
     /**
