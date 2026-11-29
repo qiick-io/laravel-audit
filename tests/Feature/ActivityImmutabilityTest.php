@@ -43,6 +43,10 @@ it('does not mass-assign the package columns', function (): void {
         'organisation_id' => '0193a3b0-7c1d-7000-8000-00000000cafe',
         'schema_version' => 0,
         'request_id' => 'forged',
+        'trace_id' => str_repeat('f', 32),
+        'content_hash' => str_repeat('a', 64),
+        'previous_hash' => str_repeat('b', 64),
+        'batch_uuid' => '0193a3b0-7c1d-7000-8000-00000000babe',
         'anonymised_at' => '2026-11-24 10:00:00',
     ]);
 

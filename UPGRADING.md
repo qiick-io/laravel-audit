@@ -13,6 +13,16 @@ tagged release.
   caches discovered listeners. Drain queued listeners that hold the old class
   before deploying.
 
+- `activity_log` gains `trace_id` (char(32), indexed), `content_hash`,
+  `previous_hash` (char(64)) and `batch_uuid` (uuid), all nullable and unused
+  until their features land after 1.0. The `create_` migration was edited in
+  place: recreate the table (`migrate:fresh`, or drop and re-run the package
+  migration on a database whose audit rows you can lose). A beta adopter that
+  must keep its rows can instead add the four columns with the same types by
+  hand; the 1.0 schema is the one in `docs/reference-schema.md`.
+- `impersonator_id` is a reserved property key: a value a caller puts there
+  is now removed.
+
 ## Migrations before 1.0.0
 
 Migrations freeze at the first stable release (`1.0.0`). Until then, schema

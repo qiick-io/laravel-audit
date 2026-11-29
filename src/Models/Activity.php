@@ -34,6 +34,10 @@ use Spatie\Activitylog\Models\Activity as SpatieActivity;
  * @property string|null $organisation_id
  * @property int $schema_version
  * @property string|null $request_id
+ * @property string|null $trace_id
+ * @property string|null $content_hash Reserved for the hash chain; null in 0.x.
+ * @property string|null $previous_hash Reserved for the hash chain; null in 0.x.
+ * @property string|null $batch_uuid Reserved for batches; null in 0.x.
  * @property CarbonImmutable|null $anonymised_at
  *
  * @api
@@ -105,7 +109,10 @@ class Activity extends SpatieActivity
      */
     private static function packageColumns(): array
     {
-        return ['id', 'public_id', 'organisation_id', 'schema_version', 'request_id', 'anonymised_at'];
+        return [
+            'id', 'public_id', 'organisation_id', 'schema_version', 'request_id', 'anonymised_at',
+            'trace_id', 'content_hash', 'previous_hash', 'batch_uuid',
+        ];
     }
 
     /**

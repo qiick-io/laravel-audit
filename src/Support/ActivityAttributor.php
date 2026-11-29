@@ -81,6 +81,9 @@ final class ActivityAttributor
             'api_key_prefix' => $actor->apiKeyPrefix,
             'api_key_created_by' => $actor->apiKeyCreatedBy,
             'oauth_client_id' => $actor->oauthClientId,
+            // Reserved for impersonation (after 1.0): the package will write
+            // it, so a caller's value is always removed until then.
+            'impersonator_id' => null,
         ];
 
         return collect($properties ?? [])
