@@ -26,7 +26,8 @@ use Spatie\Activitylog\Actions\LogActivityAction as SpatieLogActivityAction;
  * beforeLogging callback (ActivityAttributor), so the server always wins. It
  * redacts secret values in attribute_changes, resolves description
  * placeholders through the secret floor, and replaces any public_id a
- * caller set.
+ * caller set, and clears the reserved columns (trace_id, content_hash,
+ * previous_hash, batch_uuid) a caller set through tap().
  *
  * It also writes `schema_version` itself rather than relying on the column
  * default: externa's adopted table defaults to `0` (legacy rows), and every
@@ -48,6 +49,12 @@ class LogActivityAction extends SpatieLogActivityAction
         $activity->setAttribute('public_id', null);
         $activity->setUniqueIds();
         $activity->setAttribute('schema_version', Activity::currentSchemaVersion());
+
+        // Reserved for features after 1.0 (issue #34): tap() bypasses the
+        // mass-assignment guard, so a caller's value is cleared here.
+        foreach (Activity::reservedColumns() as $reservedColumn) {
+            $activity->setAttribute($reservedColumn, null);
+        }
 
         // One spelling per log, so the retention floors match on every engine.
         $logName = $activity->getAttribute('log_name');

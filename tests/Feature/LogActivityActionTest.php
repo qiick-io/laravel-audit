@@ -50,3 +50,19 @@ it('replaces a public_id the caller set', function (): void {
 
     expect(Activity::query()->sole()->public_id)->not->toBe('0193a3b0-7c1d-7000-8000-00000000beef');
 });
+
+it('clears the reserved columns a caller set through tap() (issue #34)', function (bool $isBuffered): void {
+    config()->set('activitylog.buffer.enabled', $isBuffered);
+
+    activity()->tap(function (Activity $activity): void {
+        $activity->trace_id = str_repeat('f', 32);
+        $activity->content_hash = str_repeat('a', 64);
+        $activity->previous_hash = str_repeat('b', 64);
+        $activity->batch_uuid = '0193a3b0-7c1d-7000-8000-00000000babe';
+    })->log('forged reserved columns');
+
+    app(ActivityBuffer::class)->flush();
+
+    expect(Activity::query()->sole()->only(['trace_id', 'content_hash', 'previous_hash', 'batch_uuid']))
+        ->toBe(['trace_id' => null, 'content_hash' => null, 'previous_hash' => null, 'batch_uuid' => null]);
+})->with(['stored directly' => false, 'buffered' => true]);

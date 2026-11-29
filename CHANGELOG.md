@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Reserved, nullable `activity_log` columns for features after 1.0:
+  `trace_id` (W3C Trace Context, indexed), and `content_hash`,
+  `previous_hash` and `batch_uuid` for the hash chain and batches (#34).
+- `impersonator_id` is a reserved property key: the package removes a
+  caller's value.
 - Fleet-standard `AuditEraser` for full and organisation-scoped erasure, with
   dry-run counts and a counts-only event after the audit transaction commits.
 - `php artisan audit:check`, the deploy check (F2): it fails on invalid

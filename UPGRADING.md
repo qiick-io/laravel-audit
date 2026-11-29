@@ -13,6 +13,39 @@ tagged release.
   caches discovered listeners. Drain queued listeners that hold the old class
   before deploying.
 
+- `activity_log` gains `trace_id` (char(32), indexed), `content_hash`,
+  `previous_hash` (char(64)) and `batch_uuid` (uuid), all nullable and unused
+  until their features land after 1.0. The `create_` migration was edited in
+  place under the same name, so `migrate` alone does nothing: the
+  `migrations` table already records it, and dropping `activity_log` by hand
+  only leaves the table missing. Pick one:
+  - **Audit rows you can lose** (local, staging): `php artisan migrate:fresh`,
+    or remove the record and the table, then migrate:
+
+    ```sql
+    DROP TABLE activity_log;
+    DELETE FROM migrations WHERE migration = '2026_11_24_000000_create_activity_log_table';
+    ```
+
+    and run `php artisan migrate`, which creates the table with the new
+    columns.
+  - **Rows you must keep:** leave the migration record alone and add the
+    columns in a product migration, nullable, with the `trace_id` index:
+
+    ```php
+    Schema::table('activity_log', function (Blueprint $table): void {
+        $table->char('trace_id', 32)->nullable()->index();
+        $table->char('content_hash', 64)->nullable();
+        $table->char('previous_hash', 64)->nullable();
+        $table->uuid('batch_uuid')->nullable();
+    });
+    ```
+
+    Existing rows keep null in all four. The 1.0 schema is the one in
+    `docs/reference-schema.md`.
+- `impersonator_id` is a reserved property key: a value a caller puts there
+  is now removed.
+
 ## Migrations before 1.0.0
 
 Migrations freeze at the first stable release (`1.0.0`). Until then, schema
