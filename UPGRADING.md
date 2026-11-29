@@ -7,21 +7,19 @@ tagged release.
 ## From 0.1.0-beta.2
 
 No schema change. One config key is renamed; the other changes are renames.
-The old names below remain as deprecated aliases for this 0.x line; their
-removal will be recorded here before the release that removes them.
+The old class and interface names are aliases of the new ones (the same
+types), so existing type hints, bindings and implementations keep working;
+their removal will be recorded here before the release that removes them.
 
-- **Config.** Rename `audit.user_agent_max` to
-  `audit.user_agent_max_length` in a published `config/audit.php`. The old
-  key is no longer read, so set the new one explicitly if you changed its
-  default of 512.
-- **Services.** `Qiick\Audit\Support\ActivityAttributor` is
+- **Config.** Rename `audit.user_agent_max` to `audit.user_agent_max_length`
+  in a published `config/audit.php`. Boot stops while the old key is present,
+  so the rename cannot be missed.
+- **Services (internal).** `Qiick\Audit\Support\ActivityAttributor` is
   `Qiick\Audit\Services\ActivityAttributionService`,
   `Support\ActivityLogger` is `Services\ActivityLoggerService`,
   `Support\RetentionPurger` is `Services\RetentionPurgeService`,
   `Support\SecretAttributeFloor` is `Services\SecretAttributeFloorService`,
   and `Support\AuditCommitService` is `Services\AuditCommitService`.
-  Update imports where a product extends or rebinds one of them; the old
-  classes still delegate to the new ones.
 - **Value objects.** `Qiick\Audit\Contracts\AuditActor` is
   `Qiick\Audit\Data\AuditActorData`, `Contracts\AnonymisationReport` is
   `Data\AnonymisationReportData`, `Contracts\MorphRef` is
@@ -29,15 +27,14 @@ removal will be recorded here before the release that removes them.
   `Data\ErasureSubjectData`. The constructors and properties are unchanged.
 - **Contracts.** `Qiick\Audit\Contracts\AuditActorResolver` is
   `AuditActorResolverContract`, `Contracts\OrganisationResolver` is
-  `OrganisationResolverContract`, and `Contracts\AuditAnonymiser` is
-  `AuditAnonymiserContract`. The old resolver interfaces extend their `Contract`
-  names; the anonymiser contract extends the old `AuditAnonymiser`, and the
-  provider binds both names to the same implementation. A product that
-  replaces the anonymiser for fleet erasure should implement
-  `AuditAnonymiserContract`; `FleetAuditAnonymiserContract` is a deprecated
-  alias of it.
-- **Traits.** `LogsActivity`, `CausesActivity` and `HasActivity` now delegate
-  to `LogsActivityTrait`, `CausesActivityTrait` and `HasActivityTrait`.
+  `OrganisationResolverContract`, and `FleetAuditAnonymiserContract` is
+  `AuditAnonymiserContract`. Bind a product resolver or anonymiser under
+  either name: each canonical name falls back to its 0.x binding, and the
+  package resolves the canonical names. `AuditAnonymiser` stays a separate,
+  deprecated interface for direct `anonymise()` calls, and
+  `app(AuditAnonymiser::class)` still returns that binding.
+- **Traits.** `LogsActivity`, `CausesActivity` and `HasActivity` now use
+  `LogsActivityTrait`, `CausesActivityTrait` and `HasActivityTrait`.
   Models using the old names keep working; new code should use the suffixed
   names.
 

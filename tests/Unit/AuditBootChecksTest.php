@@ -91,3 +91,10 @@ it('fails when the clean action does not extend the package clean action', funct
     expect(fn () => bootChecks()->assert())
         ->toThrow(RuntimeException::class, 'activitylog.actions.clean_log must extend '.CleanActivityLogAction::class.': it applies the two retention floors.');
 })->with(['spatie action' => [Spatie\Activitylog\Actions\CleanActivityLogAction::class], 'null' => [null]]);
+
+it('stops on the user agent length key renamed before 1.0', function (): void {
+    config()->set('audit.user_agent_max', 256);
+
+    expect(fn () => bootChecks()->assert())
+        ->toThrow(RuntimeException::class, 'audit.user_agent_max was renamed to audit.user_agent_max_length: rename the key in config/audit.php.');
+});

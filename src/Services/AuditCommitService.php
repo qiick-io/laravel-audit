@@ -15,7 +15,7 @@ use RuntimeException;
  *
  * @internal
  */
-class AuditCommitService
+final class AuditCommitService
 {
     /** @param Closure(): mixed $dispatch */
     public static function afterCommit(Connection $connection, Closure $dispatch): void

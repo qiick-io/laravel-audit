@@ -17,7 +17,7 @@ use Qiick\Audit\Models\Activity;
  *
  * @api
  */
-readonly class MorphReferenceData
+final readonly class MorphReferenceData
 {
     public function __construct(public string $type, public string $id)
     {

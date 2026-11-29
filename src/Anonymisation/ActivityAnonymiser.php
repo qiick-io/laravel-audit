@@ -8,14 +8,14 @@ use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Carbon;
 use InvalidArgumentException;
 use JsonException;
-use Qiick\Audit\Contracts\AnonymisationReport;
-use Qiick\Audit\Contracts\FleetAuditAnonymiserContract;
+use Qiick\Audit\Contracts\AuditAnonymiserContract;
+use Qiick\Audit\Data\AnonymisationReportData;
 use Qiick\Audit\Data\ErasureSubjectData;
 use Qiick\Audit\Erasure\ErasureReport;
 use Qiick\Audit\Events\ActivityAnonymisedEvent;
 use Qiick\Audit\Models\Activity;
-use Qiick\Audit\Support\AuditCommitService;
-use Qiick\Audit\Support\SecretAttributeFloor;
+use Qiick\Audit\Services\AuditCommitService;
+use Qiick\Audit\Services\SecretAttributeFloorService;
 use RuntimeException;
 use stdClass;
 use UnexpectedValueException;
@@ -43,7 +43,7 @@ use UnexpectedValueException;
  *
  * @api The default AuditAnonymiser binding.
  */
-final class ActivityAnonymiser implements FleetAuditAnonymiserContract
+final class ActivityAnonymiser implements AuditAnonymiserContract
 {
     /**
      * Mailboxes with Unicode local-parts and letter-aware edges (A14).
@@ -74,16 +74,16 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
         return ['ip', 'ip_address', 'user_agent', 'email', 'username', 'name', 'first_name', 'last_name'];
     }
 
-    public function anonymise(ErasureSubjectData $subject): AnonymisationReport
+    public function anonymise(ErasureSubjectData $subject): AnonymisationReportData
     {
         $activityModel = Activity::newConfiguredModel();
         $connection = $activityModel->getConnection();
 
-        return $connection->transaction(function () use ($activityModel, $connection, $subject): AnonymisationReport {
+        return $connection->transaction(function () use ($activityModel, $connection, $subject): AnonymisationReportData {
             $counts = $this->scrubRows($activityModel, $subject);
             AuditCommitService::afterCommit($connection, fn () => event(new ActivityAnonymisedEvent($counts['anonymised'], $subject->refs)));
 
-            return new AnonymisationReport($counts['anonymised']);
+            return new AnonymisationReportData($counts['anonymised']);
         });
     }
 
@@ -420,7 +420,7 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
      * Scrub the supplied identifiers there without blanking the other
      * person's names, email addresses, IP address or user agent.
      *
-     * @param  list<string>  $propertyKeys  scrubbed in `properties`, normalised (SecretAttributeFloor::normalise())
+     * @param  list<string>  $propertyKeys  scrubbed in `properties`, normalised (SecretAttributeFloorService::normalise())
      * @param  list<string>  $changeKeys  scrubbed in `attribute_changes`, normalised
      * @param  list<string>  $identifiers  longest first
      * @return array<string, string>
@@ -540,7 +540,7 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
             function (array $match) use ($personalKeys, $encodedTombstone, &$isDirty): string {
                 $key = json_decode($match[1]);
 
-                if (! is_string($key) || ! in_array(SecretAttributeFloor::normalise($key), $personalKeys, true)) {
+                if (! is_string($key) || ! in_array(SecretAttributeFloorService::normalise($key), $personalKeys, true)) {
                     return $match[0];
                 }
 
@@ -702,7 +702,7 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
         bool $shouldScrubPatterns,
         bool &$isDirty,
     ): mixed {
-        if (in_array(SecretAttributeFloor::normalise($key), $personalKeys, true)) {
+        if (in_array(SecretAttributeFloorService::normalise($key), $personalKeys, true)) {
             if ($nestedValue !== $tombstone) {
                 $isDirty = true;
             }
@@ -977,14 +977,14 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
             throw new InvalidArgumentException('audit.personal_keys must be a list of property keys.');
         }
 
-        $personalKeys = array_map(SecretAttributeFloor::normalise(...), self::builtInPersonalKeys());
+        $personalKeys = array_map(SecretAttributeFloorService::normalise(...), self::builtInPersonalKeys());
 
         foreach ($configuredKeys as $configuredKey) {
             if (! is_string($configuredKey)) {
                 throw new InvalidArgumentException('audit.personal_keys must be a list of property keys.');
             }
 
-            $personalKeys[] = SecretAttributeFloor::normalise($configuredKey);
+            $personalKeys[] = SecretAttributeFloorService::normalise($configuredKey);
         }
 
         return $personalKeys;

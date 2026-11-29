@@ -26,9 +26,9 @@ use Qiick\Audit\Models\Activity;
  *
  * @internal
  */
-readonly class RetentionPurgeService
+final readonly class RetentionPurgeService
 {
-    protected function __construct(
+    private function __construct(
         public int $retentionDays,
         public int $securityRetentionDays,
         /** @var non-empty-list<string> lower-cased */

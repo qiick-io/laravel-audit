@@ -35,7 +35,7 @@ use Qiick\Audit\Models\Activity;
  *
  * @internal
  */
-class ActivityAttributionService
+final class ActivityAttributionService
 {
     /** The request_id column is string(128); longer or unsafe tokens are dropped. */
     private const int MAX_REQUEST_ID_LENGTH = 128;

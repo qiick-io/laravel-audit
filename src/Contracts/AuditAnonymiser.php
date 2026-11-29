@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Qiick\Audit\Contracts;
 
 use Qiick\Audit\Data\AnonymisationReportData;
+use Qiick\Audit\Data\ErasureSubjectData;
 
 /**
  * @deprecated Use Qiick\Audit\Contracts\AuditAnonymiserContract. A product
@@ -14,5 +15,5 @@ use Qiick\Audit\Data\AnonymisationReportData;
  */
 interface AuditAnonymiser
 {
-    public function anonymise(ErasureSubject $subject): AnonymisationReportData;
+    public function anonymise(ErasureSubjectData $subject): AnonymisationReportData;
 }

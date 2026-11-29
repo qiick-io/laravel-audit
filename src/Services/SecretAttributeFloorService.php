@@ -37,7 +37,7 @@ use Spatie\Activitylog\Support\ChangeDetector;
  *
  * @internal
  */
-class SecretAttributeFloorService
+final class SecretAttributeFloorService
 {
     /** What a secret value is replaced with. */
     public const string REDACTED = '[redacted]';

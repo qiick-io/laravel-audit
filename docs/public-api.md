@@ -20,9 +20,8 @@ and `AuditContext::httpRequest()` are `@internal` methods of a public class.
 
 `Qiick\Audit\Audit` is this package's organisation stamp; it is unrelated to
 the `Qiick\ApiKeys\Audit` helper, so import it by its full name where both
-packages are installed. Names marked deprecated are 0.x aliases kept so a beta
-adopter's binding or model keeps working; the canonical name in the list is
-the one to use in new code.
+packages are installed. `AuditAnonymiser` and the traits without the `Trait`
+suffix are deprecated 0.x names; use the canonical name in new code.
 
 - `Qiick\Audit\Actions\CleanActivityLogAction` (class)
 - `Qiick\Audit\Actions\LogActivityAction` (class)
@@ -35,16 +34,9 @@ the one to use in new code.
 - `Qiick\Audit\Concerns\HasActivityTrait` (trait)
 - `Qiick\Audit\Concerns\LogsActivity` (trait)
 - `Qiick\Audit\Concerns\LogsActivityTrait` (trait)
-- `Qiick\Audit\Contracts\AnonymisationReport` (class)
-- `Qiick\Audit\Contracts\AuditActor` (class)
-- `Qiick\Audit\Contracts\AuditActorResolver` (interface)
 - `Qiick\Audit\Contracts\AuditActorResolverContract` (interface)
 - `Qiick\Audit\Contracts\AuditAnonymiser` (interface)
 - `Qiick\Audit\Contracts\AuditAnonymiserContract` (interface)
-- `Qiick\Audit\Contracts\ErasureSubject` (class)
-- `Qiick\Audit\Contracts\FleetAuditAnonymiserContract` (interface)
-- `Qiick\Audit\Contracts\MorphRef` (class)
-- `Qiick\Audit\Contracts\OrganisationResolver` (interface)
 - `Qiick\Audit\Contracts\OrganisationResolverContract` (interface)
 - `Qiick\Audit\Data\AnonymisationReportData` (class)
 - `Qiick\Audit\Data\AuditActorData` (class)
@@ -60,12 +52,31 @@ the one to use in new code.
 - `Qiick\Audit\Resolvers\NullOrganisationResolver` (class)
 - `Qiick\Audit\Resolvers\RequestAttributeActorResolver` (class)
 
+Deprecated 0.x aliases, registered with `class_alias()` from `aliases.php`
+(Composer loads it eagerly). Each is the same type as its canonical name, so a
+type hint, an `instanceof` or a beta implementation's signature written with
+the old name keeps working:
+
+| 0.x name | Canonical name |
+| --- | --- |
+| `Qiick\Audit\Contracts\AnonymisationReport` | `Qiick\Audit\Data\AnonymisationReportData` |
+| `Qiick\Audit\Contracts\AuditActor` | `Qiick\Audit\Data\AuditActorData` |
+| `Qiick\Audit\Contracts\ErasureSubject` | `Qiick\Audit\Data\ErasureSubjectData` |
+| `Qiick\Audit\Contracts\MorphRef` | `Qiick\Audit\Data\MorphReferenceData` |
+| `Qiick\Audit\Contracts\AuditActorResolver` | `Qiick\Audit\Contracts\AuditActorResolverContract` |
+| `Qiick\Audit\Contracts\OrganisationResolver` | `Qiick\Audit\Contracts\OrganisationResolverContract` |
+| `Qiick\Audit\Contracts\FleetAuditAnonymiserContract` | `Qiick\Audit\Contracts\AuditAnonymiserContract` |
+
+The internal `Qiick\Audit\Support\*` classes are aliased to their
+`Qiick\Audit\Services\*` names the same way.
+
 Container bindings the provider registers with `bindIf` (a product binding
-wins): `AuditActorResolverContract` → `RequestAttributeActorResolver`,
-`OrganisationResolverContract` → `NullOrganisationResolver`,
-`AuditAnonymiserContract` → `ActivityAnonymiser`. The 0.x names
-`AuditActorResolver`, `OrganisationResolver` and `AuditAnonymiser` remain bound
-to the same implementations for beta adopters. `AuditContext` is scoped.
+wins): `AuditActorResolver` → `RequestAttributeActorResolver`,
+`OrganisationResolver` → `NullOrganisationResolver`, `AuditAnonymiser` →
+`ActivityAnonymiser`. Each canonical contract name resolves through its 0.x
+binding unless the product binds the canonical name itself, so a product binds
+either name. `AuditEraser` is built with the `AuditAnonymiserContract`
+binding. `AuditContext` is scoped.
 
 ## Config keys
 
@@ -166,8 +177,7 @@ migration, never in place:
   `DELETE` / `ANONYMISE` modes and the optional organisation scope,
   `AuditAnonymiserContract`, `ErasureReport` and its counts,
   `SubjectErasedEvent` (counts only, after the outermost commit),
-  `anonymise()` with `ErasureSubject` and `AnonymisationReportData`, the
+  `anonymise()` with `ErasureSubjectData` and `AnonymisationReportData`, the
   erasure event for direct anonymiser calls, and the constant
-  `audit.erasure_tombstone`. `AuditAnonymiser`,
-  `FleetAuditAnonymiserContract`, `AnonymisationReport` and `MorphRef` are
-  deprecated 0.x names kept as aliases.
+  `audit.erasure_tombstone`. The deprecated `AuditAnonymiser` interface and
+  the 0.x aliases above are not part of the frozen surface.

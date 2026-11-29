@@ -18,7 +18,7 @@ use InvalidArgumentException;
  *
  * @api
  */
-readonly class AuditActorData
+final readonly class AuditActorData
 {
     /** The nil UUID is never a public key a product can show. */
     private const string NIL_UUID = '00000000-0000-0000-0000-000000000000';

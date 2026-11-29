@@ -23,6 +23,7 @@ use Qiick\Audit\Contracts\AuditAnonymiser;
 use Qiick\Audit\Contracts\AuditAnonymiserContract;
 use Qiick\Audit\Contracts\OrganisationResolver;
 use Qiick\Audit\Contracts\OrganisationResolverContract;
+use Qiick\Audit\Erasure\AuditEraser;
 use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Resolvers\NullOrganisationResolver;
 use Qiick\Audit\Resolvers\RequestAttributeActorResolver;
@@ -75,14 +76,18 @@ final class AuditServiceProvider extends ServiceProvider
         $this->app->scoped(AuditContext::class);
 
         // bindIf: a product provider that bound its own resolver keeps it. The
-        // suffixed contracts resolve through the old binding so a resolver
-        // registered under either name is still the one the package uses.
+        // package resolves the suffixed contracts, which fall back to the 0.x
+        // binding, so a product binding under either name is the one used.
         $this->app->bindIf(AuditActorResolver::class, RequestAttributeActorResolver::class);
         $this->app->bindIf(AuditActorResolverContract::class, fn (Container $app) => $app->make(AuditActorResolver::class));
         $this->app->bindIf(OrganisationResolver::class, NullOrganisationResolver::class);
         $this->app->bindIf(OrganisationResolverContract::class, fn (Container $app) => $app->make(OrganisationResolver::class));
         $this->app->bindIf(AuditAnonymiser::class, ActivityAnonymiser::class);
         $this->app->bindIf(AuditAnonymiserContract::class, fn (Container $app) => $app->make(AuditAnonymiser::class));
+
+        // The eraser takes the canonical contract, so a product anonymiser
+        // bound under either name is the one fleet erasure runs.
+        $this->app->bindIf(AuditEraser::class, fn (Container $app) => new AuditEraser($app->make(AuditAnonymiserContract::class)));
     }
 
     /**

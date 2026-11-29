@@ -10,7 +10,7 @@ namespace Qiick\Audit\Data;
  *
  * @api
  */
-readonly class AnonymisationReportData
+final readonly class AnonymisationReportData
 {
     public function __construct(public int $rows) {}
 }

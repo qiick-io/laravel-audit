@@ -16,7 +16,7 @@ use InvalidArgumentException;
  *
  * @api
  */
-readonly class ErasureSubjectData
+final readonly class ErasureSubjectData
 {
     /**
      * @param  list<MorphReferenceData>  $refs  every model that identifies the person: user, principals, keys

@@ -16,6 +16,7 @@ use RuntimeException;
  * - the activity model, the logging action and the clean action are the
  *   package's, or extend them: the public_id, the string-safe scopes, the
  *   server-side attribution and the retention floors live there;
+ * - the published config has no key renamed before 1.0 (`user_agent_max`);
  * - `app.timezone` is UTC (A13);
  * - in production, the log is on and written before the response (A9: OWASP,
  *   security events must not be lost or turned off by one env variable).
@@ -47,6 +48,12 @@ final readonly class AuditBootChecks
 
         if (! is_string($cleanActivityLogAction) || ! is_a($cleanActivityLogAction, CleanActivityLogAction::class, true)) {
             throw new RuntimeException('activitylog.actions.clean_log must extend '.CleanActivityLogAction::class.': it applies the two retention floors.');
+        }
+
+        // Renamed before 1.0. Failing loudly beats silently storing user
+        // agents at the default length the product had changed.
+        if ($this->config->has('audit.user_agent_max')) {
+            throw new RuntimeException('audit.user_agent_max was renamed to audit.user_agent_max_length: rename the key in config/audit.php.');
         }
 
         if ($this->config->get('app.timezone') !== 'UTC') {
