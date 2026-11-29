@@ -172,39 +172,35 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
             $query->where('organisation_id', $organisationId);
         }
 
-        $candidates = $isDryRun ? $query : (clone $query)->select('id');
+        // Unlocked, chunked scan by id: decide ownership from the page row, then
+        // lock and recheck only eligible ids. Locking every properties-bearing
+        // candidate would wait on unrelated rows held by other sessions.
         $counts = ['anonymised' => 0, 'kept' => 0, 'subjectIds' => 0, 'causerIds' => 0];
 
-        foreach ($candidates->lazyById() as $row) {
+        foreach ($query->lazyById() as $scanned) {
+            $ownership = self::rowOwnership($scanned, $subject, $publicIds, $subjectIdColumn, $causerIdColumn);
+
+            if ($ownership === null) {
+                continue;
+            }
+
+            $row = $scanned;
+
             if (! $isDryRun) {
-                // Read the current values and recheck ownership after the scan.
-                // Retention may have removed the row or another erasure scrubbed it.
-                $row = (clone $query)->where('id', $row->id)->lockForUpdate()->first();
+                $row = (clone $query)->where('id', $scanned->id)->lockForUpdate()->first();
 
                 if ($row === null) {
                     continue;
                 }
+
+                $ownership = self::rowOwnership($row, $subject, $publicIds, $subjectIdColumn, $causerIdColumn);
+
+                if ($ownership === null) {
+                    continue;
+                }
             }
 
-            $properties = self::tryDecodeJsonColumn($row, 'properties');
-            $propertiesRaw = $row->properties === null ? null : self::stringColumn($row, 'properties');
-            $hasSubjectRef = self::hasMorph($row->subject_type, $row->{$subjectIdColumn}, $subject, $publicIds);
-            $hasCauserRef = self::hasMorph($row->causer_type, $row->{$causerIdColumn}, $subject, $publicIds);
-            // The older API scrubs every row selected by its original
-            // database predicates. Fleet runs verify exact ownership because
-            // a case-insensitive collation can return broader matches.
-            $hasMorph = $publicIds === [] || $hasSubjectRef || $hasCauserRef;
-            // Reserved attribution is top-level only (ActivityAttributor). Nested
-            // `context.api_key_id` must not claim ownership. Odd keys (`\u0000`)
-            // are sanitised so PHP can decode without JSON path operators.
-            $propertiesMap = self::propertiesMap($propertiesRaw);
-            $hasCredential = self::hasPublicId($propertiesMap['api_key_id'] ?? null, $publicIds);
-            $hasCreator = self::hasPublicId($propertiesMap['api_key_created_by'] ?? null, $publicIds);
-            $isOwnActivity = $hasMorph || $hasCredential;
-
-            if (! $isOwnActivity && ! $hasCreator) {
-                continue;
-            }
+            ['hasSubjectRef' => $hasSubjectRef, 'hasCauserRef' => $hasCauserRef, 'hasCredential' => $hasCredential, 'isOwnActivity' => $isOwnActivity] = $ownership;
 
             $counts['kept']++;
             $counts['subjectIds'] += $hasSubjectRef ? 1 : 0;
@@ -232,6 +228,7 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
                 $propertyKeys = [...$propertyKeys, 'apikeyprefix'];
             }
 
+            $properties = self::tryDecodeJsonColumn($row, 'properties');
             $updates = $this->rowUpdates(
                 $row,
                 $properties,
@@ -256,6 +253,43 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
         }
 
         return $counts;
+    }
+
+    /**
+     * Whether this scanned row belongs to the erasure subject. Null means skip
+     * without locking. Top-level credential/creator keys only.
+     *
+     * @param  list<string>  $publicIds
+     * @return array{hasSubjectRef: bool, hasCauserRef: bool, hasCredential: bool, isOwnActivity: bool}|null
+     */
+    private static function rowOwnership(
+        stdClass $row,
+        ErasureSubject $subject,
+        array $publicIds,
+        string $subjectIdColumn,
+        string $causerIdColumn,
+    ): ?array {
+        $propertiesRaw = $row->properties === null ? null : self::stringColumn($row, 'properties');
+        $hasSubjectRef = self::hasMorph($row->subject_type, $row->{$subjectIdColumn}, $subject, $publicIds);
+        $hasCauserRef = self::hasMorph($row->causer_type, $row->{$causerIdColumn}, $subject, $publicIds);
+        // Fleet runs verify exact ownership because a case-insensitive
+        // collation can return broader morph matches.
+        $hasMorph = $publicIds === [] || $hasSubjectRef || $hasCauserRef;
+        $propertiesMap = self::propertiesMap($propertiesRaw);
+        $hasCredential = self::hasPublicId($propertiesMap['api_key_id'] ?? null, $publicIds);
+        $hasCreator = self::hasPublicId($propertiesMap['api_key_created_by'] ?? null, $publicIds);
+        $isOwnActivity = $hasMorph || $hasCredential;
+
+        if (! $isOwnActivity && ! $hasCreator) {
+            return null;
+        }
+
+        return [
+            'hasSubjectRef' => $hasSubjectRef,
+            'hasCauserRef' => $hasCauserRef,
+            'hasCredential' => $hasCredential,
+            'isOwnActivity' => $isOwnActivity,
+        ];
     }
 
     /** @param list<string> $publicIds */
