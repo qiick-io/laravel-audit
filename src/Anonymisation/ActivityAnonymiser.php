@@ -138,8 +138,8 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
         }
 
         $personalKeys = $this->personalKeys();
+        // identifierForms() sorts scrub tokens; identifier order itself does not matter.
         $identifiers = $subject->identifiers;
-        usort($identifiers, fn (string $left, string $right): int => mb_strlen($right) <=> mb_strlen($left));
 
         $connection = $activityModel->getConnection();
         $table = $activityModel->getTable();
@@ -364,7 +364,7 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
         }
 
         try {
-            return json_encode($scrubbed, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
+            return json_encode($scrubbed, JSON_THROW_ON_ERROR);
         } catch (JsonException) {
             return '{}';
         }
@@ -542,19 +542,15 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
         $replacement = static fn (): string => $tombstone;
         $forms = ErasureSubject::identifierForms($identifiers);
 
-        foreach ($forms as $form) {
-            $text = preg_replace_callback(
-                ErasureSubject::tokenPattern($form),
-                // Always write the configured tombstone (normalises case like ERASED→erased).
-                $replacement,
-                $text,
-            ) ?? throw new RuntimeException('An identifier could not be scrubbed.');
-        }
+        $text = self::applyIdentifierForms($text, $forms, $replacement);
 
-        $emailIdentifiers = array_values(array_filter(
-            $identifiers,
-            fn (string $identifier): bool => str_contains($identifier, '@'),
-        ));
+        $emailIdentifiers = [];
+
+        foreach ($identifiers as $identifier) {
+            if (str_contains($identifier, '@')) {
+                $emailIdentifiers[] = $identifier;
+            }
+        }
 
         if ($emailIdentifiers !== []) {
             $text = $this->scrubMailboxTokens($text, $emailIdentifiers, $tombstone);
@@ -580,33 +576,25 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
             ) ?? throw new RuntimeException('Phone numbers could not be scrubbed.');
         }
 
-        // Fail closed only on a remaining match that is not already the tombstone
-        // (case-insensitive forms would otherwise match the replacement itself).
-        if (! ErasureSubject::sameToken($text, $tombstone) && self::textStillContainsIdentifier($text, $forms, $tombstone)) {
-            return $tombstone;
-        }
+        // Fail closed: a second form pass must be a no-op. If identifiers still
+        // chain (ada.l → erased.net), scrub the whole value.
+        $settled = self::applyIdentifierForms($text, $forms, $replacement);
 
-        return $text;
+        return $settled === $text ? $text : $tombstone;
     }
 
     /**
      * @param  list<string>  $forms
+     * @param  callable(): string  $replacement
      */
-    private static function textStillContainsIdentifier(string $text, array $forms, string $tombstone): bool
+    private static function applyIdentifierForms(string $text, array $forms, callable $replacement): string
     {
         foreach ($forms as $form) {
-            if (preg_match_all(ErasureSubject::tokenPattern($form), $text, $matches) === false) {
-                continue;
-            }
-
-            foreach ($matches[0] as $match) {
-                if (! ErasureSubject::sameToken($match, $tombstone)) {
-                    return true;
-                }
-            }
+            $text = preg_replace_callback(ErasureSubject::tokenPattern($form), $replacement, $text)
+                ?? throw new RuntimeException('An identifier could not be scrubbed.');
         }
 
-        return false;
+        return $text;
     }
 
     /**
@@ -633,10 +621,10 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
 
     private static function canonicalMailbox(string $token): string
     {
-        $token = str_ireplace(['\\u0040', '%40'], '@', $token);
+        $token = str_ireplace('\\u0040', '@', str_ireplace('%40', '@', $token));
         $token = preg_replace_callback(
             '/\\\\u([0-9a-f]{4})/i',
-            fn (array $match): string => mb_chr((int) hexdec($match[1]), 'UTF-8'),
+            fn (array $match): string => mb_chr(intval($match[1], 16), 'UTF-8'),
             $token,
         ) ?? $token;
 
@@ -649,11 +637,7 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
     private function isRemovableIdentityKey(string $key, array $identifiers): bool
     {
         foreach ($identifiers as $identifier) {
-            if (! self::isUuidLike($identifier)) {
-                continue;
-            }
-
-            if (ErasureSubject::sameToken($key, $identifier)) {
+            if (self::isUuidLike($identifier) && ErasureSubject::sameToken($key, $identifier)) {
                 return true;
             }
         }
