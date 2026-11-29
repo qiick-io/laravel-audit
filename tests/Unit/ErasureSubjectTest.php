@@ -70,7 +70,38 @@ it('refuses an erasure subject that could not be erased cleanly', function (arra
     'blank identifier' => [[new MorphRef('user', '1')], 'erased-1', ['  '], 'An identifier must be a non-empty string.'],
     'non-string identifier' => [[new MorphRef('user', '1')], 'erased-1', [42], 'An identifier must be a non-empty string.'],
     'tombstone contains an identifier' => [[new MorphRef('user', '1')], 'erased-ada', ['ADA'], 'The tombstone must not contain an identifier, or erasure would never settle.'],
+    'tombstone contains a URL-encoded form' => [[new MorphRef('user', '1')], 'Ada%20Lovelace!', ['Ada Lovelace'], 'The tombstone must not contain an identifier, or erasure would never settle.'],
 ]);
+
+it('adds encoded email and space forms and returns them longest first', function (): void {
+    $forms = ErasureSubject::identifierForms(['ada@example.test', 'Ada Lovelace', 'ab', 'a']);
+
+    expect($forms)->toContain('ada\\u0040example.test')
+        ->and($forms)->toContain('Ada\\u0020Lovelace')
+        ->and($forms)->toContain('ada%40example.test')
+        ->and($forms[0])->toBe('ada\\u0040example.test')
+        ->and(array_values(array_filter(
+            $forms,
+            fn (string $form): bool => $form === 'Ada Lovelace',
+        )))->toHaveCount(1)
+        ->and(mb_strlen($forms[0]))->toBeGreaterThanOrEqual(mb_strlen($forms[count($forms) - 1]));
+});
+
+it('uses mailbox boundaries for unicode at-sign tokens in either case', function (): void {
+    expect(ErasureSubject::tokenPattern('ada\\u0040example.test'))
+        ->toContain('._%+-')
+        ->and(ErasureSubject::tokenPattern('ada\\U0040example.test'))
+        ->toContain('._%+-')
+        ->and(ErasureSubject::tokenPattern('ada.l'))
+        ->not->toContain('._%+-');
+});
+
+it('allows an identifier that equals the tombstone ignoring case', function (): void {
+    $subject = new ErasureSubject([new MorphRef('user', '1')], 'erased', ['ERASED']);
+
+    expect($subject->tombstone)->toBe('erased')
+        ->and($subject->identifiers)->toBe(['ERASED']);
+});
 
 it('reports the anonymised row count', function (): void {
     expect((new AnonymisationReport(3))->rows)->toBe(3);

@@ -154,7 +154,7 @@ it('erases an identifier that overlaps the shared tombstone', function (string $
         ->and($eraser->erase('420000', $publicId, AuditEraser::ANONYMISE, identifiers: [$identifier])->changed())->toBe(0);
 })->with(['Ed', 'ERASED']);
 
-it('scrubs all personal data when the API key is the only link to the person', function (): void {
+it('scrubs request data and the person\'s identifiers when the API key is the only link, keeping other subject attributes', function (): void {
     $credentialId = (string) Str::uuid();
     $activityId = seedFleetActivity([
         'subject_type' => 'invoice',
@@ -166,12 +166,21 @@ it('scrubs all personal data when the API key is the only link to the person', f
             'ip' => '203.0.113.9',
             'user_agent' => 'AdaBot/1.0',
         ], JSON_THROW_ON_ERROR),
-        'attribute_changes' => json_encode(['old' => ['email' => 'ada@example.test']], JSON_THROW_ON_ERROR),
+        // Person's email in old (identifier) vs invoice label that must stay.
+        'attribute_changes' => json_encode([
+            'old' => ['email' => 'ada@example.test', 'label' => 'Acme invoice'],
+        ], JSON_THROW_ON_ERROR),
     ]);
     $eraser = app(AuditEraser::class);
     $publicId = (string) Str::uuid();
 
-    $report = $eraser->erase('420000', $publicId, AuditEraser::ANONYMISE, [$credentialId]);
+    $report = $eraser->erase(
+        '420000',
+        $publicId,
+        AuditEraser::ANONYMISE,
+        [$credentialId],
+        identifiers: ['ada@example.test', '+39 333 123 4567'],
+    );
     expect($report->stores['activity_log'])->toBe([
         'deleted' => 0,
         'anonymised' => 1,
@@ -183,7 +192,9 @@ it('scrubs all personal data when the API key is the only link to the person', f
     expect($row->description)->toBe('Invoice updated by erased or erased')
         ->and(json_decode($row->properties, true, flags: JSON_THROW_ON_ERROR))
         ->toMatchArray(['api_key_id' => 'erased', 'api_key_prefix' => 'erased', 'ip' => 'erased', 'user_agent' => 'erased'])
-        ->and(json_decode($row->attribute_changes, true, flags: JSON_THROW_ON_ERROR))->toBe(['old' => ['email' => 'erased']])
+        ->and(json_decode($row->attribute_changes, true, flags: JSON_THROW_ON_ERROR))->toBe([
+            'old' => ['email' => 'erased', 'label' => 'Acme invoice'],
+        ])
         ->and($eraser->erase('420000', $publicId, AuditEraser::ANONYMISE, [$credentialId])->changed())->toBe(0);
 });
 
@@ -221,6 +232,58 @@ it('allows other InnoDB sessions to append and update unrelated activity during 
     } finally {
         $eraserConnection->rollBack();
         DB::purge('eraser_writer');
+    }
+});
+
+/*
+ * Codex scan brief (audit-31-scan): `properties IS NOT NULL` admits ordinary
+ * metadata rows. Ownership must be decided unlocked; only eligible ids take
+ * FOR UPDATE. Holding a lock on an unrelated `{"source":"web"}` row must not
+ * abort a credential erasure under a short lock_timeout.
+ */
+it('completes when another session holds a lock on an unrelated properties row', function (): void {
+    if (in_array(DB::getDriverName(), ['sqlite'], true)) {
+        $this->markTestSkipped('Needs two sessions on a server engine.');
+    }
+
+    $credentialId = (string) Str::uuid();
+    $unrelatedId = seedFleetActivity([
+        'description' => 'Unrelated event',
+        'properties' => json_encode(['source' => 'web'], JSON_THROW_ON_ERROR),
+    ]);
+    $matchingId = seedFleetActivity([
+        'description' => 'Invoice updated by ada@example.test',
+        'properties' => json_encode(['api_key_id' => $credentialId], JSON_THROW_ON_ERROR),
+    ]);
+
+    $defaultConnection = DB::getDefaultConnection();
+    config()->set('database.connections.unrelated_locker', config("database.connections.{$defaultConnection}"));
+    DB::purge('unrelated_locker');
+    $locker = DB::connection('unrelated_locker');
+    $locker->beginTransaction();
+
+    try {
+        $locker->table('activity_log')->where('id', $unrelatedId)->lockForUpdate()->first();
+
+        DB::connection()->statement(DB::getDriverName() === 'pgsql'
+            ? "SET lock_timeout = '250ms'"
+            : 'SET SESSION innodb_lock_wait_timeout = 1');
+
+        $report = app(AuditEraser::class)->erase(
+            '420000',
+            (string) Str::uuid(),
+            AuditEraser::ANONYMISE,
+            [$credentialId],
+        );
+
+        expect($report->changed())->toBe(1)
+            ->and(json_decode((string) DB::table('activity_log')->where('id', $matchingId)->value('properties'), true, flags: JSON_THROW_ON_ERROR))
+            ->toMatchArray(['api_key_id' => 'erased'])
+            ->and(json_decode((string) DB::table('activity_log')->where('id', $unrelatedId)->value('properties'), true, flags: JSON_THROW_ON_ERROR))
+            ->toBe(['source' => 'web']);
+    } finally {
+        $locker->rollBack();
+        DB::purge('unrelated_locker');
     }
 });
 
