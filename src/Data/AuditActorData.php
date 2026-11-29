@@ -10,8 +10,11 @@ use InvalidArgumentException;
 
 /**
  * Who acted, as bound by the server after it verified a credential; never
- * request input (design §4). Keeping only public ids in this object lets products export
- * activity rows without leaking internal keys.
+ * request input.
+ *
+ * The ids it carries leave the database in `properties`, so they are public
+ * ids only: `apiKeyId` and `oauthClientId` are UUIDs and `apiKeyCreatedBy` is
+ * the creator's public id, never an internal bigint.
  *
  * @api
  */

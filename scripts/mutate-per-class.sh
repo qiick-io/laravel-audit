@@ -19,8 +19,9 @@ cd "$ROOT"
 
 # Every class with behaviour is a target. Today pest creates no mutant for the
 # other files: the contracts, the events, OrganisationScopeUnsupportedException,
-# NullOrganisationResolver (returns null), Concerns\CausesActivity and
-# Concerns\HasActivity (one-line delegations to listed classes).
+# NullOrganisationResolver (returns null), Concerns\CausesActivityTrait and
+# Concerns\HasActivityTrait (one-line delegations to listed classes), and the
+# deprecated 0.x aliases (empty subclasses, interfaces and trait uses).
 CLASSES=(
   'Qiick\Audit\Laravel\AuditBootChecks'
   'Qiick\Audit\Services\RetentionPurgeService'

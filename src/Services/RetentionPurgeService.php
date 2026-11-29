@@ -11,17 +11,18 @@ use InvalidArgumentException;
 use Qiick\Audit\Models\Activity;
 
 /**
- * Deletes activity rows past their retention floor (Luca, 2026-11-23, design §10): rows outside the security
- * logs after `audit.retention_days` and rows of the security logs
+ * Deletes activity rows past their retention floor, a privacy obligation the
+ * maintainer set on 2026-11-23: rows outside the security logs after
+ * `audit.retention_days` and rows of the security logs
  * (`audit.security_log_names`) after `audit.security_retention_days`.
  *
  * Every deleting path goes through here (`audit:purge` and Spatie's
  * activitylog:clean through the package's clean action), so a caller asking
  * for a shorter age cannot purge below a floor. Each pass deletes in chunks
  * of `audit.purge.chunk_size` ids, read first because MySQL refuses a DELETE
- * whose subquery reads the same table. A second check of the cutoff inside the
- * delete keeps overlapping runs from removing rows that grew younger while
- * the ids were being read.
+ * whose subquery reads the same table. Two purges may overlap (the scheduler
+ * prevents it, a manual run may not): every delete is idempotent and checks
+ * the cutoff again, so the floors hold either way.
  *
  * @internal
  */

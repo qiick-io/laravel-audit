@@ -17,9 +17,9 @@ use Qiick\Audit\Data\AuditActorData;
 use Qiick\Audit\Models\Activity;
 
 /**
- * Writes the server-side attribution of a row just before it is stored (design §3.1, §4), after
- * every product beforeLogging callback. The server writes last so a caller
- * cannot forge the actor, the request details or the organisation:
+ * Writes the server-side attribution of a row just before it is stored,
+ * after every product beforeLogging callback. The server writes last so a
+ * caller cannot forge the actor, the request details or the organisation:
  *
  * - reserved property keys carry the ip and user agent of a routed HTTP request
  *   only (none in a console command or a queued job); any caller value is
@@ -29,14 +29,15 @@ use Qiick\Audit\Models\Activity;
  *   impersonation is recorded as the causer, not the impersonated user;
  * - the organisation comes from an explicit stamp or the product resolver,
  *   never from properties, and is always a UUID;
- * - the request id comes from Laravel's context only when it is a safe token,
- *   so a crafted value cannot act as a correlation key.
+ * - the request id comes from the `request_id` key of Laravel's context (the
+ *   key qiick/laravel-http-basics sets) only when it is a safe token of at
+ *   most 128 characters; any other value is left out with a warning.
  *
  * @internal
  */
 class ActivityAttributionService
 {
-    /** The request_id column is char(128); longer or unsafe tokens are dropped. */
+    /** The request_id column is string(128); longer or unsafe tokens are dropped. */
     private const int MAX_REQUEST_ID_LENGTH = 128;
 
     public function __construct(
@@ -79,8 +80,8 @@ class ActivityAttributionService
             'api_key_prefix' => $actor->apiKeyPrefix,
             'api_key_created_by' => $actor->apiKeyCreatedBy,
             'oauth_client_id' => $actor->oauthClientId,
-            // Reserved for impersonation: the product will write it later, so
-            // a caller's value is removed until that feature lands.
+            // Reserved for impersonation after 1.0: the package will write it,
+            // so a caller's value is always removed until then.
             'impersonator_id' => null,
         ];
 

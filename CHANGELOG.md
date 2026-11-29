@@ -35,7 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The service provider's `register()` and `boot()` are split into one private
   method per feature. `ActivityAnonymiser::scrubRows()` is split into query
   and per-row helpers so the scan can be read and tested in pieces. Comments
-  that cite a private design document were preserved; where code moved, the citation moved with it.
+  moved with the code they describe.
 
 ## [0.1.0-beta.2] - 2026-11-27
 

@@ -13,7 +13,7 @@ use Spatie\Activitylog\Models\Concerns\LogsActivity as SpatieLogsActivity;
 use Spatie\Activitylog\Support\LogOptions;
 
 /**
- * Spatie's LogsActivity with the fleet defaults and a secret floor (design §4). Replaces
+ * Spatie's LogsActivity with the fleet defaults and a secret floor. Replaces
  * each product's LogsApplicationActivityTrait.
  *
  * Defaults: every attribute, only the dirty ones, no empty changes, the

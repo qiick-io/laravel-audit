@@ -12,9 +12,10 @@ use Spatie\Activitylog\Support\ActivityLogger as SpatieActivityLogger;
  * Spatie's logger, bound in its place by the package provider.
  *
  * Spatie decides whether a causer is already set by reading a hard-coded
- * `causer_id` attribute. When `audit.columns` renames that column, the read
- * (design §6.3, externa 1.x) would see null and replace an already chosen causer with the default one;
- * this logger reads the configured column instead.
+ * `causer_id` attribute. When `audit.columns` renames that column (a product
+ * adopting the package on an older table), the read would always see null
+ * and replace an already chosen causer with the default one; this logger
+ * reads the configured column instead.
  *
  * @internal
  */

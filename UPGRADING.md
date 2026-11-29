@@ -6,9 +6,9 @@ tagged release.
 
 ## From 0.1.0-beta.2
 
-No schema change and no behaviour change. The old names below remain as
-deprecated aliases for this 0.x line; remove them only in the same release
-that removes their aliases.
+No schema change. One config key is renamed; the other changes are renames.
+The old names below remain as deprecated aliases for this 0.x line; their
+removal will be recorded here before the release that removes them.
 
 - **Config.** Rename `audit.user_agent_max` to
   `audit.user_agent_max_length` in a published `config/audit.php`. The old

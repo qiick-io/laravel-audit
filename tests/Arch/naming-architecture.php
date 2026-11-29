@@ -6,14 +6,14 @@ declare(strict_types=1);
  * This repo's settings for the shared `NamingArchitectureTest.php` (qiick standards).
  *
  * Written once by the sync, never overwritten or checked: it is this repo's own.
- * Package-only rules (Laravel namespace, no Foundation in src/, no App\\) are in
+ * Package-only rules (Laravel namespace, no Foundation in src/, no App\) are in
  * `PackageArchitectureTest.php`.
  *
- * Design §4 names several public API types without the Contract or Trait suffix;
- * those names remain as deprecated 0.x aliases. Each keeps a binding or a
- * type guard working for beta adopters; the canonical declaration is in Data,
- * Contracts with a Contract suffix, or Concerns with a Trait suffix. Remove an
- * entry in the same pull request that removes its alias.
+ * The 0.x public names without a role suffix stay as deprecated aliases, so a
+ * beta adopter's binding, type hint or model keeps working; the canonical
+ * declarations live in Data, in Contracts with the Contract suffix, or in
+ * Concerns with the Trait suffix. Remove an entry in the same pull request
+ * that removes its alias.
  */
 return [
     'namespace' => 'Qiick\\Audit',

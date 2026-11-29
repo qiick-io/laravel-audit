@@ -8,8 +8,9 @@ use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Qiick\Audit\Models\Activity;
 
 /**
- * The suffixed name of the combined trait. The original HasActivity name stays
- * available for 0.x models; both names expose the same relations.
+ * The package's LogsActivityTrait (with the secret floor) and
+ * CausesActivityTrait in one trait, in place of Spatie's HasActivity, which
+ * would bring Spatie's LogsActivity without the floor.
  *
  * @api
  */

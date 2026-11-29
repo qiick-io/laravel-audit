@@ -10,7 +10,6 @@ namespace Qiick\Audit\Data;
  *
  * @api
  */
-// design §4: readonly value object in Data/, not an interface.
 readonly class AnonymisationReportData
 {
     public function __construct(public int $rows) {}

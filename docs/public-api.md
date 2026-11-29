@@ -152,9 +152,8 @@ migration, never in place:
   other column is configurable, and widening a column in place is excluded
   (design §6.2).
 - **Row formats.** `schema_version` `0` (legacy externa shape: bigint
-  `api_key_id`, attribution keys not guaranteed) and `1` (current:
-  reserved attribution keys
-  reserved keys, UUID `api_key_id`, string morph refs). A value above `1` is a
+  `api_key_id`, attribution keys not guaranteed) and `1` (current: the
+  reserved attribution keys, UUID `api_key_id`, string morph refs). A value above `1` is a
   future additive format; readers branch on the value and fail closed on one
   they do not know. Rows are never rewritten from `0` to `1`.
 - **Retention.** Two floors (`audit.retention_days`, default 365;

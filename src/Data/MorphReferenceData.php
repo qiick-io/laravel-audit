@@ -10,9 +10,10 @@ use Qiick\Audit\Models\Activity;
 
 /**
  * One morph reference to a model, as activity_log stores it: the morph type
- * from getMorphClass() (the morph map alias when one is set, A7; design §4) and the key as a
- * string. A string key keeps bigint-keyed models working on PostgreSQL, where
- * comparing a varchar column with an integer fails.
+ * from getMorphClass() (the morph map alias when one is set, so a renamed
+ * model class still matches its rows) and the key as a string. A string key
+ * keeps bigint-keyed models working on PostgreSQL, where comparing a varchar
+ * column with an integer fails.
  *
  * @api
  */
