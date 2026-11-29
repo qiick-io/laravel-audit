@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Database\Eloquent\Collection;
-use Qiick\Audit\Support\SecretAttributeFloor;
+use Qiick\Audit\Services\SecretAttributeFloorService;
 use Qiick\Audit\Tests\Support\Models\AuditedAccount;
 use Qiick\Audit\Tests\Support\Models\SecretCastsRecord;
 
@@ -12,9 +12,9 @@ use Qiick\Audit\Tests\Support\Models\SecretCastsRecord;
  * modes of the floor itself.
  */
 
-function secretFloor(array $configured = [], array $configuredParts = []): SecretAttributeFloor
+function secretFloor(array $configured = [], array $configuredParts = []): SecretAttributeFloorService
 {
-    return new SecretAttributeFloor($configured, $configuredParts);
+    return new SecretAttributeFloorService($configured, $configuredParts);
 }
 
 it('treats the built-in names as secret whatever their case', function (string $attributeName): void {
@@ -62,12 +62,12 @@ it('fails closed on a segment that is not a relation', function (string $attribu
 })->with(['missing.name', 'notARelation.name']);
 
 it('reads the config list', function (): void {
-    expect(SecretAttributeFloor::fromConfig(['email'])->isSecret(new AuditedAccount, 'email'))->toBeTrue()
-        ->and(SecretAttributeFloor::fromConfig([])->isSecret(new AuditedAccount, 'password'))->toBeTrue();
+    expect(SecretAttributeFloorService::fromConfig(['email'])->isSecret(new AuditedAccount, 'email'))->toBeTrue()
+        ->and(SecretAttributeFloorService::fromConfig([])->isSecret(new AuditedAccount, 'password'))->toBeTrue();
 });
 
 it('refuses a config that is not a list of names', function (mixed $configured): void {
-    expect(fn () => SecretAttributeFloor::fromConfig($configured))
+    expect(fn () => SecretAttributeFloorService::fromConfig($configured))
         ->toThrow(InvalidArgumentException::class, 'audit.sensitive_attributes must be a list of attribute names.');
 })->with([
     'null' => [null],
@@ -119,11 +119,11 @@ it('removes each separator before matching', function (string $key): void {
 })->with(['api_key', 'api-key', 'api.key', 'api key', "api\tkey", "api\nkey"]);
 
 it('lists exactly the built-in names and parts', function (): void {
-    expect(SecretAttributeFloor::builtInAttributes())->toBe([
+    expect(SecretAttributeFloorService::builtInAttributes())->toBe([
         'password', 'remember_token', 'two_factor_secret', 'two_factor_recovery_codes', 'key_hash',
         'previous_key_hash', 'secret', 'token_hash', 'private_key', 'pwd', 'pass', 'otp', 'pin', 'cvv',
         'iban', 'signing_key', 'dsn',
-    ])->and(SecretAttributeFloor::builtInSecretParts())->toBe([
+    ])->and(SecretAttributeFloorService::builtInSecretParts())->toBe([
         'password', 'secret', 'token', 'privatekey', 'apikey', 'twofactor', 'recoverycode', 'remember',
         'passphrase', 'passwd', 'credential', 'authorization', 'cookie', 'session', 'segreto',
     ]);
@@ -186,7 +186,7 @@ it('drops values that hold models', function (): void {
 });
 
 it('redacts secret paths and nested keys of every section, with and without a subject', function (): void {
-    $redacted = SecretAttributeFloor::REDACTED;
+    $redacted = SecretAttributeFloorService::REDACTED;
     $changes = [
         'attributes' => [
             'name' => 'kept',
@@ -229,16 +229,16 @@ it('redacts secret paths and nested keys of every section, with and without a su
 
 it('redacts a JSON path by name without a subject', function (): void {
     expect(secretFloor()->redactChanges(['attributes' => ['settings->secret' => 'x', 'settings->pin' => '1', 'settings->theme' => 'dark']], null))
-        ->toBe(['attributes' => ['settings->secret' => SecretAttributeFloor::REDACTED, 'settings->pin' => SecretAttributeFloor::REDACTED, 'settings->theme' => 'dark']]);
+        ->toBe(['attributes' => ['settings->secret' => SecretAttributeFloorService::REDACTED, 'settings->pin' => SecretAttributeFloorService::REDACTED, 'settings->theme' => 'dark']]);
 });
 
 it('redacts a non-array section through its nested keys', function (): void {
     expect(secretFloor()->redactChanges(['summary' => 'text', 'blob' => collect(['password' => 'p'])], null))
-        ->toBe(['summary' => 'text', 'blob' => ['password' => SecretAttributeFloor::REDACTED]]);
+        ->toBe(['summary' => 'text', 'blob' => ['password' => SecretAttributeFloorService::REDACTED]]);
 });
 
 it('refuses a sensitive_parts config that is not a list of names', function (mixed $configured): void {
-    expect(fn () => SecretAttributeFloor::fromConfig([], $configured))
+    expect(fn () => SecretAttributeFloorService::fromConfig([], $configured))
         ->toThrow(InvalidArgumentException::class, 'audit.sensitive_parts must be a list of name parts.');
 })->with(['null' => [null], 'string' => ['segreto'], 'non-string item' => [[1]]]);
 
@@ -246,11 +246,11 @@ it('reads both config lists', function (): void {
     config()->set('audit.sensitive_attributes', ['email']);
     config()->set('audit.sensitive_parts', ['chiave']);
 
-    expect(SecretAttributeFloor::configured()->namesAFloorKey(['Email']))->toBeTrue()
-        ->and(SecretAttributeFloor::configured()->namesAFloorKey(['la_chiave']))->toBeTrue();
+    expect(SecretAttributeFloorService::configured()->namesAFloorKey(['Email']))->toBeTrue()
+        ->and(SecretAttributeFloorService::configured()->namesAFloorKey(['la_chiave']))->toBeTrue();
 });
 
 it('reads list sections by value, never as attribute names', function (): void {
     expect(secretFloor()->redactChanges(['attributes' => ['password', ['token' => 't']]], new AuditedAccount))
-        ->toBe(['attributes' => ['password', ['token' => SecretAttributeFloor::REDACTED]]]);
+        ->toBe(['attributes' => ['password', ['token' => SecretAttributeFloorService::REDACTED]]]);
 });

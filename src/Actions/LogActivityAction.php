@@ -9,9 +9,9 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 use LogicException;
 use Qiick\Audit\Models\Activity;
-use Qiick\Audit\Support\ActivityAttributor;
-use Qiick\Audit\Support\RetentionPurger;
-use Qiick\Audit\Support\SecretAttributeFloor;
+use Qiick\Audit\Services\ActivityAttributionService;
+use Qiick\Audit\Services\RetentionPurgeService;
+use Qiick\Audit\Services\SecretAttributeFloorService;
 use Spatie\Activitylog\Actions\LogActivityAction as SpatieLogActivityAction;
 
 /**
@@ -23,7 +23,7 @@ use Spatie\Activitylog\Actions\LogActivityAction as SpatieLogActivityAction;
  * before either path stores the row.
  *
  * It writes the server-side attribution last, after every product
- * beforeLogging callback (ActivityAttributor), so the server always wins. It
+ * beforeLogging callback (ActivityAttributionService), so the server always wins. It
  * redacts secret values in attribute_changes, resolves description
  * placeholders through the secret floor, and replaces any public_id a
  * caller set, and clears the reserved columns (trace_id, content_hash,
@@ -43,7 +43,7 @@ class LogActivityAction extends SpatieLogActivityAction
             throw new LogicException('activitylog.activity_model must extend '.Activity::class.'.');
         }
 
-        app(ActivityAttributor::class)->attribute($activity);
+        app(ActivityAttributionService::class)->attribute($activity);
 
         // Server wins: a public_id a caller set through tap() is replaced.
         $activity->setAttribute('public_id', null);
@@ -60,7 +60,7 @@ class LogActivityAction extends SpatieLogActivityAction
         $logName = $activity->getAttribute('log_name');
 
         if (is_string($logName)) {
-            $activity->setAttribute('log_name', RetentionPurger::normaliseLogName($logName));
+            $activity->setAttribute('log_name', RetentionPurgeService::normaliseLogName($logName));
         }
         $this->redactSecretChanges($activity);
 
@@ -70,7 +70,7 @@ class LogActivityAction extends SpatieLogActivityAction
     /**
      * The last step before a row is stored, after every product beforeLogging
      * callback: secret values in attribute_changes become `[redacted]`, so
-     * the change is recorded without its value (SecretAttributeFloor). The
+     * the change is recorded without its value (SecretAttributeFloorService). The
      * subject is read only when it is already set on the row.
      */
     private function redactSecretChanges(Model $activity): void
@@ -81,7 +81,7 @@ class LogActivityAction extends SpatieLogActivityAction
             return;
         }
 
-        $activity->setAttribute('attribute_changes', collect(SecretAttributeFloor::configured()->redactChanges(
+        $activity->setAttribute('attribute_changes', collect(SecretAttributeFloorService::configured()->redactChanges(
             $attributeChanges->all(),
             $activity->relationLoaded('subject') ? $activity->getRelation('subject') : null,
         )));
@@ -92,13 +92,13 @@ class LogActivityAction extends SpatieLogActivityAction
      * read safely. A description can carry text a user typed, so a
      * placeholder never calls a model method (review B3): it reads only
      * attributes the model holds and relations already loaded on it. A
-     * placeholder that names a secret (SecretAttributeFloor), goes through a
+     * placeholder that names a secret (SecretAttributeFloorService), goes through a
      * relation that is not loaded, or resolves to anything but a scalar is
      * left as written.
      */
     protected function replacePlaceholders(string $description, Model $activity): string
     {
-        $secretFloor = SecretAttributeFloor::configured();
+        $secretFloor = SecretAttributeFloorService::configured();
 
         return preg_replace_callback('/:[a-z0-9._-]+(?<![.])/i', function (array $match) use ($activity, $secretFloor): string {
             $placeholder = $match[0];
@@ -121,7 +121,7 @@ class LogActivityAction extends SpatieLogActivityAction
     /**
      * @param  string  $path  loaded relation names, then the attribute, dot-separated
      */
-    private static function loadedAttribute(Model $model, string $path, SecretAttributeFloor $secretFloor): mixed
+    private static function loadedAttribute(Model $model, string $path, SecretAttributeFloorService $secretFloor): mixed
     {
         $segments = explode('.', $path);
         $attribute = array_pop($segments);

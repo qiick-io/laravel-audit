@@ -2,20 +2,22 @@
 
 declare(strict_types=1);
 
-namespace Qiick\Audit\Contracts;
+namespace Qiick\Audit\Data;
 
 use Illuminate\Database\Eloquent\Model;
 use InvalidArgumentException;
+use Qiick\Audit\Models\Activity;
 
 /**
  * One morph reference to a model, as activity_log stores it: the morph type
- * from getMorphClass() (the morph map alias when one is set, A7) and the key
- * as a string.
+ * from getMorphClass() (the morph map alias when one is set, so a renamed
+ * model class still matches its rows) and the key as a string. A string key
+ * keeps bigint-keyed models working on PostgreSQL, where comparing a varchar
+ * column with an integer fails.
  *
  * @api
  */
-// @pest-arch-ignore-next-line — design §4: readonly value object under Contracts/, not an interface
-final readonly class MorphRef
+final readonly class MorphReferenceData
 {
     public function __construct(public string $type, public string $id)
     {
@@ -23,8 +25,8 @@ final readonly class MorphRef
             throw new InvalidArgumentException('A morph ref needs a type.');
         }
 
-        if ($id === '' || strlen($id) > 64) {
-            throw new InvalidArgumentException('A morph ref id must have 1 to 64 characters.');
+        if ($id === '' || strlen($id) > Activity::MORPH_ID_LENGTH) {
+            throw new InvalidArgumentException('A morph ref id must have 1 to '.Activity::MORPH_ID_LENGTH.' characters.');
         }
     }
 

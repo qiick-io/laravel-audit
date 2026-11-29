@@ -14,8 +14,8 @@ use Qiick\Access\Contracts\ActorKind;
 use Qiick\Access\Contracts\ActorResolver;
 use Qiick\Audit\Audit;
 use Qiick\Audit\AuditContext;
-use Qiick\Audit\Contracts\AuditActor;
-use Qiick\Audit\Contracts\OrganisationResolver;
+use Qiick\Audit\Contracts\OrganisationResolverContract;
+use Qiick\Audit\Data\AuditActorData;
 use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Resolvers\NullOrganisationResolver;
 use Qiick\Audit\Tests\Support\CreatesKeyedRecordTables;
@@ -56,7 +56,7 @@ function loggedProperties(): array
 
 function bindApiKey(IntegerKeyedRecord $owner): void
 {
-    AuditContext::bindCredential(new AuditActor($owner, 'api_key', API_KEY_UUID, 'qk_live_ab12', 'usr_01JDZCREATOR'));
+    AuditContext::bindCredential(new AuditActorData($owner, 'api_key', API_KEY_UUID, 'qk_live_ab12', 'usr_01JDZCREATOR'));
 }
 
 function registerLoggingRoute(Closure $logActivity): void
@@ -88,8 +88,8 @@ it('records the request ip, the user agent and the actor kind of a web request',
     expect($activity->causer?->is($user))->toBeTrue();
 });
 
-it('truncates the user agent to audit.user_agent_max characters', function (): void {
-    config()->set('audit.user_agent_max', 10);
+it('truncates the user agent to audit.user_agent_max_length characters', function (): void {
+    config()->set('audit.user_agent_max_length', 10);
     registerLoggingRoute(fn () => activity()->log('long agent'));
 
     $this->withHeader('User-Agent', 'é'.str_repeat('a', 600))->post('/audit-test');
@@ -131,7 +131,7 @@ it('attributes a bound API key to its owner principal and the key (causer rule)'
 
 it('records the OAuth client of a bound grant', function (): void {
     $owner = UuidKeyedRecord::query()->create(['name' => 'grant owner']);
-    AuditContext::bindCredential(new AuditActor($owner, 'oauth_grant', oauthClientId: OAUTH_CLIENT_UUID));
+    AuditContext::bindCredential(new AuditActorData($owner, 'oauth_grant', oauthClientId: OAUTH_CLIENT_UUID));
 
     activity()->log('grant action');
 
@@ -221,13 +221,13 @@ it('stamps an explicit organisation (A3)', function (): void {
     expect(Activity::query()->sole()->organisation_id)->toBe($organisationId);
 });
 
-it('asks the bound OrganisationResolver with the subject and the causer (A4)', function (): void {
+it('asks the bound OrganisationResolverContract with the subject and the causer (A4)', function (): void {
     $activeOrganisation = (string) Str::uuid7();
     $subject = IntegerKeyedRecord::query()->create(['name' => 'subject']);
     $owner = IntegerKeyedRecord::query()->create(['name' => 'owner']);
     bindApiKey($owner);
 
-    $resolver = new class($activeOrganisation) implements OrganisationResolver
+    $resolver = new class($activeOrganisation) implements OrganisationResolverContract
     {
         /** @var list<array{?Model, ?Model}> */
         public array $calls = [];
@@ -241,7 +241,7 @@ it('asks the bound OrganisationResolver with the subject and the causer (A4)', f
             return strtoupper($this->activeOrganisation);
         }
     };
-    app()->instance(OrganisationResolver::class, $resolver);
+    app()->instance(OrganisationResolverContract::class, $resolver);
 
     activity()->performedOn($subject)->log('resolved tenant');
 
@@ -253,7 +253,7 @@ it('asks the bound OrganisationResolver with the subject and the causer (A4)', f
 
 it('prefers the explicit organisation over the resolver', function (): void {
     $explicit = (string) Str::uuid7();
-    app()->instance(OrganisationResolver::class, new class implements OrganisationResolver
+    app()->instance(OrganisationResolverContract::class, new class implements OrganisationResolverContract
     {
         public function resolve(?Model $subject, ?Model $causer): ?string
         {
@@ -267,7 +267,7 @@ it('prefers the explicit organisation over the resolver', function (): void {
 });
 
 it('refuses an organisation that is not a UUID, wherever it comes from', function (): void {
-    app()->instance(OrganisationResolver::class, new class implements OrganisationResolver
+    app()->instance(OrganisationResolverContract::class, new class implements OrganisationResolverContract
     {
         public function resolve(?Model $subject, ?Model $causer): ?string
         {
@@ -284,7 +284,7 @@ it('refuses an organisation that is not a UUID, wherever it comes from', functio
 });
 
 it('defaults to the NullOrganisationResolver', function (): void {
-    expect(app(OrganisationResolver::class))->toBeInstanceOf(NullOrganisationResolver::class);
+    expect(app(OrganisationResolverContract::class))->toBeInstanceOf(NullOrganisationResolver::class);
 
     activity()->log('no tenant');
 
@@ -383,7 +383,7 @@ it('keeps the job\'s causer when laravel-access reports an unattended actor with
 });
 
 it('accepts a user agent limit of one character', function (): void {
-    config()->set('audit.user_agent_max', 1);
+    config()->set('audit.user_agent_max_length', 1);
     registerLoggingRoute(fn () => activity()->log('short agent'));
 
     $this->withHeader('User-Agent', 'Browser')->post('/audit-test');
@@ -392,13 +392,13 @@ it('accepts a user agent limit of one character', function (): void {
 });
 
 it('refuses a user agent limit that is not a positive integer', function (mixed $userAgentMax): void {
-    config()->set('audit.user_agent_max', $userAgentMax);
+    config()->set('audit.user_agent_max_length', $userAgentMax);
     registerLoggingRoute(fn () => activity()->log('bad limit'));
 
     $this->withoutExceptionHandling();
 
     expect(fn () => $this->withHeader('User-Agent', 'Browser')->post('/audit-test'))
-        ->toThrow(InvalidArgumentException::class, 'audit.user_agent_max must be a positive integer.');
+        ->toThrow(InvalidArgumentException::class, 'audit.user_agent_max_length must be a positive integer.');
 })->with(['zero' => [0], 'negative' => [-1], 'string' => ['512'], 'null' => [null]]);
 
 it('keeps an explicit causer in a web session, as an impersonation stop needs (review B6)', function (): void {

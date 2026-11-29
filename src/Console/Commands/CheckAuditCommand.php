@@ -10,7 +10,7 @@ use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Support\Facades\Schema;
 use InvalidArgumentException;
 use Qiick\Audit\Models\Activity;
-use Qiick\Audit\Support\RetentionPurger;
+use Qiick\Audit\Services\RetentionPurgeService;
 
 /**
  * The deploy check (fleet convention F2). The boot checks already stop a
@@ -31,7 +31,7 @@ final class CheckAuditCommand extends Command
     public function handle(ConfigRepository $config): int
     {
         try {
-            RetentionPurger::fromConfig($config);
+            RetentionPurgeService::fromConfig($config);
             // Resolving the schedule runs the provider's purge time check.
             $this->laravel->make(Schedule::class);
             $activity = Activity::newConfiguredModel();

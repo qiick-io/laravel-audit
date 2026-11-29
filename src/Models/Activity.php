@@ -46,6 +46,9 @@ class Activity extends SpatieActivity
 {
     use HasUuids;
 
+    /** The morph id columns are string(64); ids longer than that cannot be stored. */
+    public const int MORPH_ID_LENGTH = 64;
+
     /**
      * The row format this package writes (design §3.1). `0` is the legacy
      * externa shape; readers branch on the column before reading api_key_id.

@@ -9,32 +9,27 @@ declare(strict_types=1);
  * Package-only rules (Laravel namespace, no Foundation in src/, no App\) are in
  * `PackageArchitectureTest.php`.
  *
- * Public API names follow the binding design (§4), not the shared Contract/Enum
- * suffix table: design-mandated types are listed under ignoring with reasons as
- * they land.
+ * The 0.x interface and traits below keep their names without a role suffix
+ * so a beta adopter's binding or model keeps working; the canonical
+ * declarations are in Contracts with the Contract suffix and in Concerns with
+ * the Trait suffix. The other 0.x names are class aliases (aliases.php) and
+ * need no entry. Remove an entry in the pull request that removes its name.
  */
 return [
-    'namespace' => 'Qiick\Audit',
+    'namespace' => 'Qiick\\Audit',
 
     'ignoring' => [
         'Contracts' => [
-            // Design §4 names the public API without the Contract suffix, and
-            // AuditActor is a readonly value object, not an interface.
-            'Qiick\Audit\Contracts\AuditActor',
-            'Qiick\Audit\Contracts\AuditActorResolver',
-            'Qiick\Audit\Contracts\OrganisationResolver',
-            'Qiick\Audit\Contracts\AuditAnonymiser',
-            'Qiick\Audit\Contracts\ErasureSubject',
-            'Qiick\Audit\Contracts\MorphRef',
-            'Qiick\Audit\Contracts\AnonymisationReport',
+            // Canonical: Qiick\Audit\Contracts\AuditAnonymiserContract.
+            'Qiick\\Audit\\Contracts\\AuditAnonymiser',
         ],
         'traits' => [
-            // Design §4: the trait is Qiick\Audit\Concerns\LogsActivity, the
-            // name of the Spatie trait it replaces in every product model.
-            'Qiick\Audit\Concerns\LogsActivity',
-            // The names of the Spatie traits they replace in product models.
-            'Qiick\Audit\Concerns\CausesActivity',
-            'Qiick\Audit\Concerns\HasActivity',
+            // Canonical: Qiick\Audit\Concerns\CausesActivityTrait.
+            'Qiick\\Audit\\Concerns\\CausesActivity',
+            // Canonical: Qiick\Audit\Concerns\HasActivityTrait.
+            'Qiick\\Audit\\Concerns\\HasActivity',
+            // Canonical: Qiick\Audit\Concerns\LogsActivityTrait.
+            'Qiick\\Audit\\Concerns\\LogsActivity',
         ],
     ],
 

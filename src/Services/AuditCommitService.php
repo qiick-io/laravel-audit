@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Qiick\Audit\Support;
+namespace Qiick\Audit\Services;
 
 use Closure;
 use Illuminate\Database\Connection;

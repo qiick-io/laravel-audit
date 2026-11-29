@@ -14,7 +14,7 @@ use Illuminate\Support\Str;
 use Qiick\Audit\Anonymisation\ActivityAnonymiser;
 use Qiick\Audit\Contracts\AuditAnonymiser;
 use Qiick\Audit\Contracts\ErasureSubject;
-use Qiick\Audit\Contracts\MorphRef;
+use Qiick\Audit\Data\MorphReferenceData;
 use Qiick\Audit\Events\ActivityAnonymisedEvent;
 use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Tests\Support\CreatesKeyedRecordTables;
@@ -48,7 +48,7 @@ function personToErase(): AuthenticatableRecord
 
 function erasureOf(AuthenticatableRecord $person): ErasureSubject
 {
-    return new ErasureSubject([MorphRef::of($person)], TOMBSTONE, ['ada@example.com', 'ada.l', 'Ada Lovelace']);
+    return new ErasureSubject([MorphReferenceData::of($person)], TOMBSTONE, ['ada@example.com', 'ada.l', 'Ada Lovelace']);
 }
 
 function anonymise(AuthenticatableRecord $person): int
@@ -156,7 +156,7 @@ it('scrubs every ref of the person: user, principals and keys', function (): voi
     logAbout($person, null, 'as user', ['email' => 'ada@example.com']);
     logAbout($principal, null, 'as principal', ['email' => 'ada@example.com']);
 
-    $report = app(AuditAnonymiser::class)->anonymise(new ErasureSubject([MorphRef::of($person), MorphRef::of($principal)], TOMBSTONE));
+    $report = app(AuditAnonymiser::class)->anonymise(new ErasureSubject([MorphReferenceData::of($person), MorphReferenceData::of($principal)], TOMBSTONE));
 
     expect($report->rows)->toBe(2)
         ->and(Activity::query()->pluck('properties')->map(fn ($properties) => $properties['email'])->all())->toBe([TOMBSTONE, TOMBSTONE]);
@@ -271,7 +271,7 @@ it('scrubs a row already anonymised for someone else', function (): void {
     $person = personToErase();
     $otherPerson = AuthenticatableRecord::query()->create(['name' => 'Grace Hopper']);
     $activity = logAbout($otherPerson, $person, 'Grace Hopper reset the password of Ada Lovelace');
-    app(AuditAnonymiser::class)->anonymise(new ErasureSubject([MorphRef::of($otherPerson)], 'erased-user-grace', ['Grace Hopper']));
+    app(AuditAnonymiser::class)->anonymise(new ErasureSubject([MorphReferenceData::of($otherPerson)], 'erased-user-grace', ['Grace Hopper']));
 
     expect(anonymise($person))->toBe(1)
         ->and(Activity::query()->findOrFail($activity->getKey())->description)->toBe('erased-user-grace reset the password of '.TOMBSTONE);
@@ -281,7 +281,7 @@ it('replaces the longest identifier first', function (): void {
     $person = personToErase();
     $activity = logAbout($person, null, 'Ada Lovelace and Ada');
 
-    app(AuditAnonymiser::class)->anonymise(new ErasureSubject([MorphRef::of($person)], TOMBSTONE, ['Ada', 'Ada Lovelace']));
+    app(AuditAnonymiser::class)->anonymise(new ErasureSubject([MorphReferenceData::of($person)], TOMBSTONE, ['Ada', 'Ada Lovelace']));
 
     expect(Activity::query()->findOrFail($activity->getKey())->description)->toBe(TOMBSTONE.' and '.TOMBSTONE);
 });
@@ -343,13 +343,13 @@ it('dispatches ActivityAnonymisedEvent with the row count and the refs', functio
     anonymise($person);
 
     Event::assertDispatched(ActivityAnonymisedEvent::class, fn (ActivityAnonymisedEvent $event): bool => $event->rows === 1
-        && $event->refs == [MorphRef::of($person)]);
+        && $event->refs == [MorphReferenceData::of($person)]);
 });
 
 it('refuses a tombstone that the contact patterns would scrub', function (string $tombstone): void {
     $person = personToErase();
 
-    expect(fn () => app(AuditAnonymiser::class)->anonymise(new ErasureSubject([MorphRef::of($person)], $tombstone)))
+    expect(fn () => app(AuditAnonymiser::class)->anonymise(new ErasureSubject([MorphReferenceData::of($person)], $tombstone)))
         ->toThrow(InvalidArgumentException::class, 'The tombstone must not look like an email address or a phone number.');
 })->with(['erased@example.com', 'erased 0612345678']);
 
@@ -399,7 +399,7 @@ it('replaces an identifier only as a whole word (review)', function (): void {
         'display_name_label' => 'Al B',
     ]);
 
-    app(AuditAnonymiser::class)->anonymise(new ErasureSubject([MorphRef::of($person)], TOMBSTONE, ['Al Bundy', 'Al']));
+    app(AuditAnonymiser::class)->anonymise(new ErasureSubject([MorphReferenceData::of($person)], TOMBSTONE, ['Al Bundy', 'Al']));
 
     $anonymised = Activity::query()->findOrFail($activity->getKey());
 
@@ -412,7 +412,7 @@ it('replaces identifiers that start or end with a non-letter at their own edges'
     $person = personToErase();
     $activity = logAbout($person, null, 'mail ada@example.com, handle @ada.l!, ada.lovelace stays');
 
-    app(AuditAnonymiser::class)->anonymise(new ErasureSubject([MorphRef::of($person)], TOMBSTONE, ['@ada.l', 'ADA@example.com']));
+    app(AuditAnonymiser::class)->anonymise(new ErasureSubject([MorphReferenceData::of($person)], TOMBSTONE, ['@ada.l', 'ADA@example.com']));
 
     expect(Activity::query()->findOrFail($activity->getKey())->description)
         ->toBe('mail '.TOMBSTONE.', handle '.TOMBSTONE.'!, ada.lovelace stays');

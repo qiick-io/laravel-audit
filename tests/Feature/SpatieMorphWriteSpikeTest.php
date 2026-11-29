@@ -13,7 +13,7 @@ use Qiick\Audit\Tests\Support\Models\UuidKeyedRecord;
 use Spatie\Activitylog\Support\ActivityBuffer;
 
 /*
- * Design §6.3 spike, run on SQLite, PostgreSQL, MySQL and MariaDB: Spatie v5
+ * Morph write spike, run on SQLite, PostgreSQL, MySQL and MariaDB: Spatie v5
  * writes the morph ids only through the subject() / causer() relations
  * (associate()), on the direct path and on the buffered path, so string(64)
  * columns hold bigint, UUID and ULID keys unchanged. The one hard-coded read

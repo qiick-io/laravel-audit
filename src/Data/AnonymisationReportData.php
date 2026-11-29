@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Qiick\Audit\Contracts;
+namespace Qiick\Audit\Data;
 
 /**
  * What one erasure changed: the number of activity rows it anonymised. A
@@ -10,8 +10,7 @@ namespace Qiick\Audit\Contracts;
  *
  * @api
  */
-// @pest-arch-ignore-next-line — design §4: readonly value object under Contracts/, not an interface
-final readonly class AnonymisationReport
+final readonly class AnonymisationReportData
 {
     public function __construct(public int $rows) {}
 }

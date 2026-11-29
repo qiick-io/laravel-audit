@@ -19,32 +19,33 @@ cd "$ROOT"
 
 # Every class with behaviour is a target. Today pest creates no mutant for the
 # other files: the contracts, the events, OrganisationScopeUnsupportedException,
-# NullOrganisationResolver (returns null), Concerns\CausesActivity and
-# Concerns\HasActivity (one-line delegations to listed classes).
+# NullOrganisationResolver (returns null), Concerns\CausesActivityTrait and
+# Concerns\HasActivityTrait (one-line delegations to listed classes), and the
+# deprecated 0.x aliases (empty subclasses, interfaces and trait uses).
 CLASSES=(
   'Qiick\Audit\Laravel\AuditBootChecks'
-  'Qiick\Audit\Support\RetentionPurger'
+  'Qiick\Audit\Services\RetentionPurgeService'
   'Qiick\Audit\Actions\CleanActivityLogAction'
   'Qiick\Audit\Console\Commands\PurgeActivityLogCommand'
   'Qiick\Audit\Console\Commands\CheckAuditCommand'
   'Qiick\Audit\Anonymisation\ActivityAnonymiser'
-  'Qiick\Audit\Contracts\ErasureSubject'
-  'Qiick\Audit\Contracts\MorphRef'
+  'Qiick\Audit\Data\ErasureSubjectData'
+  'Qiick\Audit\Data\MorphReferenceData'
   'Qiick\Audit\Audit'
   'Qiick\Audit\AuditContext'
-  'Qiick\Audit\Contracts\AuditActor'
+  'Qiick\Audit\Data\AuditActorData'
   'Qiick\Audit\Resolvers\RequestAttributeActorResolver'
-  'Qiick\Audit\Support\ActivityAttributor'
-  'Qiick\Audit\Concerns\LogsActivity'
+  'Qiick\Audit\Services\ActivityAttributionService'
+  'Qiick\Audit\Concerns\LogsActivityTrait'
   'Qiick\Audit\Relations\StringKeyedMorphMany'
-  'Qiick\Audit\Support\ActivityLogger'
-  'Qiick\Audit\Support\SecretAttributeFloor'
+  'Qiick\Audit\Services\ActivityLoggerService'
+  'Qiick\Audit\Services\SecretAttributeFloorService'
   'Qiick\Audit\Actions\LogActivityAction'
   'Qiick\Audit\Laravel\AuditServiceProvider'
   'Qiick\Audit\Models\Activity'
   'Qiick\Audit\Erasure\AuditEraser'
   'Qiick\Audit\Erasure\ErasureReport'
-  'Qiick\Audit\Support\AuditCommitService'
+  'Qiick\Audit\Services\AuditCommitService'
   'Qiick\Audit\Anonymisation\LowercaseAuditColumnExpression'
 )
 

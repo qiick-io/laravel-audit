@@ -10,7 +10,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Qiick\Audit\Contracts\AuditAnonymiser;
 use Qiick\Audit\Contracts\ErasureSubject;
-use Qiick\Audit\Contracts\MorphRef;
+use Qiick\Audit\Data\MorphReferenceData;
 use Qiick\Audit\Tests\Support\CreatesKeyedRecordTables;
 use Qiick\Audit\Tests\Support\Models\AuthenticatableRecord;
 
@@ -59,7 +59,7 @@ it('never restores a name another erasure scrubbed while both run in separate se
         DB::setDefaultConnection('second_session');
 
         try {
-            app(AuditAnonymiser::class)->anonymise(new ErasureSubject([MorphRef::of($grace)], 'erased-grace', ['Grace Hopper']));
+            app(AuditAnonymiser::class)->anonymise(new ErasureSubject([MorphReferenceData::of($grace)], 'erased-grace', ['Grace Hopper']));
         } finally {
             DB::setDefaultConnection($defaultConnection);
         }
@@ -93,7 +93,7 @@ it('never restores a name another erasure scrubbed while both run in separate se
         }
     });
 
-    app(AuditAnonymiser::class)->anonymise(new ErasureSubject([MorphRef::of($ada)], 'erased-ada', ['Ada Lovelace']));
+    app(AuditAnonymiser::class)->anonymise(new ErasureSubject([MorphReferenceData::of($ada)], 'erased-ada', ['Ada Lovelace']));
 
     expect($secondSessionOutcome)->toBe('waited for the lock');
 
