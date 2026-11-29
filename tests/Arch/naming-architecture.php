@@ -6,35 +6,42 @@ declare(strict_types=1);
  * This repo's settings for the shared `NamingArchitectureTest.php` (qiick standards).
  *
  * Written once by the sync, never overwritten or checked: it is this repo's own.
- * Package-only rules (Laravel namespace, no Foundation in src/, no App\) are in
+ * Package-only rules (Laravel namespace, no Foundation in src/, no App\\) are in
  * `PackageArchitectureTest.php`.
  *
- * Public API names follow the binding design (§4), not the shared Contract/Enum
- * suffix table: design-mandated types are listed under ignoring with reasons as
- * they land.
+ * Design §4 names several public API types without the Contract or Trait suffix;
+ * those names remain as deprecated 0.x aliases. Each keeps a binding or a
+ * type guard working for beta adopters; the canonical declaration is in Data,
+ * Contracts with a Contract suffix, or Concerns with a Trait suffix. Remove an
+ * entry in the same pull request that removes its alias.
  */
 return [
-    'namespace' => 'Qiick\Audit',
+    'namespace' => 'Qiick\\Audit',
 
     'ignoring' => [
         'Contracts' => [
-            // Design §4 names the public API without the Contract suffix, and
-            // AuditActor is a readonly value object, not an interface.
-            'Qiick\Audit\Contracts\AuditActor',
-            'Qiick\Audit\Contracts\AuditActorResolver',
-            'Qiick\Audit\Contracts\OrganisationResolver',
-            'Qiick\Audit\Contracts\AuditAnonymiser',
-            'Qiick\Audit\Contracts\ErasureSubject',
-            'Qiick\Audit\Contracts\MorphRef',
-            'Qiick\Audit\Contracts\AnonymisationReport',
+            // Canonical: Qiick\Audit\Data\AnonymisationReportData.
+            'Qiick\\Audit\\Contracts\\AnonymisationReport',
+            // Canonical: Qiick\Audit\Data\AuditActorData.
+            'Qiick\\Audit\\Contracts\\AuditActor',
+            // Canonical: Qiick\Audit\Contracts\AuditActorResolverContract.
+            'Qiick\\Audit\\Contracts\\AuditActorResolver',
+            // Canonical: Qiick\Audit\Contracts\AuditAnonymiserContract.
+            'Qiick\\Audit\\Contracts\\AuditAnonymiser',
+            // Canonical: Qiick\Audit\Data\ErasureSubjectData.
+            'Qiick\\Audit\\Contracts\\ErasureSubject',
+            // Canonical: Qiick\Audit\Data\MorphReferenceData.
+            'Qiick\\Audit\\Contracts\\MorphRef',
+            // Canonical: Qiick\Audit\Contracts\OrganisationResolverContract.
+            'Qiick\\Audit\\Contracts\\OrganisationResolver',
         ],
         'traits' => [
-            // Design §4: the trait is Qiick\Audit\Concerns\LogsActivity, the
-            // name of the Spatie trait it replaces in every product model.
-            'Qiick\Audit\Concerns\LogsActivity',
-            // The names of the Spatie traits they replace in product models.
-            'Qiick\Audit\Concerns\CausesActivity',
-            'Qiick\Audit\Concerns\HasActivity',
+            // Canonical: Qiick\Audit\Concerns\CausesActivityTrait.
+            'Qiick\\Audit\\Concerns\\CausesActivity',
+            // Canonical: Qiick\Audit\Concerns\HasActivityTrait.
+            'Qiick\\Audit\\Concerns\\HasActivity',
+            // Canonical: Qiick\Audit\Concerns\LogsActivityTrait.
+            'Qiick\\Audit\\Concerns\\LogsActivity',
         ],
     ],
 

@@ -10,7 +10,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 /*
- * Design §3: the activity_log table, final for 1.0, on every engine the fleet
+ * The activity_log table, final for 1.0, on every engine the fleet
  * supports. The migration is loaded by the provider (audit.migrations.load).
  */
 
@@ -32,7 +32,7 @@ function activityLogIndexes(): array
     return collect(Schema::getIndexes('activity_log'))->keyBy('name')->all();
 }
 
-it('has exactly the design columns', function (): void {
+it('has exactly the package columns', function (): void {
     expect(array_keys(activityLogColumns()))->toEqualCanonicalizing([
         'id',
         'public_id',
@@ -125,7 +125,7 @@ it('types organisation_id and public_id as uuid so they join a uuid organisation
     Schema::drop('organisations');
 })->skip(fn (): bool => DB::getDriverName() !== 'pgsql', 'only PostgreSQL has a native uuid type');
 
-it('has the design indexes', function (): void {
+it('has the package indexes', function (): void {
     $indexes = activityLogIndexes();
 
     $columnsByIndex = collect($indexes)

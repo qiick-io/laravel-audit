@@ -13,26 +13,43 @@ config key is missing below.
 Public means the name, the public methods and constructor, public constants
 and the public properties of readonly value objects. Internal on purpose:
 `AuditBootChecks`, `PurgeActivityLogCommand` (the command name is public, not
-the class), `StringKeyedMorphMany`, `ActivityAttributor`, `ActivityLogger`,
-`RetentionPurger` and `SecretAttributeFloor`. `AuditContext::rememberHttpRequest()`
+the class), `StringKeyedMorphMany`, `ActivityAttributionService`,
+`ActivityLoggerService`, `RetentionPurgeService` and
+`SecretAttributeFloorService`. `AuditContext::rememberHttpRequest()`
 and `AuditContext::httpRequest()` are `@internal` methods of a public class.
 
-- `Qiick\Audit\Audit` (class)
-- `Qiick\Audit\AuditContext` (class)
+`Qiick\Audit\Audit` is this package's organisation stamp; it is unrelated to
+the `Qiick\ApiKeys\Audit` helper, so import it by its full name where both
+packages are installed. Names marked deprecated are 0.x aliases kept so a beta
+adopter's binding or model keeps working; the canonical name in the list is
+the one to use in new code.
+
 - `Qiick\Audit\Actions\CleanActivityLogAction` (class)
 - `Qiick\Audit\Actions\LogActivityAction` (class)
 - `Qiick\Audit\Anonymisation\ActivityAnonymiser` (class)
+- `Qiick\Audit\Audit` (class)
+- `Qiick\Audit\AuditContext` (class)
 - `Qiick\Audit\Concerns\CausesActivity` (trait)
+- `Qiick\Audit\Concerns\CausesActivityTrait` (trait)
 - `Qiick\Audit\Concerns\HasActivity` (trait)
+- `Qiick\Audit\Concerns\HasActivityTrait` (trait)
 - `Qiick\Audit\Concerns\LogsActivity` (trait)
+- `Qiick\Audit\Concerns\LogsActivityTrait` (trait)
 - `Qiick\Audit\Contracts\AnonymisationReport` (class)
 - `Qiick\Audit\Contracts\AuditActor` (class)
 - `Qiick\Audit\Contracts\AuditActorResolver` (interface)
+- `Qiick\Audit\Contracts\AuditActorResolverContract` (interface)
 - `Qiick\Audit\Contracts\AuditAnonymiser` (interface)
+- `Qiick\Audit\Contracts\AuditAnonymiserContract` (interface)
 - `Qiick\Audit\Contracts\ErasureSubject` (class)
 - `Qiick\Audit\Contracts\FleetAuditAnonymiserContract` (interface)
 - `Qiick\Audit\Contracts\MorphRef` (class)
 - `Qiick\Audit\Contracts\OrganisationResolver` (interface)
+- `Qiick\Audit\Contracts\OrganisationResolverContract` (interface)
+- `Qiick\Audit\Data\AnonymisationReportData` (class)
+- `Qiick\Audit\Data\AuditActorData` (class)
+- `Qiick\Audit\Data\ErasureSubjectData` (class)
+- `Qiick\Audit\Data\MorphReferenceData` (class)
 - `Qiick\Audit\Erasure\AuditEraser` (class)
 - `Qiick\Audit\Erasure\ErasureReport` (class)
 - `Qiick\Audit\Erasure\OrganisationScopeUnsupportedException` (class)
@@ -44,9 +61,11 @@ and `AuditContext::httpRequest()` are `@internal` methods of a public class.
 - `Qiick\Audit\Resolvers\RequestAttributeActorResolver` (class)
 
 Container bindings the provider registers with `bindIf` (a product binding
-wins): `AuditActorResolver` → `RequestAttributeActorResolver`,
-`OrganisationResolver` → `NullOrganisationResolver`, `AuditAnonymiser` →
-`ActivityAnonymiser`. `AuditContext` is scoped.
+wins): `AuditActorResolverContract` → `RequestAttributeActorResolver`,
+`OrganisationResolverContract` → `NullOrganisationResolver`,
+`AuditAnonymiserContract` → `ActivityAnonymiser`. The 0.x names
+`AuditActorResolver`, `OrganisationResolver` and `AuditAnonymiser` remain bound
+to the same implementations for beta adopters. `AuditContext` is scoped.
 
 ## Config keys
 
@@ -56,7 +75,7 @@ Every key sits in `config/audit.php`, which documents each one:
 - `audit.sensitive_parts`
 - `audit.personal_keys`
 - `audit.erasure_tombstone`
-- `audit.user_agent_max`
+- `audit.user_agent_max_length`
 - `audit.retention_days`
 - `audit.security_log_names`
 - `audit.security_retention_days`
@@ -133,7 +152,8 @@ migration, never in place:
   other column is configurable, and widening a column in place is excluded
   (design §6.2).
 - **Row formats.** `schema_version` `0` (legacy externa shape: bigint
-  `api_key_id`, attribution keys not guaranteed) and `1` (current: §3.1
+  `api_key_id`, attribution keys not guaranteed) and `1` (current:
+  reserved attribution keys
   reserved keys, UUID `api_key_id`, string morph refs). A value above `1` is a
   future additive format; readers branch on the value and fail closed on one
   they do not know. Rows are never rewritten from `0` to `1`.
@@ -144,8 +164,11 @@ migration, never in place:
   `audit.purge.schedule` is false, and `activitylog:clean` bound to the same
   floors.
 - **Erasure interfaces.** `AuditEraser::erase()` with its named arguments and
-  `DELETE` / `ANONYMISE` modes and the optional organisation scope, `FleetAuditAnonymiserContract`, `ErasureReport`
-  and its counts, `SubjectErasedEvent` (counts only, after the outermost
-  commit), `AuditAnonymiser::anonymise()` with `ErasureSubject` and
-  `AnonymisationReport`, the erasure event for direct anonymiser calls, and
-  the constant `audit.erasure_tombstone`.
+  `DELETE` / `ANONYMISE` modes and the optional organisation scope,
+  `AuditAnonymiserContract`, `ErasureReport` and its counts,
+  `SubjectErasedEvent` (counts only, after the outermost commit),
+  `anonymise()` with `ErasureSubject` and `AnonymisationReportData`, the
+  erasure event for direct anonymiser calls, and the constant
+  `audit.erasure_tombstone`. `AuditAnonymiser`,
+  `FleetAuditAnonymiserContract`, `AnonymisationReport` and `MorphRef` are
+  deprecated 0.x names kept as aliases.

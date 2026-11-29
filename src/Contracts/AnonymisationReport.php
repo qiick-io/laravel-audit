@@ -4,14 +4,12 @@ declare(strict_types=1);
 
 namespace Qiick\Audit\Contracts;
 
+use Qiick\Audit\Data\AnonymisationReportData;
+
 /**
- * What one erasure changed: the number of activity rows it anonymised. A
- * second run over the same subject reports 0.
+ * @deprecated Use Qiick\Audit\Data\AnonymisationReportData. This name stays for 0.x callers.
  *
  * @api
  */
-// @pest-arch-ignore-next-line — design §4: readonly value object under Contracts/, not an interface
-final readonly class AnonymisationReport
-{
-    public function __construct(public int $rows) {}
-}
+// @pest-arch-ignore-next-line — deprecated 0.x value object; Data name is canonical
+readonly class AnonymisationReport extends AnonymisationReportData {}

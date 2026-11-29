@@ -1,0 +1,82 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Qiick\Audit\Data;
+
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Str;
+use InvalidArgumentException;
+
+/**
+ * Who acted, as bound by the server after it verified a credential; never
+ * request input (design §4). Keeping only public ids in this object lets products export
+ * activity rows without leaking internal keys.
+ *
+ * @api
+ */
+readonly class AuditActorData
+{
+    /** The nil UUID is never a public key a product can show. */
+    private const string NIL_UUID = '00000000-0000-0000-0000-000000000000';
+
+    public ?string $apiKeyId;
+
+    public ?string $oauthClientId;
+
+    public function __construct(
+        public ?Model $causer,
+        public string $actorKind,
+        ?string $apiKeyId = null,
+        public ?string $apiKeyPrefix = null,
+        public ?string $apiKeyCreatedBy = null,
+        ?string $oauthClientId = null,
+    ) {
+        if (! in_array($actorKind, self::actorKinds(), true)) {
+            throw new InvalidArgumentException("Unknown actor kind [{$actorKind}].");
+        }
+
+        if ($apiKeyPrefix === '') {
+            throw new InvalidArgumentException('api_key_prefix must not be empty.');
+        }
+
+        if ($apiKeyCreatedBy !== null && (trim($apiKeyCreatedBy) === '' || ctype_digit($apiKeyCreatedBy))) {
+            throw new InvalidArgumentException('api_key_created_by must be the creator\'s public id, never an internal id.');
+        }
+
+        $this->apiKeyId = self::publicUuid($apiKeyId, 'api_key_id must be the key\'s public UUID.');
+        $this->oauthClientId = self::publicUuid($oauthClientId, 'oauth_client_id must be the client\'s UUID.');
+    }
+
+    /**
+     * Actor kinds shared with qiick/laravel-access, so a row can be read by
+     * both packages without translating the value.
+     *
+     * @return list<string>
+     */
+    public static function actorKinds(): array
+    {
+        return ['web_session', 'api_key', 'oauth_grant', 'public_api', 'unattended'];
+    }
+
+    /** A credential acts: an API key or an OAuth grant, whose owner is the causer. */
+    public function isCredential(): bool
+    {
+        return in_array($this->actorKind, ['api_key', 'oauth_grant'], true);
+    }
+
+    private static function publicUuid(?string $uuid, string $message): ?string
+    {
+        if ($uuid === null) {
+            return null;
+        }
+
+        $uuid = strtolower($uuid);
+
+        if (! Str::isUuid($uuid) || $uuid === self::NIL_UUID) {
+            throw new InvalidArgumentException($message);
+        }
+
+        return $uuid;
+    }
+}

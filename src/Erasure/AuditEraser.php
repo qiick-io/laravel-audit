@@ -10,12 +10,12 @@ use Illuminate\Support\Str;
 use InvalidArgumentException;
 use LogicException;
 use Qiick\Audit\Contracts\AuditAnonymiser;
-use Qiick\Audit\Contracts\ErasureSubject;
-use Qiick\Audit\Contracts\FleetAuditAnonymiserContract;
-use Qiick\Audit\Contracts\MorphRef;
+use Qiick\Audit\Contracts\AuditAnonymiserContract;
+use Qiick\Audit\Data\ErasureSubjectData;
+use Qiick\Audit\Data\MorphReferenceData;
 use Qiick\Audit\Events\SubjectErasedEvent;
 use Qiick\Audit\Models\Activity;
-use Qiick\Audit\Support\AuditCommitService;
+use Qiick\Audit\Services\AuditCommitService;
 use RuntimeException;
 use SensitiveParameter;
 
@@ -60,10 +60,10 @@ final class AuditEraser
             throw new LogicException('The audit erasure tombstone must be a string.');
         }
 
-        $subject = new ErasureSubject($this->userRefs($userId), $tombstone, [...$identifiers, ...$publicIds]);
+        $subject = new ErasureSubjectData($this->userRefs($userId), $tombstone, [...$identifiers, ...$publicIds]);
         $anonymiser = $this->anonymiser;
 
-        if (! $anonymiser instanceof FleetAuditAnonymiserContract) {
+        if (! $anonymiser instanceof AuditAnonymiserContract) {
             if ($organisationId !== null) {
                 throw new OrganisationScopeUnsupportedException('The bound audit anonymiser does not support organisation-scoped erasure.');
             }
@@ -104,7 +104,7 @@ final class AuditEraser
         return strtolower($value);
     }
 
-    /** @return list<MorphRef> */
+    /** @return list<MorphReferenceData> */
     private function userRefs(#[SensitiveParameter] string $userId): array
     {
         $model = config('auth.providers.users.model');
@@ -122,7 +122,7 @@ final class AuditEraser
         $refs = [];
 
         foreach (array_unique([(new $model)->getMorphClass(), $model]) as $morphType) {
-            $refs[] = new MorphRef($morphType, $userId);
+            $refs[] = new MorphReferenceData($morphType, $userId);
         }
 
         return $refs;

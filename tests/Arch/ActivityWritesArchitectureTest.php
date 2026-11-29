@@ -42,6 +42,6 @@ it('writes to activity_log through the query builder only in the anonymiser and 
 
     expect($writingFiles)->toBe([
         'Anonymisation/ActivityAnonymiser.php',
-        'Support/RetentionPurger.php',
+        'Services/RetentionPurgeService.php',
     ]);
 });

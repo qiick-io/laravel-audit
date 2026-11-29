@@ -15,7 +15,7 @@ use Ramsey\Uuid\Uuid;
 use Spatie\Activitylog\Models\Activity as SpatieActivity;
 
 /*
- * Design §3 / §4: the package model extends Spatie's, is the configured
+ * The package model extends Spatie's, is the configured
  * activity model, and generates public_id (UUID v7, RFC 9562) itself.
  */
 

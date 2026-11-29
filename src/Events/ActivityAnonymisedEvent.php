@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Qiick\Audit\Events;
 
-use Qiick\Audit\Contracts\MorphRef;
+use Qiick\Audit\Data\MorphReferenceData;
 
 /**
  * Dispatched after every erasure, with the number of rows it anonymised, so
@@ -16,7 +16,7 @@ use Qiick\Audit\Contracts\MorphRef;
 final readonly class ActivityAnonymisedEvent
 {
     /**
-     * @param  list<MorphRef>  $refs
+     * @param  list<MorphReferenceData>  $refs  the morphs that identify the person
      */
     public function __construct(public int $rows, public array $refs) {}
 }

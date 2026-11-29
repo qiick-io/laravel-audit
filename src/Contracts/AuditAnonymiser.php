@@ -4,14 +4,15 @@ declare(strict_types=1);
 
 namespace Qiick\Audit\Contracts;
 
+use Qiick\Audit\Data\AnonymisationReportData;
+
 /**
- * GDPR erasure of audit data about one data subject (design §5). The
- * product's erasure job calls it in the same transaction as the user
- * tombstoning, or after it, never alone.
+ * @deprecated Use Qiick\Audit\Contracts\AuditAnonymiserContract. A product
+ * anonymiser written for 0.x still satisfies this direct-erasure method.
  *
  * @api
  */
 interface AuditAnonymiser
 {
-    public function anonymise(ErasureSubject $subject): AnonymisationReport;
+    public function anonymise(ErasureSubject $subject): AnonymisationReportData;
 }

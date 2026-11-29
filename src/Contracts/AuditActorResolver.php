@@ -5,12 +5,9 @@ declare(strict_types=1);
 namespace Qiick\Audit\Contracts;
 
 /**
- * Who acted, as bound by the server after it verified a credential. Never
- * request input (design §4). The default is RequestAttributeActorResolver.
+ * @deprecated Use Qiick\Audit\Contracts\AuditActorResolverContract. This name
+ * stays for 0.x bindings and implementations.
  *
  * @api
  */
-interface AuditActorResolver
-{
-    public function current(): AuditActor;
-}
+interface AuditActorResolver extends AuditActorResolverContract {}

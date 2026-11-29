@@ -64,7 +64,7 @@ package in a product" in [UPGRADING.md](./UPGRADING.md) instead.
 | `audit.sensitive_parts` | `[]` | extra name parts that make a value secret (other languages) |
 | `audit.personal_keys` | `[]` | extra property keys the anonymiser scrubs |
 | `audit.erasure_tombstone` | `erased` | one fleet erasure replacement shared by all people |
-| `audit.user_agent_max` | `512` | stored user agent length |
+| `audit.user_agent_max_length` | `512` | stored user agent length |
 | `audit.retention_days` | `365` | general retention floor |
 | `audit.security_log_names` | `auth`, `security`, `access`, `api-keys` | the security logs, kept longer |
 | `audit.security_retention_days` | `730` | security logs retention floor |
@@ -104,11 +104,11 @@ unless the product configured subclasses of its own.
 ## Logging trait
 
 ```php
-use Qiick\Audit\Concerns\LogsActivity;
+use Qiick\Audit\Concerns\LogsActivityTrait;
 
 final class Project extends Model
 {
-    use LogsActivity;
+    use LogsActivityTrait;
 
     // Optional: a log name or extra excludes. The secret floor still applies.
     public function getActivitylogOptions(): LogOptions
@@ -163,8 +163,8 @@ not `UPDATE` or `DELETE`, and run `audit:purge` and the erasure job with a
 role that can. Each row's `public_id` and timestamps make tampering visible
 only to someone who compares copies; hash chaining is after 1.0 (design §3).
 
-For models that cause activity, use `Qiick\Audit\Concerns\CausesActivity`
-(or `HasActivity` for both): their `activitiesAsCauser()` / `activities()`
+For models that cause activity, use `Qiick\Audit\Concerns\CausesActivityTrait`
+(or `HasActivityTrait` for both): their `activitiesAsCauser()` / `activities()`
 relations work on PostgreSQL for bigint keys and follow `audit.columns`.
 Never use Spatie's `HasActivity`: it brings Spatie's `LogsActivity` without
 the secret floor.
@@ -176,7 +176,7 @@ every `beforeLogging` callback, so a caller can never forge it:
 
 | `properties` key | Value |
 | --- | --- |
-| `ip`, `user_agent` | the routed HTTP request (user agent cut to `audit.user_agent_max`); absent in console commands and jobs |
+| `ip`, `user_agent` | the routed HTTP request (user agent cut to `audit.user_agent_max_length`); absent in console commands and jobs |
 | `actor_kind` | `web_session`, `api_key`, `oauth_grant`, `public_api` or `unattended` |
 | `api_key_id`, `api_key_prefix`, `api_key_created_by` | the bound API key: public UUID, display prefix, creator's public id |
 | `oauth_client_id` | the bound OAuth grant's client UUID |
@@ -196,9 +196,9 @@ binds the credential once it is verified:
 
 ```php
 use Qiick\Audit\AuditContext;
-use Qiick\Audit\Contracts\AuditActor;
+use Qiick\Audit\Data\AuditActorData;
 
-AuditContext::bindCredential(new AuditActor(
+AuditContext::bindCredential(new AuditActorData(
     causer: $apiKey->ownerPrincipal,   // the credential's owner is the causer
     actorKind: 'api_key',
     apiKeyId: $apiKey->public_id,      // UUID, never the bigint
@@ -213,7 +213,7 @@ bind the credential instead: the reserved key is the server's.
 The organisation goes in the `organisation_id` column, never in
 `properties`: either explicitly,
 `activity()->tap(Audit::inOrganisation($organisationUuid))->log(...)`, or from
-the product's `OrganisationResolver` binding (default: none). `request_id`
+the product's `OrganisationResolverContract` binding (default: none). `request_id`
 comes from the `request_id` key of Laravel's context, which
 `qiick/laravel-http-basics` sets.
 
@@ -274,9 +274,11 @@ security logs. Log-specific retention periods still apply.
 A real run dispatches `SubjectErasedEvent` with the report after the
 outermost commit on the configured activity model's connection.
 
-Direct calls to `AuditAnonymiser::anonymise()` still accept an explicit
-`ErasureSubject` and dispatch `ActivityAnonymisedEvent`. A replacement binding must
-implement `FleetAuditAnonymiserContract` to support the fleet eraser.
+Direct calls to `AuditAnonymiser::anonymise()` still take an explicit
+`ErasureSubject` (the 0.x name; the default implementation also accepts the
+canonical `ErasureSubjectData`) and dispatch `ActivityAnonymisedEvent`. A
+replacement binding must implement `AuditAnonymiserContract` to support the
+fleet eraser.
 
 ### Erasure perimeter and caller duties
 
@@ -400,7 +402,7 @@ rows hold (names, emails, IP addresses, user agents).
 **Trust boundaries.** Callers of the logging API (product code, often fed by
 user input) are untrusted for attribution: the package writes the reserved
 keys, the organisation and the credential itself. The product's resolvers
-(`OrganisationResolver`, `AuditActorResolver`) and the erasure orchestrator are
+(`OrganisationResolverContract`, `AuditActorResolverContract`) and the erasure orchestrator are
 trusted. The application's database credentials are trusted with the table.
 
 | Threat | Control | Test |

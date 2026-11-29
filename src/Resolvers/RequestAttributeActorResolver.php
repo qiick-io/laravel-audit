@@ -10,11 +10,11 @@ use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Eloquent\Model;
 use LogicException;
 use Qiick\Audit\AuditContext;
-use Qiick\Audit\Contracts\AuditActor;
-use Qiick\Audit\Contracts\AuditActorResolver;
+use Qiick\Audit\Contracts\AuditActorResolverContract;
+use Qiick\Audit\Data\AuditActorData;
 
 /**
- * The default AuditActorResolver (design §4).
+ * The default AuditActorResolverContract (design §4).
  *
  * 1. A credential bound through AuditContext::bindCredential() wins.
  * 2. With qiick/laravel-access installed (a suggest, not a dependency), the
@@ -27,7 +27,7 @@ use Qiick\Audit\Contracts\AuditActorResolver;
  *
  * @api
  */
-final class RequestAttributeActorResolver implements AuditActorResolver
+final class RequestAttributeActorResolver implements AuditActorResolverContract
 {
     /** laravel-access's resolver, referenced by name so it stays optional. */
     private const string ACCESS_ACTOR_RESOLVER = 'Qiick\Access\Contracts\ActorResolver';
@@ -37,7 +37,7 @@ final class RequestAttributeActorResolver implements AuditActorResolver
         private readonly AuthFactory $auth,
     ) {}
 
-    public function current(): AuditActor
+    public function current(): AuditActorData
     {
         $credential = AuditContext::credential();
 
@@ -52,13 +52,13 @@ final class RequestAttributeActorResolver implements AuditActorResolver
         $user = $this->auth->guard()->user();
 
         if ($user === null) {
-            return new AuditActor(null, 'unattended');
+            return new AuditActorData(null, 'unattended');
         }
 
-        return new AuditActor($user instanceof Model ? $user : null, 'web_session');
+        return new AuditActorData($user instanceof Model ? $user : null, 'web_session');
     }
 
-    private function fromAccessContext(): AuditActor
+    private function fromAccessContext(): AuditActorData
     {
         $accessResolver = $this->container->make(self::ACCESS_ACTOR_RESOLVER);
 
@@ -77,6 +77,6 @@ final class RequestAttributeActorResolver implements AuditActorResolver
 
         $user = property_exists($actorContext, 'user') ? $actorContext->user : null;
 
-        return new AuditActor($user instanceof Model ? $user : null, $actorContext->kind->value);
+        return new AuditActorData($user instanceof Model ? $user : null, $actorContext->kind->value);
     }
 }

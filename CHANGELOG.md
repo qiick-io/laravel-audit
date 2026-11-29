@@ -8,6 +8,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `blank_line_before_statement` in `pint.json`, so the fleet blank-line rule
+  is enforced by the formatter instead of being left to review.
+- Deprecated 0.x aliases for every renamed public class, contract and trait,
+  covered by binding and type tests. They stay for this pre-release line; new
+  code should use the canonical names.
+
+### Changed
+
+- **Breaking before 1.0:** the published config key `audit.user_agent_max` is
+  now `audit.user_agent_max_length`, which names the unit. A published config
+  with only the old key takes the package default of 512; set the new key
+  explicitly if you changed it.
+- Public names now follow the fleet role suffixes, with no behaviour change.
+  `Support/` classes moved to `Services/` (`ActivityAttributionService`,
+  `ActivityLoggerService`, `AuditCommitService`, `RetentionPurgeService` and
+  `SecretAttributeFloorService`); the value objects moved from `Contracts/`
+  to `Data/` (`AuditActorData`, `AnonymisationReportData`,
+  `MorphReferenceData` and `ErasureSubjectData`); interfaces gained
+  `Contract`; and the three Spatie-compatible traits gained `Trait`.
+- `AuditAnonymiser` is unified under `AuditAnonymiserContract`: the new
+  contract extends the old interface so an existing product anonymiser keeps
+  its binding. `FleetAuditAnonymiserContract` remains as a deprecated alias.
+- The service provider's `register()` and `boot()` are split into one private
+  method per feature. `ActivityAnonymiser::scrubRows()` is split into query
+  and per-row helpers so the scan can be read and tested in pieces. Comments
+  that cite a private design document were preserved; where code moved, the citation moved with it.
+
 ## [0.1.0-beta.2] - 2026-11-27
 
 Second pre-release, the 1.0 release candidate contract: what freezes at
