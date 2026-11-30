@@ -90,9 +90,10 @@ final readonly class RetentionPurgeService
     /**
      * @param  int  $minimumAgeInDays  a caller's own cutoff, never below the floors
      * @param  string|null  $onlyLogName  restrict the purge to one log (any case)
-     * @return array{general: int, security: int} the rows deleted by each pass
+     * @param  bool  $isDryRun  count the rows without deleting them
+     * @return array{general: int, security: int} the rows deleted or previewed by each pass
      */
-    public function purge(int $minimumAgeInDays, ?string $onlyLogName = null): array
+    public function purge(int $minimumAgeInDays, ?string $onlyLogName = null, bool $isDryRun = false): array
     {
         $now = Carbon::now('UTC');
         $deletedRows = ['general' => 0, 'security' => 0];
@@ -106,6 +107,7 @@ final readonly class RetentionPurgeService
                     ? $query->where(fn (Builder $logQuery) => $logQuery->whereNull('log_name')->orWhereNotIn('log_name', $this->securityLogNames))
                     : $query->where('log_name', $onlyLogName),
                 $now->copy()->subDays(max($minimumAgeInDays, $this->retentionDays)),
+                $isDryRun,
             );
         }
 
@@ -113,6 +115,7 @@ final readonly class RetentionPurgeService
             $deletedRows['security'] = $this->deleteOlderThan(
                 fn (Builder $query) => $query->whereIn('log_name', $onlyLogName === null ? $this->securityLogNames : [$onlyLogName]),
                 $now->copy()->subDays(max($minimumAgeInDays, $this->securityRetentionDays)),
+                $isDryRun,
             );
         }
 
@@ -122,7 +125,7 @@ final readonly class RetentionPurgeService
     /**
      * @param  callable(Builder): mixed  $scopeToLogs
      */
-    private function deleteOlderThan(callable $scopeToLogs, Carbon $cutoff): int
+    private function deleteOlderThan(callable $scopeToLogs, Carbon $cutoff, bool $isDryRun): int
     {
         $activityModel = Activity::newConfiguredModel();
         $connection = $activityModel->getConnection();
@@ -142,12 +145,18 @@ final readonly class RetentionPurgeService
 
             if ($ids !== []) {
                 $lastId = end($ids);
-                // The cutoff is checked again in the delete itself, so a row that
-                // stopped being past its floor since the ids were read stays.
-                $deletedRows += $connection->table($table)
-                    ->whereIn('id', $ids)
-                    ->where('created_at', '<', $storedCutoff)
-                    ->delete();
+
+                if ($isDryRun) {
+                    $deletedRows += count($ids);
+                } else {
+                    // The cutoff is checked again in the delete itself, so a row
+                    // that stopped being past its floor since the ids were read
+                    // stays.
+                    $deletedRows += $connection->table($table)
+                        ->whereIn('id', $ids)
+                        ->where('created_at', '<', $storedCutoff)
+                        ->delete();
+                }
             }
         } while (count($ids) === $this->chunkSize);
 

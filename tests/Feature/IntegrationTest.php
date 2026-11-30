@@ -9,9 +9,9 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
 use Qiick\Audit\Audit;
 use Qiick\Audit\AuditContext;
-use Qiick\Audit\Contracts\AuditAnonymiser;
-use Qiick\Audit\Contracts\ErasureSubject;
+use Qiick\Audit\Contracts\AuditAnonymiserContract;
 use Qiick\Audit\Data\AuditActorData;
+use Qiick\Audit\Data\ErasureSubjectData;
 use Qiick\Audit\Data\MorphReferenceData;
 use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Tests\Support\CreatesKeyedRecordTables;
@@ -98,8 +98,8 @@ it('erases a person after logging, keeping the evidence (A7, A8)', function (): 
 
     $rowsBefore = DB::table('activity_log')->count();
 
-    $report = DB::transaction(fn () => app(AuditAnonymiser::class)->anonymise(
-        new ErasureSubject([MorphReferenceData::of($person)], 'erased-1', ['Ada']),
+    $report = DB::transaction(fn () => app(AuditAnonymiserContract::class)->anonymise(
+        new ErasureSubjectData([MorphReferenceData::of($person)], 'erased-1', ['Ada']),
     ));
 
     $row = Activity::query()->sole();

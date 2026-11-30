@@ -140,6 +140,18 @@ it('deletes nothing when nothing is old', function (): void {
     expect(remainingActivityIds())->toBe([$kept]);
 });
 
+it('previews both purge passes with --dry-run without deleting evidence', function (): void {
+    $oldDefault = insertActivityRow('default', 400);
+    $oldAuth = insertActivityRow('auth', 800);
+    $kept = insertActivityRow('default', 1);
+
+    $this->artisan('audit:purge', ['--dry-run' => true])
+        ->expectsOutput('Would purge 1 rows older than 365 days and 1 security log rows (auth, security, access, api-keys) older than 730 days.')
+        ->assertSuccessful();
+
+    expect(remainingActivityIds())->toBe([$oldDefault, $oldAuth, $kept]);
+});
+
 it('refuses retention settings that would purge early or never', function (string $key, mixed $value, string $message): void {
     config()->set($key, $value);
     $row = insertActivityRow('default', 400);

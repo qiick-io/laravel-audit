@@ -105,6 +105,36 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         ]);
     }
 
+    /**
+     * The rows GDPR Art. 15 / 20 exports for this subject: exactly the rows
+     * selected for erasure, with the same organisation scope. Read-only; the
+     * export service decides which columns leave the package.
+     *
+     * @param  list<string>  $publicIds
+     * @return list<array<array-key, mixed>> raw database rows, keyed by column name
+     *
+     * @internal
+     */
+    public function ownedRowsForExport(
+        Activity $activityModel,
+        ErasureSubjectData $subject,
+        array $publicIds,
+        ?string $organisationId,
+    ): array {
+        $candidateQuery = $this->candidateQuery($activityModel, $subject, $publicIds, $organisationId);
+        $subjectIdColumn = Activity::idColumn('subject_id');
+        $causerIdColumn = Activity::idColumn('causer_id');
+        $exportRows = [];
+
+        foreach ($candidateQuery->select('*')->lazyById() as $candidate) {
+            if (self::rowOwnership($candidate, $subject, $publicIds, $subjectIdColumn, $causerIdColumn) !== null) {
+                $exportRows[] = get_object_vars((object) $candidate);
+            }
+        }
+
+        return $exportRows;
+    }
+
     /** @return array{deleted: int, anonymised: int, kept: int, reason: ?string} */
     private static function storeCounts(int $anonymised, int $kept): array
     {

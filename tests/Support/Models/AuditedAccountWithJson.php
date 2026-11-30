@@ -7,12 +7,12 @@ namespace Qiick\Audit\Tests\Support\Models;
 use Illuminate\Database\Eloquent\Casts\AsArrayObject;
 use Illuminate\Database\Eloquent\Casts\AsCollection;
 use Illuminate\Database\Eloquent\Model;
-use Qiick\Audit\Concerns\LogsActivity;
+use Qiick\Audit\Concerns\LogsActivityTrait;
 
 /** A model with JSON columns logged whole by the trait's defaults. */
 final class AuditedAccountWithJson extends Model
 {
-    use LogsActivity;
+    use LogsActivityTrait;
 
     protected $table = 'audited_accounts';
 

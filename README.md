@@ -274,11 +274,28 @@ security logs. Log-specific retention periods still apply.
 A real run dispatches `SubjectErasedEvent` with the report after the
 outermost commit on the configured activity model's connection.
 
-Direct calls to `AuditAnonymiser::anonymise()` still take an explicit
-`ErasureSubject` (the 0.x name; the default implementation also accepts the
-canonical `ErasureSubjectData`) and dispatch `ActivityAnonymisedEvent`. A
-replacement binding must implement `AuditAnonymiserContract` to support the
-fleet eraser.
+Direct calls to `AuditAnonymiserContract::anonymise()` take an explicit
+`ErasureSubjectData` and dispatch `ActivityAnonymisedEvent`. A replacement
+binding implements `AuditAnonymiserContract`, which declares both
+`anonymise()` and `anonymiseForErasure()`.
+
+For the Art. 15 / 20 export step of the same orchestrator:
+
+```php
+use Qiick\Audit\Export\AuditExporter;
+
+$export = app(AuditExporter::class)->export(
+    userId: $userId,
+    userPublicId: $userPublicId,
+    publicIds: [$principalPublicId, $apiKeyPublicId],
+    organisationId: $organisationId, // null for a full export
+);
+```
+
+It reads the same rows the eraser selects, with the same organisation scope,
+and writes nothing. The internal bigint id is omitted, JSON columns have
+secret values redacted and dates are RFC 3339 UTC. See `docs/public-api.md`
+for the exact JSON shape.
 
 ### Erasure perimeter and caller duties
 

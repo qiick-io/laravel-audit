@@ -4,42 +4,64 @@ This package is **pre-release** (`0.x`). Breaking changes are allowed between
 minor versions while the major is `0`, and each break is recorded here before a
 tagged release.
 
-## From 0.1.0-beta.2
+## From 0.1.0-beta.2 to the release candidate
 
-No schema change. One config key is renamed; the other changes are renames.
-The old class and interface names are aliases of the new ones (the same
-types), so existing type hints, bindings and implementations keep working;
-their removal will be recorded here before the release that removes them.
+This is a pre-1.0 break. Recreate every database that ran beta.2, update the
+names below, then run the deploy check.
 
-- **Config.** Rename `audit.user_agent_max` to `audit.user_agent_max_length`
-  in a published `config/audit.php`. Boot stops while the old key is present,
-  so the rename cannot be missed.
-- **Services (internal).** `Qiick\Audit\Support\ActivityAttributor` is
-  `Qiick\Audit\Services\ActivityAttributionService`,
-  `Support\ActivityLogger` is `Services\ActivityLoggerService`,
-  `Support\RetentionPurger` is `Services\RetentionPurgeService`,
-  `Support\SecretAttributeFloor` is `Services\SecretAttributeFloorService`,
-  and `Support\AuditCommitService` is `Services\AuditCommitService`.
-- **Value objects.** `Qiick\Audit\Contracts\AuditActor` is
-  `Qiick\Audit\Data\AuditActorData`, `Contracts\AnonymisationReport` is
-  `Data\AnonymisationReportData`, `Contracts\MorphRef` is
-  `Data\MorphReferenceData`, and `Contracts\ErasureSubject` is
-  `Data\ErasureSubjectData`. The constructors and properties are unchanged.
-- **Contracts.** `Qiick\Audit\Contracts\AuditActorResolver` is
-  `AuditActorResolverContract`, `Contracts\OrganisationResolver` is
-  `OrganisationResolverContract`, and `FleetAuditAnonymiserContract` is
-  `AuditAnonymiserContract`. Bind a product resolver or anonymiser under the
-  canonical name, which is the one the package resolves. A class alias does
-  not merge container keys: a binding kept under `AuditActorResolver`,
-  `OrganisationResolver` or `AuditAnonymiser` is still reached through the
-  canonical name's fallback, but one under `FleetAuditAnonymiserContract` is
-  never read, so move it to `AuditAnonymiserContract`. `AuditAnonymiser` stays a separate,
-  deprecated interface for direct `anonymise()` calls, and
-  `app(AuditAnonymiser::class)` still returns that binding.
-- **Traits.** `LogsActivity`, `CausesActivity` and `HasActivity` now use
-  `LogsActivityTrait`, `CausesActivityTrait` and `HasActivityTrait`.
-  Models using the old names keep working; new code should use the suffixed
-  names.
+### Schema: recreate the table
+
+The `create_` migration changed in place: `content_hash`, `previous_hash` and
+`batch_uuid` are now indexed, and every case-exact identifier uses a NO PAD
+binary collation on MySQL 8 / MariaDB. `migrate` alone does nothing, because
+the migration is already recorded. In any beta environment, recreate the
+database and run `migrate` (and the seeders), or drop `activity_log`, delete
+the migration record and run `migrate`. Do not add an `alter_` migration: the
+RC must ship one `create_` migration with the frozen 1.0 shape. Dates remain
+DATETIME (never MySQL `TIMESTAMP`), and `created_at` still has no database
+default because the package writes it from PHP in UTC.
+
+### Beta name → 1.0 name
+
+The 29/11 aliases and wrapper names are gone. Update imports, type hints,
+`instanceof` checks, container bindings and model traits:
+
+| Removed beta name | Use instead |
+| --- | --- |
+| `Qiick\Audit\Contracts\AnonymisationReport` | `Qiick\Audit\Data\AnonymisationReportData` |
+| `Qiick\Audit\Contracts\AuditActor` | `Qiick\Audit\Data\AuditActorData` |
+| `Qiick\Audit\Contracts\ErasureSubject` | `Qiick\Audit\Data\ErasureSubjectData` |
+| `Qiick\Audit\Contracts\MorphRef` | `Qiick\Audit\Data\MorphReferenceData` |
+| `Qiick\Audit\Contracts\AuditActorResolver` | `Qiick\Audit\Contracts\AuditActorResolverContract` |
+| `Qiick\Audit\Contracts\OrganisationResolver` | `Qiick\Audit\Contracts\OrganisationResolverContract` |
+| `Qiick\Audit\Contracts\FleetAuditAnonymiserContract` | `Qiick\Audit\Contracts\AuditAnonymiserContract` |
+| `Qiick\Audit\Contracts\AuditAnonymiser` | `Qiick\Audit\Contracts\AuditAnonymiserContract` |
+| `Qiick\Audit\Support\ActivityAttributor` | `Qiick\Audit\Services\ActivityAttributionService` |
+| `Qiick\Audit\Support\ActivityLogger` | `Qiick\Audit\Services\ActivityLoggerService` |
+| `Qiick\Audit\Support\AuditCommitService` | `Qiick\Audit\Services\AuditCommitService` |
+| `Qiick\Audit\Support\RetentionPurger` | `Qiick\Audit\Services\RetentionPurgeService` |
+| `Qiick\Audit\Support\SecretAttributeFloor` | `Qiick\Audit\Services\SecretAttributeFloorService` |
+| `Qiick\Audit\Concerns\CausesActivity` | `Qiick\Audit\Concerns\CausesActivityTrait` |
+| `Qiick\Audit\Concerns\HasActivity` | `Qiick\Audit\Concerns\HasActivityTrait` |
+| `Qiick\Audit\Concerns\LogsActivity` | `Qiick\Audit\Concerns\LogsActivityTrait` |
+
+`AuditAnonymiserContract` is now the one anonymiser contract: it declares
+`anonymise()`, `anonymiseForErasure()` and `ownedRowsForExport()`, the read-only
+selection the exporter shares with erasure. A product replacement written
+against the old direct-only interface must implement all three. Add a method to
+a product-implemented contract only in a major version: every product that
+implements it must change with it.
+
+`audit.user_agent_max` is renamed `audit.user_agent_max_length` in a published
+`config/audit.php`; boot stops while the old key is present. `aliases.php` is
+deleted and Composer no longer loads it.
+
+### New in the RC
+
+- `Qiick\Audit\Export\AuditExporter` exposes the GDPR Art. 15 / 20 export of
+  the same store erasure selects, read-only, with the same JSON shape described
+  in `docs/public-api.md`.
+- `audit:purge --dry-run` previews both retention passes without deleting rows.
 
 ## From 0.1.0-beta.1 to 0.1.0-beta.2
 
@@ -144,11 +166,11 @@ For excubia-app, signaculum-core and instituta-core (design §6.1). externa
    the snapshot captured before deletion or principal deactivation. The
    eraser joins any transaction on the activity model's connection. Update
    fleet erasure listeners to use the counts-only `SubjectErasedEvent`. If the
-   product replaces `AuditAnonymiser`, its binding must implement
-   `AuditAnonymiserContract` before switching to `AuditEraser`.
-   A legacy-only binding makes fleet calls fail closed before any write or
-   event, including dry runs. Direct `AuditAnonymiser::anonymise()` calls
-   still use that binding.
+   product replaces the anonymiser, its binding must implement
+   `AuditAnonymiserContract`, which declares `anonymise()`,
+   `anonymiseForErasure()` and `ownedRowsForExport()`. Use
+   `Qiick\Audit\Export\AuditExporter` for the Art. 15 / 20 export step of the
+   same orchestrator; it reads only the rows that contract selects.
 8. `activitylog:clean` can be removed from the schedule: the package
    schedules `audit:purge` daily (365 days, 730 for the security logs `auth`,
    `security`, `access` and `api-keys`). If it

@@ -29,9 +29,9 @@ additive migrations, with `subject_ref` / `causer_ref` named in
 | `schema_version` | unsignedSmallInteger | no | `1` | — | `1` current row format, `0` legacy externa row |
 | `request_id` | string(128) | yes | null | index | From Laravel's context `request_id` (http-basics accepts up to 128) |
 | `trace_id` | char(32) | yes | null | index | W3C Trace Context trace id (32 lowercase hex), as http-basics `idempotency_records.trace_id`; not written yet |
-| `content_hash` | char(64) | yes | null | — | Reserved for the hash chain (issue #34); null in 0.x |
-| `previous_hash` | char(64) | yes | null | — | Reserved for the hash chain (issue #34); null in 0.x |
-| `batch_uuid` | uuid | yes | null | — | Reserved for batches (Spatie v5 dropped its own); null in 0.x |
+| `content_hash` | char(64) | yes | null | index | Reserved for the hash chain (issue #34); null in 0.x |
+| `previous_hash` | char(64) | yes | null | index | Reserved for the hash chain (issue #34); null in 0.x |
+| `batch_uuid` | uuid | yes | null | index | Reserved for batches (Spatie v5 dropped its own); null in 0.x |
 | `anonymised_at` | dateTime | yes | null | — | Set by the anonymiser |
 | `created_at` | dateTime | no | — (written in UTC by the code) | index; (`log_name`, `created_at`), (`organisation_id`, `created_at`) | Retention and date filters scan it |
 | `updated_at` | dateTime | yes | null | — | |
@@ -39,12 +39,25 @@ additive migrations, with `subject_ref` / `causer_ref` named in
 - No foreign keys: activity morphs never cascade, and rows are anonymised,
   never deleted on erasure.
 - No soft deletes. Rows leave only through the retention purge.
-- DATETIME, never MySQL `TIMESTAMP` (which ends on 2038-01-19); every value is
-  UTC (`app.timezone` must be `UTC`, a boot check).
+- Every date column is DATETIME, never MySQL `TIMESTAMP` (which ends on
+  2038-01-19); every value is UTC (`app.timezone` must be `UTC`, a boot check).
+  `created_at` has no database default: the package writes it from PHP in UTC
+  so a session time zone can never shift a retention cutoff.
+- Case-exact identifiers (`public_id`, morph types and ids,
+  `organisation_id`, `request_id`, `trace_id`, `content_hash`,
+  `previous_hash` and `batch_uuid`) use NO PAD binary collations on MySQL 8
+  (`utf8mb4_0900_bin`) and MariaDB (`utf8mb4_nopad_bin`). SQLite and PostgreSQL
+  compare these columns case-sensitively by default. A trailing space is part
+  of the identifier, never a match for the value without it.
 - Index names are stable: `subject`, `causer`,
   `activity_log_organisation_created_at`, `activity_log_log_name_created_at`,
   plus Laravel's default names for the single-column indexes and the
-  `public_id` unique index.
+  `public_id` unique index. The hash-chain and batch lookups use
+  `activity_log_content_hash_index`, `activity_log_previous_hash_index` and
+  `activity_log_batch_uuid_index`.
+- The internal bigint `id` is the tie-breaker after `created_at` for cursor
+  pagination and hash-chain ordering. It is never serialised or exported, so
+  two rows written in the same instant still have one stable order.
 - MySQL / MariaDB index sizes: `subject` and `causer` are (255 + 64) × 4 =
   1,276 bytes, under 3,072.
 

@@ -17,13 +17,11 @@ use Qiick\Audit\Anonymisation\ActivityAnonymiser;
 use Qiick\Audit\AuditContext;
 use Qiick\Audit\Console\Commands\CheckAuditCommand;
 use Qiick\Audit\Console\Commands\PurgeActivityLogCommand;
-use Qiick\Audit\Contracts\AuditActorResolver;
 use Qiick\Audit\Contracts\AuditActorResolverContract;
-use Qiick\Audit\Contracts\AuditAnonymiser;
 use Qiick\Audit\Contracts\AuditAnonymiserContract;
-use Qiick\Audit\Contracts\OrganisationResolver;
 use Qiick\Audit\Contracts\OrganisationResolverContract;
 use Qiick\Audit\Erasure\AuditEraser;
+use Qiick\Audit\Export\AuditExporter;
 use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Resolvers\NullOrganisationResolver;
 use Qiick\Audit\Resolvers\RequestAttributeActorResolver;
@@ -32,8 +30,6 @@ use Spatie\Activitylog\Actions\CleanActivityLogAction as SpatieCleanActivityLogA
 use Spatie\Activitylog\Actions\LogActivityAction as SpatieLogActivityAction;
 use Spatie\Activitylog\Models\Activity as SpatieActivity;
 use Spatie\Activitylog\Support\ActivityLogger as SpatieActivityLogger;
-
-use function Qiick\Audit\registerDeprecatedAliases;
 
 /**
  * Registers the package in a Laravel app. Auto-discovered through
@@ -49,8 +45,6 @@ final class AuditServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
-        // Before anything type-checks a 0.x name (aliases.php explains why).
-        registerDeprecatedAliases();
         $this->registerConfiguration();
         $this->registerBindings();
     }
@@ -79,19 +73,12 @@ final class AuditServiceProvider extends ServiceProvider
     {
         $this->app->scoped(AuditContext::class);
 
-        // bindIf: a product provider that bound its own resolver keeps it. The
-        // package resolves the suffixed contracts, which fall back to the 0.x
-        // binding, so a product binding under either name is the one used.
-        $this->app->bindIf(AuditActorResolver::class, RequestAttributeActorResolver::class);
-        $this->app->bindIf(AuditActorResolverContract::class, fn (Container $app) => $app->make(AuditActorResolver::class));
-        $this->app->bindIf(OrganisationResolver::class, NullOrganisationResolver::class);
-        $this->app->bindIf(OrganisationResolverContract::class, fn (Container $app) => $app->make(OrganisationResolver::class));
-        $this->app->bindIf(AuditAnonymiser::class, ActivityAnonymiser::class);
-        $this->app->bindIf(AuditAnonymiserContract::class, fn (Container $app) => $app->make(AuditAnonymiser::class));
-
-        // The eraser takes the canonical contract, so a product anonymiser
-        // bound under either name is the one fleet erasure runs.
+        // bindIf: a product provider that bound its own implementation keeps it.
+        $this->app->bindIf(AuditActorResolverContract::class, RequestAttributeActorResolver::class);
+        $this->app->bindIf(OrganisationResolverContract::class, NullOrganisationResolver::class);
+        $this->app->bindIf(AuditAnonymiserContract::class, ActivityAnonymiser::class);
         $this->app->bindIf(AuditEraser::class, fn (Container $app) => new AuditEraser($app->make(AuditAnonymiserContract::class)));
+        $this->app->bindIf(AuditExporter::class);
     }
 
     /**

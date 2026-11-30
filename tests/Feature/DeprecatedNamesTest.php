@@ -4,57 +4,71 @@ declare(strict_types=1);
 
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Str;
-use Qiick\Audit\Contracts\AnonymisationReport;
-use Qiick\Audit\Contracts\AuditActor;
-use Qiick\Audit\Contracts\AuditActorResolver;
+use Qiick\Audit\Anonymisation\ActivityAnonymiser;
+use Qiick\Audit\Contracts\AuditActorResolverContract;
 use Qiick\Audit\Contracts\AuditAnonymiserContract;
-use Qiick\Audit\Contracts\ErasureSubject;
-use Qiick\Audit\Contracts\FleetAuditAnonymiserContract;
-use Qiick\Audit\Contracts\OrganisationResolver;
+use Qiick\Audit\Contracts\OrganisationResolverContract;
 use Qiick\Audit\Data\AuditActorData;
 use Qiick\Audit\Erasure\AuditEraser;
 use Qiick\Audit\Erasure\ErasureReport;
-use Qiick\Audit\Models\Activity;
+use Qiick\Audit\Export\AuditExporter;
 use Qiick\Audit\Resolvers\NullOrganisationResolver;
 use Qiick\Audit\Resolvers\RequestAttributeActorResolver;
 use Qiick\Audit\Tests\Support\Models\AuthenticatableRecord;
 
 /*
- * The 0.x names are aliases, not subclasses: code and bindings a beta adopter
- * wrote against them keep working after the rename to the canonical names.
+ * The 29/11 aliases and wrapper names are gone before the RC. A beta adopter
+ * must move to the canonical name; the upgrade table records every rename.
  */
 
 uses(DatabaseMigrations::class);
 
-it('passes the default resolvers to parameters typed with the 0.x interface names', function (): void {
-    $actorResolver = (fn (AuditActorResolver $resolver): AuditActorResolver => $resolver)(app(AuditActorResolver::class));
-    $organisationResolver = (fn (OrganisationResolver $resolver): OrganisationResolver => $resolver)(app(OrganisationResolver::class));
+/** @return list<string> */
+function removedPreReleaseNames(): array
+{
+    return [
+        'Qiick\Audit\Contracts\AnonymisationReport',
+        'Qiick\Audit\Contracts\AuditActor',
+        'Qiick\Audit\Contracts\ErasureSubject',
+        'Qiick\Audit\Contracts\MorphRef',
+        'Qiick\Audit\Contracts\AuditActorResolver',
+        'Qiick\Audit\Contracts\OrganisationResolver',
+        'Qiick\Audit\Contracts\FleetAuditAnonymiserContract',
+        'Qiick\Audit\Contracts\AuditAnonymiser',
+        'Qiick\Audit\Support\ActivityAttributor',
+        'Qiick\Audit\Support\ActivityLogger',
+        'Qiick\Audit\Support\AuditCommitService',
+        'Qiick\Audit\Support\RetentionPurger',
+        'Qiick\Audit\Support\SecretAttributeFloor',
+        'Qiick\Audit\Concerns\CausesActivity',
+        'Qiick\Audit\Concerns\HasActivity',
+        'Qiick\Audit\Concerns\LogsActivity',
+    ];
+}
+
+it('does not define any 29/11 alias or wrapper name', function (): void {
+    foreach (removedPreReleaseNames() as $removedName) {
+        expect(class_exists($removedName) || interface_exists($removedName) || trait_exists($removedName))
+            ->toBeFalse("{$removedName} must not exist before the RC.");
+    }
+});
+
+it('resolves every product-replaceable service through its canonical contract', function (): void {
+    $actorResolver = (fn (AuditActorResolverContract $resolver): AuditActorResolverContract => $resolver)(app(AuditActorResolverContract::class));
+    $organisationResolver = (fn (OrganisationResolverContract $resolver): OrganisationResolverContract => $resolver)(app(OrganisationResolverContract::class));
+    $anonymiser = (fn (AuditAnonymiserContract $anonymiser): AuditAnonymiserContract => $anonymiser)(app(AuditAnonymiserContract::class));
 
     expect($actorResolver)->toBeInstanceOf(RequestAttributeActorResolver::class)
         ->and($organisationResolver)->toBeInstanceOf(NullOrganisationResolver::class)
-        ->and((fn (AuditActor $actor): AuditActor => $actor)($actorResolver->current()))->toBeInstanceOf(AuditActorData::class);
+        ->and($anonymiser)->toBeInstanceOf(ActivityAnonymiser::class)
+        ->and((fn (AuditActorData $actor): AuditActorData => $actor)($actorResolver->current()))->toBeInstanceOf(AuditActorData::class)
+        ->and(app(AuditEraser::class))->toBeInstanceOf(AuditEraser::class)
+        ->and(app(AuditExporter::class))->toBeInstanceOf(AuditExporter::class);
 });
 
-it('still loads a beta.2 fleet anonymiser declared with the 0.x names', function (): void {
-    $anonymiser = new class implements FleetAuditAnonymiserContract
-    {
-        public function anonymise(ErasureSubject $subject): AnonymisationReport
-        {
-            return new AnonymisationReport(0);
-        }
-
-        public function anonymiseForErasure(Activity $activityModel, ErasureSubject $subject, array $publicIds, ?string $organisationId, string $mode, bool $isDryRun): ErasureReport
-        {
-            throw new LogicException('Not called: the test only loads the class.');
-        }
-    };
-
-    expect($anonymiser)->toBeInstanceOf(AuditAnonymiserContract::class);
-});
-
-it('erases with a product anonymiser bound only under the canonical contract', function (): void {
+it('still erases with a product anonymiser bound under the canonical contract', function (): void {
     config()->set('auth.providers.users.model', AuthenticatableRecord::class);
-    $report = new ErasureReport('audit', AuditEraser::DELETE, true, []);
+    $report = new ErasureReport('qiick/laravel-audit', AuditEraser::DELETE, true, []);
     $anonymiser = Mockery::mock(AuditAnonymiserContract::class);
     $anonymiser->shouldReceive('anonymiseForErasure')->once()->andReturn($report);
     app()->instance(AuditAnonymiserContract::class, $anonymiser);

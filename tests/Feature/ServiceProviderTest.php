@@ -4,11 +4,8 @@ declare(strict_types=1);
 
 use Illuminate\Support\ServiceProvider;
 use Qiick\Audit\Anonymisation\ActivityAnonymiser;
-use Qiick\Audit\Contracts\AuditActorResolver;
 use Qiick\Audit\Contracts\AuditActorResolverContract;
-use Qiick\Audit\Contracts\AuditAnonymiser;
 use Qiick\Audit\Contracts\AuditAnonymiserContract;
-use Qiick\Audit\Contracts\OrganisationResolver;
 use Qiick\Audit\Contracts\OrganisationResolverContract;
 use Qiick\Audit\Data\AuditActorData;
 use Qiick\Audit\Laravel\AuditServiceProvider;
@@ -45,18 +42,15 @@ it('merges the package defaults under the audit key', function (): void {
         ->and(config('audit.personal_keys'))->toBe([]);
 });
 
-it('resolves both the deprecated and the canonical contract names', function (): void {
-    expect(app(AuditActorResolver::class))->toBeInstanceOf(RequestAttributeActorResolver::class)
-        ->and(app(AuditActorResolverContract::class))->toBeInstanceOf(RequestAttributeActorResolver::class)
-        ->and(app(OrganisationResolver::class))->toBeInstanceOf(NullOrganisationResolver::class)
+it('resolves every product-replaceable contract to its default', function (): void {
+    expect(app(AuditActorResolverContract::class))->toBeInstanceOf(RequestAttributeActorResolver::class)
         ->and(app(OrganisationResolverContract::class))->toBeInstanceOf(NullOrganisationResolver::class)
-        ->and(app(AuditAnonymiser::class))->toBeInstanceOf(ActivityAnonymiser::class)
         ->and(app(AuditAnonymiserContract::class))->toBeInstanceOf(ActivityAnonymiser::class);
 });
 
-it('uses a product resolver bound under the deprecated name through the canonical contract', function (): void {
+it('keeps a product resolver bound under the canonical contract', function (): void {
     $actor = new AuditActorData(null, 'web_session');
-    $resolver = new class($actor) implements AuditActorResolver
+    $resolver = new class($actor) implements AuditActorResolverContract
     {
         public function __construct(private readonly AuditActorData $actor) {}
 
@@ -66,7 +60,7 @@ it('uses a product resolver bound under the deprecated name through the canonica
         }
     };
 
-    app()->instance(AuditActorResolver::class, $resolver);
+    app()->instance(AuditActorResolverContract::class, $resolver);
 
     expect(app(AuditActorResolverContract::class)->current())->toBe($actor);
 });

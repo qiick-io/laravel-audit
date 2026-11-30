@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\MySqlConnection;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
@@ -85,6 +86,33 @@ it('stores morph ids as strings of 64 characters for bigint, uuid and ulid keys'
         ->and($columns['previous_hash']['type'])->toContain('64');
 })->skip(fn (): bool => DB::getDriverName() === 'sqlite', 'SQLite has no varchar length');
 
+it('compares case-exact identifiers byte for byte on every engine', function (): void {
+    $columns = activityLogColumns();
+    $connection = DB::connection();
+
+    if ($connection instanceof MySqlConnection) {
+        $binaryCollation = $connection->isMaria() ? 'utf8mb4_nopad_bin' : 'utf8mb4_0900_bin';
+
+        foreach (['subject_type', 'subject_id', 'causer_type', 'causer_id', 'request_id', 'trace_id', 'content_hash', 'previous_hash'] as $columnName) {
+            expect($columns[$columnName]['collation'])->toBe($binaryCollation);
+        }
+    }
+
+    DB::table('activity_log')->insert([
+        'public_id' => (string) Str::uuid7(),
+        'description' => 'case exact',
+        'subject_type' => 'User',
+        'subject_id' => 'Ada',
+        'causer_type' => 'user',
+        'causer_id' => 'Ada ',
+        'created_at' => now('UTC'),
+    ]);
+
+    expect(DB::table('activity_log')->where('subject_type', 'User')->where('subject_id', 'Ada')->count())->toBe(1)
+        ->and(DB::table('activity_log')->where('subject_type', 'user')->count())->toBe(0)
+        ->and(DB::table('activity_log')->where('causer_id', 'Ada')->count())->toBe(0);
+});
+
 it('defaults schema_version to 1', function (): void {
     expect((string) activityLogColumns()['schema_version']['default'])->toContain('1');
 
@@ -143,14 +171,29 @@ it('has the package indexes', function (): void {
         ['log_name', 'created_at'],
         ['request_id'],
         ['trace_id'],
+        ['content_hash'],
+        ['previous_hash'],
+        ['batch_uuid'],
         ['created_at'],
     ]);
 
-    // The tenant page (organisation, newest first) and the two purge passes
-    // (log name, created_at) read these; the names are stable for 1.0.
-    expect($indexes)->toHaveKeys(['subject', 'causer', 'activity_log_organisation_created_at', 'activity_log_log_name_created_at'])
+    // The tenant page (organisation, newest first), the two purge passes
+    // (log name, created_at), the hash chain and batch lookups read these;
+    // the names are stable for 1.0.
+    expect($indexes)->toHaveKeys([
+        'subject',
+        'causer',
+        'activity_log_organisation_created_at',
+        'activity_log_log_name_created_at',
+        'activity_log_content_hash_index',
+        'activity_log_previous_hash_index',
+        'activity_log_batch_uuid_index',
+    ])
         ->and($indexes['activity_log_organisation_created_at']['columns'])->toBe(['organisation_id', 'created_at'])
-        ->and($indexes['activity_log_log_name_created_at']['columns'])->toBe(['log_name', 'created_at']);
+        ->and($indexes['activity_log_log_name_created_at']['columns'])->toBe(['log_name', 'created_at'])
+        ->and($indexes['activity_log_content_hash_index']['columns'])->toBe(['content_hash'])
+        ->and($indexes['activity_log_previous_hash_index']['columns'])->toBe(['previous_hash'])
+        ->and($indexes['activity_log_batch_uuid_index']['columns'])->toBe(['batch_uuid']);
 
     $uniqueIndexes = collect($indexes)
         ->filter(fn (array $index): bool => $index['unique'] && ! $index['primary'])
@@ -191,12 +234,14 @@ it('has no foreign keys, so activity morphs never cascade', function (): void {
     expect(Schema::getForeignKeys('activity_log'))->toBe([]);
 });
 
-it('stores the timestamps as DATETIME, never a MySQL TIMESTAMP that ends in 2038', function (): void {
+it('stores every date as DATETIME, never a MySQL TIMESTAMP that ends in 2038', function (): void {
     $columns = activityLogColumns();
 
-    foreach (['created_at', 'updated_at', 'anonymised_at'] as $columnName) {
-        expect($columns[$columnName]['type_name'])->toBeIn(['datetime', 'timestamp']);
+    foreach ($columns as $columnName => $column) {
+        expect($column['type_name'])->not->toBe('timestamp');
+    }
 
+    foreach (['created_at', 'updated_at', 'anonymised_at'] as $columnName) {
         if (in_array(DB::getDriverName(), ['mysql', 'mariadb'], true)) {
             expect($columns[$columnName]['type_name'])->toBe('datetime');
         }

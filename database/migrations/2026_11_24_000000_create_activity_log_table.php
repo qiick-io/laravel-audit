@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Database\Schema\ColumnDefinition;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
@@ -20,7 +21,11 @@ use Illuminate\Support\Facades\Schema;
  *   as qiick/laravel-http-basics stores it in idempotency_records.trace_id;
  * - content_hash, previous_hash and batch_uuid, reserved for the hash chain
  *   and for batches (issue #34): always null in 0.x, added now so the
- *   features need no migration on the table frozen at 1.0;
+ *   features need no migration on the table frozen at 1.0, and indexed for
+ *   the planned lookups;
+ * - NO PAD binary collations for case-exact identifiers on MySQL and MariaDB,
+ *   so `Ada` and `Ada ` are different people and no Unicode folding can merge
+ *   identifiers from two tenants;
  * - DATETIME columns, never MySQL TIMESTAMP (which ends on 2038-01-19), and
  *   a NOT NULL created_at, written in UTC by the code, so the retention
  *   purge sees every row.
@@ -32,29 +37,47 @@ return new class extends Migration
 {
     public function up(): void
     {
-        Schema::create('activity_log', function (Blueprint $table): void {
+        // MySQL 8 and MariaDB name the NO PAD binary collation differently.
+        // SQLite compares text byte for byte by default; PostgreSQL is case
+        // sensitive with its default collation, so neither needs an override.
+        $binaryCollation = match (DB::getDriverName()) {
+            'mysql' => DB::connection()->isMaria() ? 'utf8mb4_nopad_bin' : 'utf8mb4_0900_bin',
+            'mariadb' => 'utf8mb4_nopad_bin',
+            default => null,
+        };
+
+        /** Apply the engine's case-exact collation to an identifier column. */
+        $binary = static function (ColumnDefinition $column) use ($binaryCollation): ColumnDefinition {
+            if ($binaryCollation !== null) {
+                $column->collation($binaryCollation);
+            }
+
+            return $column;
+        };
+
+        Schema::create('activity_log', function (Blueprint $table) use ($binary): void {
             $table->id();
-            $table->uuid('public_id')->unique();
+            $binary($table->uuid('public_id'))->unique();
             $table->string('log_name')->nullable();
             $table->text('description');
             $table->string('event')->nullable()->index();
-            $table->string('subject_type')->nullable();
-            $table->string('subject_id', 64)->nullable();
+            $binary($table->string('subject_type')->nullable());
+            $binary($table->string('subject_id', 64)->nullable());
             $table->index(['subject_type', 'subject_id'], 'subject');
-            $table->string('causer_type')->nullable();
-            $table->string('causer_id', 64)->nullable();
+            $binary($table->string('causer_type')->nullable());
+            $binary($table->string('causer_id', 64)->nullable());
             $table->index(['causer_type', 'causer_id'], 'causer');
-            $table->uuid('organisation_id')->nullable();
+            $binary($table->uuid('organisation_id')->nullable());
             $table->json('attribute_changes')->nullable();
             $table->json('properties')->nullable();
             $table->unsignedSmallInteger('schema_version')->default(1);
             // 128: qiick/laravel-http-basics accepts request ids of up to 128 characters.
-            $table->string('request_id', 128)->nullable()->index();
-            $table->char('trace_id', 32)->nullable()->index();
+            $binary($table->string('request_id', 128)->nullable())->index();
+            $binary($table->char('trace_id', 32)->nullable())->index();
             // SHA-256 as 64 hex characters; the planned algorithm is in docs/reference-schema.md.
-            $table->char('content_hash', 64)->nullable();
-            $table->char('previous_hash', 64)->nullable();
-            $table->uuid('batch_uuid')->nullable();
+            $binary($table->char('content_hash', 64)->nullable())->index();
+            $binary($table->char('previous_hash', 64)->nullable())->index();
+            $binary($table->uuid('batch_uuid')->nullable())->index();
             $table->dateTime('anonymised_at')->nullable();
             // No database default: CURRENT_TIMESTAMP follows the session time zone,
             // while the package writes created_at in UTC itself.
