@@ -237,13 +237,21 @@ it('has no foreign keys, so activity morphs never cascade', function (): void {
 it('stores every date as DATETIME, never a MySQL TIMESTAMP that ends in 2038', function (): void {
     $columns = activityLogColumns();
 
-    foreach ($columns as $columnName => $column) {
-        expect($column['type_name'])->not->toBe('timestamp');
+    $isMysql = in_array(DB::getDriverName(), ['mysql', 'mariadb'], true);
+
+    // PostgreSQL calls its timezone-free DATETIME equivalent `timestamp`;
+    // the 2038 limit is a MySQL TIMESTAMP problem, so only MySQL is checked.
+    if ($isMysql) {
+        foreach ($columns as $columnName => $column) {
+            expect($column['type_name'])->not->toBe('timestamp');
+        }
     }
 
     foreach (['created_at', 'updated_at', 'anonymised_at'] as $columnName) {
-        if (in_array(DB::getDriverName(), ['mysql', 'mariadb'], true)) {
+        if ($isMysql) {
             expect($columns[$columnName]['type_name'])->toBe('datetime');
+        } elseif (DB::getDriverName() === 'pgsql') {
+            expect($columns[$columnName]['type_name'])->toBe('timestamp');
         }
     }
 

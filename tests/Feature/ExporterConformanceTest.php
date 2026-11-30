@@ -8,7 +8,6 @@ use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Str;
-use Mockery;
 use Qiick\Audit\Contracts\AuditAnonymiserContract;
 use Qiick\Audit\Events\ActivityAnonymisedEvent;
 use Qiick\Audit\Events\SubjectErasedEvent;
@@ -30,7 +29,22 @@ const EXPORT_CREDENTIAL_ID = 'b8f2c6f0-9d79-4a0a-8c60-9d5f0f2f0a11';
 const EXPORT_ORGANISATION_ID = '0d1a7f93-71b0-4ef2-a21b-1e8e7fbf4ba1';
 
 /** @var list<string> */
+const REFERENCED_COLUMNS = [
+    'scope',
+    'basis',
+    'public_id',
+    'log_name',
+    'event',
+    'subject_type',
+    'causer_type',
+    'schema_version',
+    'created_at',
+];
+
+/** @var list<string> */
 const EXPORTED_COLUMNS = [
+    'scope',
+    'basis',
     'public_id',
     'log_name',
     'description',
@@ -72,8 +86,8 @@ function seedExporterRow(array $attributes = []): array
         'log_name' => 'default',
         'description' => 'Ada signed in',
         'event' => 'signed-in',
-        'subject_type' => null,
-        'subject_id' => null,
+        'subject_type' => 'user',
+        'subject_id' => EXPORT_USER_KEY,
         'causer_type' => 'user',
         'causer_id' => EXPORT_USER_KEY,
         'organisation_id' => null,
@@ -113,32 +127,69 @@ it('X1: exports the observed store that the eraser anonymises', function (): voi
     expect(array_keys($export))->toBe(['activity_log'])
         ->and($export['activity_log']['basis'])->toBe('observed')
         ->and($export['activity_log']['rows'])->toHaveCount(1)
+        ->and($export['activity_log']['rows'][0]['scope'])->toBe('own')
+        ->and($export['activity_log']['rows'][0]['basis'])->toBe('provided')
         ->and($export['activity_log']['rows'][0]['public_id'])->toBe($own['public_id']);
 });
 
-it('X2: omits the internal id and redacts secrets in both JSON columns', function (): void {
+it('X2: marks the person’s secrets, omits internal digests and drops the internal id', function (): void {
     $row = exportedRow([
         'properties' => json_encode([
+            // An internal key before any kept key proves the scan continues,
+            // not stops, when it omits security material.
+            'key_hash' => 'key-digest',
             'name' => 'Ada Lovelace',
             'password' => 'hunter2',
-            'nested' => ['api_key' => 'key-secret'],
+            'webhook_secret' => 'user-configured-secret',
+            'settings->secret' => 'path-secret',
+            'nested' => ['api_key' => 'key-secret', 'token_hash' => 'token-digest'],
             'source' => 'a/bé',
+            'Token_Hash' => 'mixed-case-digest',
+            'SIGNATURE-Header' => 'signature-header-material',
+            'digest.value' => 'dotted-digest',
+            'nonce token' => 'spaced-nonce',
+            'previous_key_hash' => 'old-key-digest',
+            'password_hash' => 'password-digest',
+            'private_key' => 'private-material',
+            'signing_secret' => 'signing-material',
+            'signature' => 'signature-material',
+            'hmac' => 'hmac-material',
+            'digest' => 'digest-material',
+            'replay_key' => 'replay-material',
+            'nonce' => 'nonce-material',
         ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
         'attribute_changes' => json_encode([
-            'attributes' => ['name' => 'Ada', 'token' => 'token-secret'],
+            'attributes' => ['name' => 'Ada', 'token' => 'token-secret', 'token_hash' => 'change-digest'],
         ], JSON_THROW_ON_ERROR),
     ]);
     $properties = json_decode((string) $row['properties'], true, 512, JSON_THROW_ON_ERROR);
     $changes = json_decode((string) $row['attribute_changes'], true, 512, JSON_THROW_ON_ERROR);
 
     expect($row)->not->toHaveKey('id')
-        ->and($properties)->toBe([
+        // MySQL and PostgreSQL canonicalise JSON key order: compare as sets.
+        ->and($properties)->toEqualCanonicalizing([
             'name' => 'Ada Lovelace',
-            'password' => '[redacted]',
-            'nested' => ['api_key' => '[redacted]'],
+            'password' => ['value' => null, 'secret' => true],
+            'webhook_secret' => ['value' => null, 'secret' => true],
+            'settings->secret' => ['value' => null, 'secret' => true],
+            'nested' => ['api_key' => ['value' => null, 'secret' => true]],
             'source' => 'a/bé',
         ])
-        ->and($changes)->toBe(['attributes' => ['name' => 'Ada', 'token' => '[redacted]']])
+        ->and($changes)->toEqualCanonicalizing([
+            'attributes' => ['name' => 'Ada', 'token' => ['value' => null, 'secret' => true]],
+        ])
+        ->and($row['properties'])->not->toContain('digest')
+        ->and($row['properties'])->not->toContain('Token_Hash')
+        ->and($row['properties'])->not->toContain('SIGNATURE-Header')
+        ->and($row['properties'])->not->toContain('dotted-digest')
+        ->and($row['properties'])->not->toContain('spaced-nonce')
+        ->and($row['properties'])->not->toContain('private-material')
+        ->and($row['properties'])->not->toContain('signing-material')
+        ->and($row['properties'])->not->toContain('signature-material')
+        ->and($row['properties'])->not->toContain('hmac-material')
+        ->and($row['properties'])->not->toContain('digest-material')
+        ->and($row['properties'])->not->toContain('replay-material')
+        ->and($row['properties'])->not->toContain('nonce-material')
         // JSON flags are part of the wire format: quotes are escaped, slashes
         // and Unicode are not.
         ->and($row['properties'])->toContain('"source":"a/bé"');
@@ -147,6 +198,7 @@ it('X2: omits the internal id and redacts secrets in both JSON columns', functio
 it('X3: matches morph refs and credential public ids case-insensitively', function (): void {
     $morph = seedExporterRow(['description' => 'morph ref']);
     $classMorph = seedExporterRow([
+        'subject_type' => 'document',
         'causer_type' => AuthenticatableRecord::class,
         'description' => 'class-name morph ref',
     ]);
@@ -164,21 +216,30 @@ it('X3: matches morph refs and credential public ids case-insensitively', functi
         'properties' => json_encode(['api_key_created_by' => strtoupper(EXPORT_CREDENTIAL_ID)], JSON_THROW_ON_ERROR),
     ]);
     $unrelated = seedExporterRow([
+        'subject_type' => null,
+        'subject_id' => null,
         'causer_type' => 'document',
         'causer_id' => 'other',
         'description' => 'unrelated',
         'properties' => json_encode(['api_key_id' => 'c3f4b9e1-4f2f-4c4e-b8fb-8c9d8e06f9b0'], JSON_THROW_ON_ERROR),
     ]);
 
-    $rows = app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID, [EXPORT_CREDENTIAL_ID])['activity_log']['rows'];
-    $publicIds = array_column($rows, 'public_id');
+    $rows = collect(app(AuditExporter::class)->export(
+        EXPORT_USER_KEY,
+        EXPORT_PUBLIC_ID,
+        [EXPORT_CREDENTIAL_ID],
+    )['activity_log']['rows'])->keyBy('public_id');
+    $publicIds = $rows->keys()->all();
 
     expect($publicIds)->toContain(
         $morph['public_id'],
         $classMorph['public_id'],
         $credential['public_id'],
         $createdBy['public_id'],
-    )->and($publicIds)->not->toContain($unrelated['public_id']);
+    )->and($publicIds)->not->toContain($unrelated['public_id'])
+        ->and($rows[$morph['public_id']]['scope'])->toBe('own')
+        ->and($rows[$classMorph['public_id']]['scope'])->toBe('reference')
+        ->and($rows[$classMorph['public_id']]['basis'])->toBe('provided');
 });
 
 it('X4: reads without changing rows, memo state or dispatching an event', function (): void {
@@ -200,6 +261,8 @@ it('X5: returns JSON-encodable scalar rows with UTC dates', function (): void {
 
     expect(json_decode($json, true, 512, JSON_THROW_ON_ERROR))->toBe($export)
         ->and(array_keys($row))->toEqualCanonicalizing(EXPORTED_COLUMNS)
+        ->and($row['scope'])->toBe('own')
+        ->and($row['basis'])->toBe('provided')
         ->and($row['created_at'])->toBe('2026-11-30T09:00:00Z')
         ->and($row['anonymised_at'])->toBe('2026-11-30T10:00:00Z')
         ->and($row['updated_at'])->toBeNull()
@@ -278,6 +341,8 @@ it('X9: uses the anonymiser contract selection and fails closed on unusable stor
     $anonymiser = Mockery::mock(AuditAnonymiserContract::class);
     $anonymiser->shouldReceive('ownedRowsForExport')->once()->andReturn([[
         'public_id' => EXPORT_PUBLIC_ID,
+        'subject_type' => 'user',
+        'subject_id' => EXPORT_USER_KEY,
         'description' => 'contract selection',
         'schema_version' => 'not-an-integer',
         'attribute_changes' => null,
@@ -297,4 +362,163 @@ it('X9: uses the anonymiser contract selection and fails closed on unusable stor
         ->and($row['created_at'])->toBeNull()
         ->and($row['updated_at'])->toBeNull()
         ->and($row['anonymised_at'])->toBeNull();
+});
+
+it('X10: exports a row the person authored about somebody else as a reference only', function (): void {
+    $row = seedExporterRow([
+        'description' => 'Ada updated Bob Lovelace',
+        'event' => 'updated',
+        'subject_type' => 'user',
+        'subject_id' => '990000',
+        'causer_type' => 'user',
+        'causer_id' => EXPORT_USER_KEY,
+        'organisation_id' => EXPORT_ORGANISATION_ID,
+        'properties' => json_encode(['name' => 'Bob Lovelace', 'password' => 'bob-secret'], JSON_THROW_ON_ERROR),
+        'attribute_changes' => json_encode(['attributes' => ['name' => 'Bob Lovelace']], JSON_THROW_ON_ERROR),
+        'request_id' => 'request-about-bob',
+    ]);
+
+    $export = app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID);
+    $exported = collect($export['activity_log']['rows'])->firstWhere('public_id', $row['public_id']);
+
+    expect(array_keys($exported))->toEqualCanonicalizing(REFERENCED_COLUMNS)
+        ->and($exported['scope'])->toBe('reference')
+        ->and($exported['basis'])->toBe('provided')
+        ->and($exported['public_id'])->toBe($row['public_id'])
+        ->and($exported['subject_type'])->toBe('user')
+        ->and($exported['event'])->toBe('updated')
+        ->and($exported['created_at'])->toBe('2026-11-30T09:00:00Z')
+        ->and(array_key_exists('description', $exported))->toBeFalse()
+        ->and(array_key_exists('properties', $exported))->toBeFalse()
+        ->and(array_key_exists('attribute_changes', $exported))->toBeFalse()
+        ->and(array_key_exists('organisation_id', $exported))->toBeFalse()
+        ->and(array_key_exists('request_id', $exported))->toBeFalse();
+
+    $json = json_encode($export, JSON_THROW_ON_ERROR);
+
+    expect($json)->not->toContain('Bob Lovelace')
+        ->and($json)->not->toContain('bob-secret')
+        ->and($json)->not->toContain('990000')
+        ->and($json)->not->toContain('request-about-bob');
+});
+
+it('X11: exports the full row when the person is the subject, whoever caused it', function (): void {
+    $row = seedExporterRow([
+        'description' => 'Bob acted on Ada',
+        'event' => 'updated',
+        'causer_type' => 'user',
+        'causer_id' => '990000',
+        'properties' => json_encode(['name' => 'Ada Lovelace', 'password' => 'ada-secret'], JSON_THROW_ON_ERROR),
+    ]);
+
+    $exported = collect(app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID)['activity_log']['rows'])
+        ->firstWhere('public_id', $row['public_id']);
+
+    expect($exported['scope'])->toBe('own')
+        ->and($exported['basis'])->toBe('observed')
+        ->and(array_keys($exported))->toEqualCanonicalizing(EXPORTED_COLUMNS)
+        ->and($exported['description'])->toBe('Bob acted on Ada')
+        ->and(json_decode((string) $exported['properties'], true, 512, JSON_THROW_ON_ERROR))
+        ->toEqualCanonicalizing([
+            'name' => 'Ada Lovelace',
+            'password' => ['value' => null, 'secret' => true],
+        ]);
+});
+
+it('X12: exports an owned credential in full and a credential the person created as a reference', function (): void {
+    $ownedCredential = seedExporterRow([
+        'subject_type' => null,
+        'subject_id' => null,
+        'causer_type' => 'document',
+        'causer_id' => 'other',
+        'description' => 'Ada used her key',
+        'properties' => json_encode(['api_key_id' => strtoupper(EXPORT_CREDENTIAL_ID)], JSON_THROW_ON_ERROR),
+    ]);
+    $createdCredential = seedExporterRow([
+        'subject_type' => null,
+        'subject_id' => null,
+        'causer_type' => 'document',
+        'causer_id' => 'other',
+        'description' => 'Ada created a key for Bob',
+        'properties' => json_encode([
+            'api_key_created_by' => strtoupper(EXPORT_CREDENTIAL_ID),
+            'api_key_id' => 'c3f4b9e1-4f2f-4c4e-b8fb-8c9d8e06f9b0',
+            'name' => 'Bob Lovelace',
+        ], JSON_THROW_ON_ERROR),
+    ]);
+
+    $rows = collect(app(AuditExporter::class)->export(
+        EXPORT_USER_KEY,
+        EXPORT_PUBLIC_ID,
+        [EXPORT_CREDENTIAL_ID],
+    )['activity_log']['rows'])->keyBy('public_id');
+
+    expect($rows[$ownedCredential['public_id']]['scope'])->toBe('own')
+        ->and($rows[$ownedCredential['public_id']]['basis'])->toBe('observed')
+        ->and($rows[$createdCredential['public_id']]['scope'])->toBe('reference')
+        ->and($rows[$createdCredential['public_id']]['basis'])->toBe('provided')
+        ->and(array_key_exists('properties', $rows[$createdCredential['public_id']]))->toBeFalse()
+        ->and(array_key_exists('description', $rows[$createdCredential['public_id']]))->toBeFalse();
+});
+
+it('X13: treats a mismatched subject morph as a reference even when its id matches', function (): void {
+    $row = seedExporterRow([
+        'description' => 'Ada acted through a document ref',
+        'subject_type' => 'document',
+        'subject_id' => EXPORT_USER_KEY,
+        'causer_type' => 'user',
+        'causer_id' => EXPORT_USER_KEY,
+    ]);
+
+    $exported = collect(app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID)['activity_log']['rows'])
+        ->firstWhere('public_id', $row['public_id']);
+
+    expect($exported['scope'])->toBe('reference')
+        ->and($exported['basis'])->toBe('provided')
+        ->and(array_key_exists('description', $exported))->toBeFalse();
+});
+
+it('X14: exports a row whose subject is one of the person’s public ids', function (): void {
+    $row = seedExporterRow([
+        'description' => 'Ada used her key',
+        'subject_type' => 'api-key',
+        'subject_id' => strtoupper(EXPORT_CREDENTIAL_ID),
+        'causer_type' => 'document',
+        'causer_id' => 'other',
+    ]);
+
+    $exported = collect(app(AuditExporter::class)->export(
+        EXPORT_USER_KEY,
+        EXPORT_PUBLIC_ID,
+        [EXPORT_CREDENTIAL_ID],
+    )['activity_log']['rows'])->firstWhere('public_id', $row['public_id']);
+
+    expect($exported['scope'])->toBe('own')
+        ->and($exported['basis'])->toBe('observed')
+        ->and(array_keys($exported))->toEqualCanonicalizing(EXPORTED_COLUMNS);
+});
+
+it('X15: redacts JSON columns supplied as arrays by a product anonymiser', function (): void {
+    $anonymiser = Mockery::mock(AuditAnonymiserContract::class);
+    $anonymiser->shouldReceive('ownedRowsForExport')->once()->andReturn([[
+        'public_id' => EXPORT_PUBLIC_ID,
+        'subject_type' => 'user',
+        'subject_id' => EXPORT_USER_KEY,
+        'causer_type' => 'user',
+        'causer_id' => EXPORT_USER_KEY,
+        'schema_version' => 1,
+        'properties' => ['webhook_secret' => 'user-secret', 'token_hash' => 'digest'],
+        'attribute_changes' => ['old' => ['password' => 'plain']],
+        'created_at' => '2026-11-30 09:00:00',
+    ]]);
+    app()->instance(AuditAnonymiserContract::class, $anonymiser);
+
+    $row = app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID)['activity_log']['rows'][0];
+
+    expect($row['scope'])->toBe('own')
+        ->and($row['basis'])->toBe('provided')
+        ->and(json_decode((string) $row['properties'], true, 512, JSON_THROW_ON_ERROR))
+        ->toEqualCanonicalizing(['webhook_secret' => ['value' => null, 'secret' => true]])
+        ->and(json_decode((string) $row['attribute_changes'], true, 512, JSON_THROW_ON_ERROR))
+        ->toEqualCanonicalizing(['old' => ['password' => ['value' => null, 'secret' => true]]]);
 });

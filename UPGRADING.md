@@ -170,7 +170,14 @@ For excubia-app, signaculum-core and instituta-core (design §6.1). externa
    `AuditAnonymiserContract`, which declares `anonymise()`,
    `anonymiseForErasure()` and `ownedRowsForExport()`. Use
    `Qiick\Audit\Export\AuditExporter` for the Art. 15 / 20 export step of the
-   same orchestrator; it reads only the rows that contract selects.
+   same orchestrator; it reads only the rows that contract selects. Its wire
+   shape changed before the RC: the store basis stays `observed`, each row has
+   a scalar `basis` (`provided` when the person caused or created it,
+   `observed` otherwise) and a `scope` (`own` for the person's rows,
+   `reference` for rows they only caused or created for somebody else, without
+   the other person's morph ids or values). A person's secret is
+   `{"value":null,"secret":true}` and internal digests and signing material
+   are absent. Update any consumer of the beta export shape.
 8. `activitylog:clean` can be removed from the schedule: the package
    schedules `audit:purge` daily (365 days, 730 for the security logs `auth`,
    `security`, `access` and `api-keys`). If it

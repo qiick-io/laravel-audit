@@ -276,8 +276,8 @@ outermost commit on the configured activity model's connection.
 
 Direct calls to `AuditAnonymiserContract::anonymise()` take an explicit
 `ErasureSubjectData` and dispatch `ActivityAnonymisedEvent`. A replacement
-binding implements `AuditAnonymiserContract`, which declares both
-`anonymise()` and `anonymiseForErasure()`.
+binding implements `AuditAnonymiserContract`, which declares `anonymise()`,
+`anonymiseForErasure()` and `ownedRowsForExport()`.
 
 For the Art. 15 / 20 export step of the same orchestrator:
 
@@ -293,9 +293,14 @@ $export = app(AuditExporter::class)->export(
 ```
 
 It reads the same rows the eraser selects, with the same organisation scope,
-and writes nothing. The internal bigint id is omitted, JSON columns have
-secret values redacted and dates are RFC 3339 UTC. See `docs/public-api.md`
-for the exact JSON shape.
+and writes nothing. The store basis is `observed`; each row overrides it with
+`basis: provided` when the person caused or created it, otherwise
+`basis: observed`. Rows the person owns carry full data (`scope: own`); rows
+they only acted on for somebody else carry a reference (`scope: reference`)
+with no other person's values or morph ids. The internal bigint id is omitted,
+secrets the person set are exported as `{"value":null,"secret":true}`, internal
+digests and signing material are omitted, and dates are RFC 3339 UTC. See
+`docs/public-api.md` for the exact JSON shape.
 
 ### Erasure perimeter and caller duties
 

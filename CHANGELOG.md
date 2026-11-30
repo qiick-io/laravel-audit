@@ -14,9 +14,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is enforced by the formatter instead of being left to review.
 - `Qiick\Audit\Export\AuditExporter`, the fleet F37 GDPR Art. 15 / 20 export of
   the one store the package holds. It selects the same rows as erasure, is
-  read-only, redacts secrets, never exposes the internal bigint id and returns
-  JSON-encodable UTC rows. Package-owned conformance checks cover the store,
-  selection, organisation scope, validation and failure path.
+  read-only, never exposes the internal bigint id and returns JSON-encodable
+  UTC rows. The store basis is `observed`; each row overrides it with a scalar
+  `basis` (`provided` when the person caused or created it, `observed`
+  otherwise). Own rows (`scope: own`) carry full data; rows the person only
+  caused or created for somebody else (`scope: reference`) carry only the
+  type, public id, action and time, never another person's morph ids or values.
+  Secrets the person set are exported as
+  `{"value":null,"secret":true}`; internal digests and signing material are
+  omitted. Package-owned conformance checks cover the store, selection,
+  organisation scope, ownership, secret handling, validation and failure path.
 - `audit:purge --dry-run` previews both retention passes without deleting any
   row, with the same floors and chunked read as the real run.
 - Indexes on `content_hash`, `previous_hash` and `batch_uuid` for the planned
@@ -28,8 +35,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Breaking before the RC:** all 29/11 deprecated aliases and trait wrappers
   are removed. `AuditAnonymiserContract` is the one anonymiser contract and
-  declares both `anonymise()` and `anonymiseForErasure()`. `UPGRADING.md` has
-  the beta-to-1.0 rename table and the contract-evolution policy.
+  declares `anonymise()`, `anonymiseForErasure()` and `ownedRowsForExport()`.
+  `UPGRADING.md` has the beta-to-1.0 rename table and the contract-evolution
+  policy.
+- **Breaking export shape before the RC:** rows now carry `scope` (`own` or
+  `reference`); a person's secrets use a marker instead of `[redacted]`, and
+  internal security digests are absent. Consumers must read the new wire shape
+  before 1.0 freezes it.
 - **Breaking schema change before the RC:** edit the create migration in
   place and recreate beta databases; there is no `alter_` migration. Every
   date column is DATETIME (never MySQL `TIMESTAMP`) and `created_at` is

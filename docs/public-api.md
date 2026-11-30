@@ -131,19 +131,32 @@ the impersonating principal's public id, and erasure will clear it like
 
 - `activity_log.schema_version`: `1` is the current row format, `0` the legacy
   externa shape; readers branch on it.
-- `[redacted]` is the value of a secret in `attribute_changes`.
+- `[redacted]` is the stored value of a secret in `attribute_changes`.
+- An exported secret the person set is `{"value":null,"secret":true}`: its
+  existence is visible, its value never is. Internal security material —
+  token and key hashes (`*_hash`), replay keys, nonces, signatures and signing
+  keys — is omitted from the export entirely (fleet F37).
 - Log names are stored trimmed and lower-cased.
 - The internal bigint `id` is never exported. It is the tie-breaker for cursor
   pagination (`ORDER BY created_at, id`) and for the hash chain, so two rows
   with the same timestamp have one stable order on every engine.
 - `AuditExporter::export()` returns
-  `['activity_log' => ['basis' => 'observed', 'rows' => …]]`. Each row has the
-  columns of `docs/reference-schema.md` except `id`, in that document's order;
-  JSON columns are re-encoded strings with secret values redacted by the same
-  floor the logger applies, and dates are RFC 3339 UTC (`…Z`). The selection
-  is the same one erasure uses: subject and causer morph refs, supplied public
-  UUIDs, credential keys in properties and the optional organisation scope.
-  `AuditExporter` reads only, writes nothing and dispatches no event.
+  `['activity_log' => ['basis' => 'observed', 'rows' => …]]`. The store basis
+  is the conservative floor for a mixed store; every row carries a scalar
+  `basis` that overrides it: `provided` when the person caused or created the
+  activity, `observed` when somebody else did.
+- A row with `scope: own` belongs to the person (their subject ref, public id
+  or credential) and has every column of `docs/reference-schema.md` except
+  `id`, in that document's order. A row with `scope: reference` is one they
+  only caused or created for somebody else: it carries `public_id`, `log_name`,
+  `event`, `subject_type`, `causer_type`, `schema_version` and `created_at` —
+  the type, public id, action and time — and never the other person's
+  `description`, `properties`, `attribute_changes`, morph ids, organisation or
+  request identifiers. JSON columns are re-encoded strings; dates are RFC
+  3339 UTC (`…Z`). The selection is the same one erasure uses: subject and
+  causer morph refs, supplied public UUIDs, credential keys in properties and
+  the optional organisation scope. `AuditExporter` reads only, writes nothing
+  and dispatches no event.
 
 ## Frozen at 1.0.0
 
