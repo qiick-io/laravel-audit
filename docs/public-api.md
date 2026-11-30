@@ -20,22 +20,18 @@ and `AuditContext::httpRequest()` are `@internal` methods of a public class.
 
 `Qiick\Audit\Audit` is this package's organisation stamp; it is unrelated to
 the `Qiick\ApiKeys\Audit` helper, so import it by its full name where both
-packages are installed. `AuditAnonymiser` and the traits without the `Trait`
-suffix are deprecated 0.x names; use the canonical name in new code.
+packages are installed. The 29/11 aliases and wrapper names were removed before
+the RC; `UPGRADING.md` has the beta-to-1.0 rename table.
 
 - `Qiick\Audit\Actions\CleanActivityLogAction` (class)
 - `Qiick\Audit\Actions\LogActivityAction` (class)
 - `Qiick\Audit\Anonymisation\ActivityAnonymiser` (class)
 - `Qiick\Audit\Audit` (class)
 - `Qiick\Audit\AuditContext` (class)
-- `Qiick\Audit\Concerns\CausesActivity` (trait)
 - `Qiick\Audit\Concerns\CausesActivityTrait` (trait)
-- `Qiick\Audit\Concerns\HasActivity` (trait)
 - `Qiick\Audit\Concerns\HasActivityTrait` (trait)
-- `Qiick\Audit\Concerns\LogsActivity` (trait)
 - `Qiick\Audit\Concerns\LogsActivityTrait` (trait)
 - `Qiick\Audit\Contracts\AuditActorResolverContract` (interface)
-- `Qiick\Audit\Contracts\AuditAnonymiser` (interface)
 - `Qiick\Audit\Contracts\AuditAnonymiserContract` (interface)
 - `Qiick\Audit\Contracts\OrganisationResolverContract` (interface)
 - `Qiick\Audit\Data\AnonymisationReportData` (class)
@@ -47,37 +43,22 @@ suffix are deprecated 0.x names; use the canonical name in new code.
 - `Qiick\Audit\Erasure\OrganisationScopeUnsupportedException` (class)
 - `Qiick\Audit\Events\ActivityAnonymisedEvent` (class)
 - `Qiick\Audit\Events\SubjectErasedEvent` (class)
+- `Qiick\Audit\Export\AuditExporter` (class)
 - `Qiick\Audit\Laravel\AuditServiceProvider` (class)
 - `Qiick\Audit\Models\Activity` (class)
 - `Qiick\Audit\Resolvers\NullOrganisationResolver` (class)
 - `Qiick\Audit\Resolvers\RequestAttributeActorResolver` (class)
 
-Deprecated 0.x aliases, registered with `class_alias()` from `aliases.php`
-(Composer loads it eagerly). Each is the same type as its canonical name, so a
-type hint, an `instanceof` or a beta implementation's signature written with
-the old name keeps working:
-
-| 0.x name | Canonical name |
-| --- | --- |
-| `Qiick\Audit\Contracts\AnonymisationReport` | `Qiick\Audit\Data\AnonymisationReportData` |
-| `Qiick\Audit\Contracts\AuditActor` | `Qiick\Audit\Data\AuditActorData` |
-| `Qiick\Audit\Contracts\ErasureSubject` | `Qiick\Audit\Data\ErasureSubjectData` |
-| `Qiick\Audit\Contracts\MorphRef` | `Qiick\Audit\Data\MorphReferenceData` |
-| `Qiick\Audit\Contracts\AuditActorResolver` | `Qiick\Audit\Contracts\AuditActorResolverContract` |
-| `Qiick\Audit\Contracts\OrganisationResolver` | `Qiick\Audit\Contracts\OrganisationResolverContract` |
-| `Qiick\Audit\Contracts\FleetAuditAnonymiserContract` | `Qiick\Audit\Contracts\AuditAnonymiserContract` |
-
-The internal `Qiick\Audit\Support\*` classes are aliased to their
-`Qiick\Audit\Services\*` names the same way.
-
 Container bindings the provider registers with `bindIf` (a product binding
-wins): `AuditActorResolver` → `RequestAttributeActorResolver`,
-`OrganisationResolver` → `NullOrganisationResolver`, `AuditAnonymiser` →
-`ActivityAnonymiser`. Each canonical contract name resolves through that 0.x
-binding unless the product binds the canonical name itself. Products bind the
-canonical name: aliases do not merge container keys, so a binding under
-`FleetAuditAnonymiserContract` is never read. `AuditEraser` is built with the
-`AuditAnonymiserContract` binding. `AuditContext` is scoped.
+wins): `AuditActorResolverContract` → `RequestAttributeActorResolver`,
+`OrganisationResolverContract` → `NullOrganisationResolver`,
+`AuditAnonymiserContract` → `ActivityAnonymiser`, `AuditEraser` → an eraser
+built with that anonymiser, and `AuditExporter` → an exporter built with the
+same contract. `AuditContext` is scoped. A product that replaces an
+anonymiser binds the one contract, which declares `anonymise()`,
+`anonymiseForErasure()` and `ownedRowsForExport()` (the exporter's selection).
+Adding a method to a contract implemented by products is a breaking change and
+requires a major version.
 
 ## Config keys
 
@@ -123,14 +104,15 @@ the impersonating principal's public id, and erasure will clear it like
 
 ## Events
 
-- `Qiick\Audit\Events\ActivityAnonymisedEvent` after a direct `AuditAnonymiser::anonymise()` call commits.
-- `Qiick\Audit\Events\SubjectErasedEvent` after a real `AuditEraser::erase()` call commits, with an `ErasureReport` containing counts and retention reasons.
+- `Qiick\Audit\Events\ActivityAnonymisedEvent` after a direct `AuditAnonymiserContract::anonymise()` call commits.
+- `Qiick\Audit\Events\SubjectErasedEvent` after a real `AuditEraser::erase()` call commits, with an `ErasureReport` containing counts and retention reasons. Export dispatches neither event.
 
 ## Artisan commands
 
 - `audit:purge` (scheduled daily by the provider unless `audit.purge.schedule`
-  is false). Spatie's `activitylog:clean` stays available and goes through the
-  same retention floors.
+  is false). `--dry-run` counts what each of the two passes would delete and
+  leaves every row untouched. Spatie's `activitylog:clean` stays available and
+  goes through the same retention floors.
 - `audit:check` (the deploy check: exits non-zero when the retention floors,
   the purge time of the package schedule or the `activity_log` columns, under
   the configured morph names, are wrong).
@@ -149,8 +131,40 @@ the impersonating principal's public id, and erasure will clear it like
 
 - `activity_log.schema_version`: `1` is the current row format, `0` the legacy
   externa shape; readers branch on it.
-- `[redacted]` is the value of a secret in `attribute_changes`.
+- `[redacted]` is the stored value of a secret in `attribute_changes`.
+- An exported secret the person set is `{"value":null,"secret":true}`: its
+  existence is visible, its value never is. Internal security material —
+  token and key hashes (`*_hash`), replay keys, nonces, signatures and signing
+  keys — is omitted from the export entirely (fleet F37).
 - Log names are stored trimmed and lower-cased.
+- The internal bigint `id` is never exported. It is the tie-breaker for cursor
+  pagination (`ORDER BY created_at, id`) and for the hash chain, so two rows
+  with the same timestamp have one stable order on every engine.
+- `AuditExporter::export()` returns
+  `['activity_log' => ['basis' => 'observed', 'rows' => …]]`. The store basis
+  is the conservative floor for a mixed store; every row carries a scalar
+  `basis` that overrides it: `provided` when the person caused or created the
+  activity, `observed` when somebody else did.
+- Scope follows erasure's own ownership decision, so export and erasure never
+  disagree about whose data a row holds. A row with `scope: own` is about the
+  person (their subject ref or public id), or one they caused (as causer or
+  through their credential) with no other subject; it has every column of
+  `docs/reference-schema.md` except `id`, in that document's order. When
+  somebody else made the request behind an own row, that actor's data is
+  removed: `causer_id` is null and the reserved request-context properties
+  (`ip`, `ip_address`, `user_agent`, `api_key_id`, `api_key_prefix`,
+  `api_key_created_by`, `oauth_client_id`, `impersonator_id`) are absent;
+  `causer_type` and `actor_kind` stay. A row with `scope: reference` is one
+  they only caused for another subject (as causer or through their API key),
+  or whose credential they only created: it carries `public_id`, `log_name`,
+  `event`, `subject_type`, `causer_type`, `schema_version` and `created_at` —
+  the type, public id, action and time — and never the other person's
+  `description`, `properties`, `attribute_changes`, morph ids, organisation or
+  request identifiers. JSON columns are re-encoded strings; dates are RFC
+  3339 UTC (`…Z`). The selection is the same one erasure uses: subject and
+  causer morph refs, supplied public UUIDs, credential keys in properties and
+  the optional organisation scope. `AuditExporter` reads only, writes nothing
+  and dispatches no event.
 
 ## Frozen at 1.0.0
 
@@ -172,13 +186,15 @@ migration, never in place:
   `audit.security_retention_days`, default 730, never shorter) on `created_at`,
   the security logs named by `audit.security_log_names` (trimmed, lower case),
   `audit:purge` as the deleting command, scheduled daily by the package unless
-  `audit.purge.schedule` is false, and `activitylog:clean` bound to the same
-  floors.
-- **Erasure interfaces.** `AuditEraser::erase()` with its named arguments and
-  `DELETE` / `ANONYMISE` modes and the optional organisation scope,
+  `audit.purge.schedule` is false, `audit:purge --dry-run` as the read-only
+  preview, and `activitylog:clean` bound to the same floors.
+- **Erasure and export interfaces.** `AuditEraser::erase()` with its named
+  arguments and `DELETE` / `ANONYMISE` modes and the optional organisation
+  scope, `AuditExporter::export()` with its named arguments and JSON shape,
   `AuditAnonymiserContract`, `ErasureReport` and its counts,
   `SubjectErasedEvent` (counts only, after the outermost commit),
   `anonymise()` with `ErasureSubjectData` and `AnonymisationReportData`, the
   erasure event for direct anonymiser calls, and the constant
-  `audit.erasure_tombstone`. The deprecated `AuditAnonymiser` interface and
-  the 0.x aliases above are not part of the frozen surface.
+  `audit.erasure_tombstone`. A method added to a product-implemented contract
+  is breaking, so it lands only in a major version. The removed 0.x aliases
+  are not part of the frozen surface.

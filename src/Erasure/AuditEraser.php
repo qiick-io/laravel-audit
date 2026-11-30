@@ -9,7 +9,6 @@ use Illuminate\Database\QueryException;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use LogicException;
-use Qiick\Audit\Contracts\AuditAnonymiser;
 use Qiick\Audit\Contracts\AuditAnonymiserContract;
 use Qiick\Audit\Data\ErasureSubjectData;
 use Qiick\Audit\Data\MorphReferenceData;
@@ -30,7 +29,7 @@ final class AuditEraser
 
     public const string ANONYMISE = 'anonymise';
 
-    public function __construct(private readonly AuditAnonymiser $anonymiser) {}
+    public function __construct(private readonly AuditAnonymiserContract $anonymiser) {}
 
     /**
      * Joins the audit connection's transaction if one is open. A real run
@@ -61,26 +60,16 @@ final class AuditEraser
         }
 
         $subject = new ErasureSubjectData($this->userRefs($userId), $tombstone, [...$identifiers, ...$publicIds]);
-        $anonymiser = $this->anonymiser;
-
-        if (! $anonymiser instanceof AuditAnonymiserContract) {
-            if ($organisationId !== null) {
-                throw new OrganisationScopeUnsupportedException('The bound audit anonymiser does not support organisation-scoped erasure.');
-            }
-
-            throw new LogicException('The bound audit anonymiser does not support fleet erasure.');
-        }
-
         $activityModel = Activity::newConfiguredModel();
         $connection = $activityModel->getConnection();
 
         try {
-            return $connection->transaction(function () use ($activityModel, $connection, $anonymiser, $subject, $publicIds, $organisationId, $mode, $dryRun): ErasureReport {
+            return $connection->transaction(function () use ($activityModel, $connection, $subject, $publicIds, $organisationId, $mode, $dryRun): ErasureReport {
                 if ($organisationId !== null && ! $connection->getSchemaBuilder()->hasColumn($activityModel->getTable(), 'organisation_id')) {
                     throw new OrganisationScopeUnsupportedException('The configured audit table cannot filter by organisation.');
                 }
 
-                $report = $anonymiser->anonymiseForErasure($activityModel, $subject, $publicIds, $organisationId, $mode, $dryRun);
+                $report = $this->anonymiser->anonymiseForErasure($activityModel, $subject, $publicIds, $organisationId, $mode, $dryRun);
 
                 if (! $dryRun) {
                     AuditCommitService::afterCommit($connection, fn () => event(new SubjectErasedEvent($report)));

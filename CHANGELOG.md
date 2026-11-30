@@ -12,14 +12,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `blank_line_before_statement` in `pint.json`, so the fleet blank-line rule
   is enforced by the formatter instead of being left to review.
-- The 0.x names of every renamed class and interface stay as `class_alias()`
-  aliases (`aliases.php`, loaded by Composer), so they are the same types as
-  the canonical names: old type hints, `instanceof` checks and beta.2
-  anonymiser signatures keep working. The renamed traits keep their old names
-  as wrappers. New code should use the canonical names.
+- `Qiick\Audit\Export\AuditExporter`, the fleet F37 GDPR Art. 15 / 20 export of
+  the one store the package holds. It selects the same rows as erasure, is
+  read-only, never exposes the internal bigint id and returns JSON-encodable
+  UTC rows. The store basis is `observed`; each row overrides it with a scalar
+  `basis` (`provided` when the person caused or created it, `observed`
+  otherwise). Scope uses the eraser's ownership rule: rows about the person,
+  and rows they caused with no other subject, are `scope: own` with full data,
+  minus another actor's request context (IP address, user agent, credential
+  and impersonator links) and causer id; rows the person only caused for
+  another subject (also through their API key) or whose credential they only
+  created are `scope: reference` with only the type, public id, action and
+  time, never another person's morph ids or values.
+  Secrets the person set are exported as
+  `{"value":null,"secret":true}`; internal digests and signing material are
+  omitted. Package-owned conformance checks cover the store, selection,
+  organisation scope, ownership, secret handling, validation and failure path.
+- `audit:purge --dry-run` previews both retention passes without deleting any
+  row, with the same floors and chunked read as the real run.
+- Indexes on `content_hash`, `previous_hash` and `batch_uuid` for the planned
+  hash-chain and batch lookups, and case-exact NO PAD binary collations on
+  MySQL 8 and MariaDB, with a per-engine schema test. The internal `id` is
+  documented as the tie-breaker for cursor pagination and hash ordering.
 
 ### Changed
 
+- **Breaking before the RC:** all 29/11 deprecated aliases and trait wrappers
+  are removed. `AuditAnonymiserContract` is the one anonymiser contract and
+  declares `anonymise()`, `anonymiseForErasure()` and `ownedRowsForExport()`.
+  `UPGRADING.md` has the beta-to-1.0 rename table and the contract-evolution
+  policy.
+- **Breaking export shape before the RC:** rows now carry `scope` (`own` or
+  `reference`); a person's secrets use a marker instead of `[redacted]`, and
+  internal security digests are absent. Consumers must read the new wire shape
+  before 1.0 freezes it.
+- **Breaking schema change before the RC:** edit the create migration in
+  place and recreate beta databases; there is no `alter_` migration. Every
+  date column is DATETIME (never MySQL `TIMESTAMP`) and `created_at` is
+  written in UTC from PHP with no database default.
 - **Breaking before 1.0:** the published config key `audit.user_agent_max` is
   now `audit.user_agent_max_length`, which names the unit. Boot stops with a
   message naming both keys while a published config still has the old one, so
@@ -31,13 +61,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to `Data/` (`AuditActorData`, `AnonymisationReportData`,
   `MorphReferenceData` and `ErasureSubjectData`); interfaces gained
   `Contract`; and the three Spatie-compatible traits gained `Trait`.
-- `AuditAnonymiser` is unified under `AuditAnonymiserContract`: the new
-  contract extends the old interface so an existing product anonymiser keeps
-  its binding. `FleetAuditAnonymiserContract` is now an alias of it.
-  `AuditEraser` is built with the `AuditAnonymiserContract` binding, which
-  falls back to the `AuditAnonymiser` binding; bind a product anonymiser under
-  `AuditAnonymiserContract` (a binding under the `FleetAuditAnonymiserContract`
-  alias is not read).
+- The service provider binds only the canonical contracts. An alias does not
+  merge container keys, so a product binding under a removed 0.x name is no
+  longer read; `UPGRADING.md` lists every rename.
 - The service provider's `register()` and `boot()` are split into one private
   method per feature. `ActivityAnonymiser::scrubRows()` is split into query
   and per-row helpers so the scan can be read and tested in pieces. Comments

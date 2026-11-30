@@ -41,7 +41,7 @@ it('eager-loads only the rows of the causer\'s own morph type (A11)', function (
     expect($loaded->activitiesAsCauser->pluck('description')->all())->toBe(['mine']);
 });
 
-it('reads the activity about a HasActivity model through activities()', function (): void {
+it('reads the activity about a HasActivityTrait model through activities()', function (): void {
     $record = ActiveIntegerRecord::query()->create(['name' => 'first']);
     $record->update(['name' => 'second']);
 

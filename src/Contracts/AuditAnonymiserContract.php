@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Qiick\Audit\Contracts;
 
+use Qiick\Audit\Data\AnonymisationReportData;
 use Qiick\Audit\Data\ErasureSubjectData;
 use Qiick\Audit\Erasure\ErasureReport;
 use Qiick\Audit\Models\Activity;
@@ -11,14 +12,21 @@ use Qiick\Audit\Models\Activity;
 /**
  * GDPR erasure of the audit data about one person: the single anonymiser
  * surface of the package and the fleet eraser (AuditEraser).
- * It extends the 0.x AuditAnonymiser interface so a product anonymiser that
- * implements the direct-erasure method keeps its binding; fleet erasure
- * additionally checks for this contract before calling anonymiseForErasure().
+ *
+ * A product replacement implements this one contract. Adding a method to it is
+ * breaking for every product that implements it, so a new method is a major
+ * version, never a minor or patch release.
  *
  * @api
  */
-interface AuditAnonymiserContract extends AuditAnonymiser
+interface AuditAnonymiserContract
 {
+    /**
+     * Scrubs one person's rows outside a fleet erasure and dispatches
+     * ActivityAnonymisedEvent after the commit.
+     */
+    public function anonymise(ErasureSubjectData $subject): AnonymisationReportData;
+
     /**
      * Runs inside the eraser's transaction on the configured activity model's
      * connection. A dry run predicts the same counts without writing. Apply
@@ -34,4 +42,19 @@ interface AuditAnonymiserContract extends AuditAnonymiser
         string $mode,
         bool $isDryRun,
     ): ErasureReport;
+
+    /**
+     * The rows GDPR Art. 15 / 20 exports for one person, selected exactly as
+     * erasure selects them. Read-only: no write, event or cached state. The
+     * export service decides which columns leave the package.
+     *
+     * @param  list<string>  $publicIds
+     * @return list<array<array-key, mixed>> raw database rows, keyed by column name
+     */
+    public function ownedRowsForExport(
+        Activity $activityModel,
+        ErasureSubjectData $subject,
+        array $publicIds,
+        ?string $organisationId,
+    ): array;
 }

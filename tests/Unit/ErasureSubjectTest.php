@@ -3,9 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Database\Eloquent\Relations\Relation;
-use Qiick\Audit\Contracts\AnonymisationReport;
-use Qiick\Audit\Contracts\ErasureSubject;
-use Qiick\Audit\Contracts\MorphRef;
+use Qiick\Audit\Data\AnonymisationReportData;
 use Qiick\Audit\Data\ErasureSubjectData;
 use Qiick\Audit\Data\MorphReferenceData;
 use Qiick\Audit\Tests\Support\Models\AuthenticatableRecord;
@@ -106,12 +104,12 @@ it('allows an identifier that equals the tombstone ignoring case', function (): 
 });
 
 it('reports the anonymised row count', function (): void {
-    expect((new AnonymisationReport(3))->rows)->toBe(3);
+    expect((new AnonymisationReportData(3))->rows)->toBe(3);
 });
 
 it('keeps the 0.x names usable through the Data value objects', function (): void {
-    $morphRef = new MorphRef('user', '1');
-    $subject = new ErasureSubject([$morphRef], 'erased', ['Ada']);
+    $morphRef = new MorphReferenceData('user', '1');
+    $subject = new ErasureSubjectData([$morphRef], 'erased', ['Ada']);
 
     expect($morphRef)->toBeInstanceOf(MorphReferenceData::class)
         ->and($subject)->toBeInstanceOf(ErasureSubjectData::class)

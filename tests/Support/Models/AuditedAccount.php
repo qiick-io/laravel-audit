@@ -6,7 +6,7 @@ namespace Qiick\Audit\Tests\Support\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
-use Qiick\Audit\Concerns\LogsActivity;
+use Qiick\Audit\Concerns\LogsActivityTrait;
 
 /**
  * A model with every kind of secret the floor must keep out of the log:
@@ -14,7 +14,7 @@ use Qiick\Audit\Concerns\LogsActivity;
  */
 final class AuditedAccount extends Model
 {
-    use LogsActivity;
+    use LogsActivityTrait;
 
     protected $table = 'audited_accounts';
 

@@ -10,7 +10,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
-use Qiick\Audit\Contracts\AuditAnonymiser;
+use Qiick\Audit\Contracts\AuditAnonymiserContract;
 use Qiick\Audit\Erasure\AuditEraser;
 use Qiick\Audit\Erasure\ErasureReport;
 use Qiick\Audit\Erasure\OrganisationScopeUnsupportedException;
@@ -357,17 +357,12 @@ it('writes the shared tombstone literally in text and JSON', function (): void {
         ->and(json_decode($activity->properties, true, flags: JSON_THROW_ON_ERROR))->toBe(['first_name' => '[erased-$1]']);
 });
 
-it('fails closed with a binding that supports only direct anonymisation', function (): void {
-    $anonymiser = Mockery::mock(AuditAnonymiser::class);
-    $anonymiser->shouldNotReceive('anonymise');
-    app()->instance(AuditAnonymiser::class, $anonymiser);
-    $eraser = app(AuditEraser::class);
-    $publicId = (string) Str::uuid();
+it('requires direct, fleet and export selection on the one public contract', function (): void {
+    $contract = new ReflectionClass(AuditAnonymiserContract::class);
 
-    expect(fn () => $eraser->erase('420000', $publicId, AuditEraser::DELETE, organisationId: (string) Str::uuid()))
-        ->toThrow(OrganisationScopeUnsupportedException::class)
-        ->and(fn () => $eraser->erase('420000', $publicId, AuditEraser::DELETE))
-        ->toThrow(LogicException::class, 'The bound audit anonymiser does not support fleet erasure.');
+    expect($contract->hasMethod('anonymise'))->toBeTrue()
+        ->and($contract->hasMethod('anonymiseForErasure'))->toBeTrue()
+        ->and($contract->hasMethod('ownedRowsForExport'))->toBeTrue();
 });
 
 it('validates the snapshot and deployment configuration before reading audit rows', function (): void {
