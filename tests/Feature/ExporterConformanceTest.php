@@ -522,3 +522,122 @@ it('X15: redacts JSON columns supplied as arrays by a product anonymiser', funct
         ->and(json_decode((string) $row['attribute_changes'], true, 512, JSON_THROW_ON_ERROR))
         ->toEqualCanonicalizing(['old' => ['password' => ['value' => null, 'secret' => true]]]);
 });
+
+it('X16: exports a row the person caused with no other subject in full, as erasure scrubs it', function (array $subjectMorph): void {
+    $row = seedExporterRow([
+        ...$subjectMorph,
+        'description' => 'Ada signed in',
+        'properties' => json_encode(['ip' => '203.0.113.7', 'user_agent' => 'AdaBrowser/1.0'], JSON_THROW_ON_ERROR),
+    ]);
+
+    $exported = collect(app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID)['activity_log']['rows'])
+        ->firstWhere('public_id', $row['public_id']);
+
+    expect($exported['scope'])->toBe('own')
+        ->and($exported['basis'])->toBe('provided')
+        ->and(array_keys($exported))->toEqualCanonicalizing(EXPORTED_COLUMNS)
+        ->and($exported['description'])->toBe('Ada signed in')
+        ->and($exported['causer_id'])->toBe(EXPORT_USER_KEY)
+        ->and(json_decode((string) $exported['properties'], true, 512, JSON_THROW_ON_ERROR))
+        ->toEqualCanonicalizing(['ip' => '203.0.113.7', 'user_agent' => 'AdaBrowser/1.0']);
+})->with([
+    'no subject' => [['subject_type' => null, 'subject_id' => null]],
+    'legacy subject type without an id' => [['subject_type' => 'user', 'subject_id' => null]],
+]);
+
+it('X17: exports a row the person caused through their API key about somebody else as a reference only', function (): void {
+    $row = seedExporterRow([
+        'description' => 'Bob Lovelace updated',
+        'event' => 'updated',
+        'subject_type' => 'user',
+        'subject_id' => '990000',
+        'causer_type' => 'document',
+        'causer_id' => 'other',
+        'attribute_changes' => json_encode(['attributes' => ['name' => 'Bob Lovelace', 'email' => 'bob@example.com']], JSON_THROW_ON_ERROR),
+        'properties' => json_encode(['api_key_id' => EXPORT_CREDENTIAL_ID], JSON_THROW_ON_ERROR),
+    ]);
+
+    $export = app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID, [EXPORT_CREDENTIAL_ID]);
+    $exported = collect($export['activity_log']['rows'])->firstWhere('public_id', $row['public_id']);
+    $json = json_encode($export, JSON_THROW_ON_ERROR);
+
+    expect($exported['scope'])->toBe('reference')
+        ->and(array_keys($exported))->toEqualCanonicalizing(REFERENCED_COLUMNS)
+        ->and($json)->not->toContain('Bob Lovelace')
+        ->and($json)->not->toContain('bob@example.com')
+        ->and($json)->not->toContain('990000');
+});
+
+it('X18: removes another actor’s request context and causer id from a row about the person', function (array $causerMorph): void {
+    $row = seedExporterRow([
+        ...$causerMorph,
+        'description' => 'Bob updated Ada',
+        'event' => 'updated',
+        'properties' => json_encode([
+            'ip' => '198.51.100.9',
+            'IP_Address' => '198.51.100.10',
+            'user_agent' => 'BobBrowser/2.0',
+            'actor_kind' => 'api_key',
+            'api_key_id' => 'c3f4b9e1-4f2f-4c4e-b8fb-8c9d8e06f9b0',
+            'api_key_prefix' => 'bobkey',
+            'api_key_created_by' => 'd4a5c0f2-5a3b-4d5f-9a0c-9daef17a0ac1',
+            'oauth_client_id' => 'e5b6d1a3-6b4c-4e6a-8b1d-0ebf0281bd12',
+            'impersonator_id' => 'f6c7e2b4-7c5d-4f7b-9c2e-1fc01392ce23',
+            'name' => 'Ada Lovelace',
+            '7' => 'numeric key',
+        ], JSON_THROW_ON_ERROR),
+    ]);
+
+    $exported = collect(app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID)['activity_log']['rows'])
+        ->firstWhere('public_id', $row['public_id']);
+
+    expect($exported['scope'])->toBe('own')
+        ->and($exported['basis'])->toBe('observed')
+        ->and($exported['description'])->toBe('Bob updated Ada')
+        ->and($exported['causer_type'])->toBe($causerMorph['causer_type'])
+        ->and($exported['causer_id'])->toBeNull()
+        ->and(json_decode((string) $exported['properties'], true, 512, JSON_THROW_ON_ERROR))
+        ->toEqualCanonicalizing(['actor_kind' => 'api_key', 'name' => 'Ada Lovelace', 7 => 'numeric key']);
+})->with([
+    'another user' => [['causer_type' => 'user', 'causer_id' => '990000']],
+    'no causer' => [['causer_type' => null, 'causer_id' => null]],
+]);
+
+it('X19: applies the shared ownership rule to rows a product anonymiser returns', function (): void {
+    $anonymiser = Mockery::mock(AuditAnonymiserContract::class);
+    $anonymiser->shouldReceive('ownedRowsForExport')->once()->andReturn([
+        [
+            'public_id' => '0b0e9a52-8b8c-4c1e-9d4e-2a9f3c4d5e61',
+            'subject_type' => null,
+            'causer_type' => 'document',
+            'causer_id' => 'other',
+            'description' => 'Ada used her key',
+            'properties' => ['api_key_id' => EXPORT_CREDENTIAL_ID, 'ip' => '203.0.113.7'],
+            'schema_version' => 1,
+        ],
+        [
+            'public_id' => '1c1fab63-9c9d-4d2f-8e5f-3bad4d5e6f72',
+            'subject_type' => 'user',
+            'subject_id' => '990000',
+            'causer_type' => 'user',
+            'causer_id' => '990000',
+            'description' => 'Bob Lovelace signed in',
+            'properties' => 7,
+            'schema_version' => 1,
+        ],
+    ]);
+    app()->instance(AuditAnonymiserContract::class, $anonymiser);
+
+    $rows = collect(app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID, [EXPORT_CREDENTIAL_ID])['activity_log']['rows'])
+        ->keyBy('public_id');
+    $credentialRow = $rows['0b0e9a52-8b8c-4c1e-9d4e-2a9f3c4d5e61'];
+    $unrelatedRow = $rows['1c1fab63-9c9d-4d2f-8e5f-3bad4d5e6f72'];
+
+    expect($credentialRow['scope'])->toBe('own')
+        ->and($credentialRow['causer_id'])->toBe('other')
+        ->and(json_decode((string) $credentialRow['properties'], true, 512, JSON_THROW_ON_ERROR))
+        ->toMatchArray(['ip' => '203.0.113.7'])
+        ->and($unrelatedRow['scope'])->toBe('reference')
+        ->and($unrelatedRow['basis'])->toBe('observed')
+        ->and(array_keys($unrelatedRow))->toEqualCanonicalizing(REFERENCED_COLUMNS);
+});

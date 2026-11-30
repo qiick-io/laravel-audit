@@ -291,7 +291,13 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
             }
         }
 
-        ['hasSubjectRef' => $hasSubjectRef, 'hasCauserRef' => $hasCauserRef, 'hasCredential' => $hasCredential, 'isOwnActivity' => $isOwnActivity] = $ownership;
+        [
+            'hasSubjectRef' => $hasSubjectRef,
+            'hasCauserRef' => $hasCauserRef,
+            'hasCredential' => $hasCredential,
+            'isOwnActivity' => $isOwnActivity,
+            'isCauserOnly' => $isCauserOnly,
+        ] = $ownership;
         $counts = [
             'anonymised' => 0,
             'kept' => 1,
@@ -305,14 +311,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         // keys and only the person's identifiers (including encoded forms
         // and numeric phones) are replaced — never generic email/phone
         // patterns, which would wipe the other subject's contacts
-        // (decision 2026-11-27). Acting through their API key is still
-        // "only caused": the credential links them as actor, not as subject.
-        // Both morph columns must be present: a legacy type without an id
-        // is not "another subject".
-        $hasOtherSubject = $row->subject_type !== null && $row->{$subjectIdColumn} !== null;
-        $isCauserOnly = ! $hasSubjectRef
-            && $hasOtherSubject
-            && ($hasCauserRef || $hasCredential);
+        // (decision 2026-11-27).
         $propertyKeys = $isOwnActivity ? $personalKeys : [];
 
         // The request credential prefix names the actor. Scrub it when this
@@ -352,10 +351,19 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
      * Whether this scanned row belongs to the erasure subject. Null means skip
      * without locking. Top-level credential/creator keys only.
      *
+     * Erasure and AuditExporter share this one decision, so the rows a person
+     * receives in full are exactly the rows erasure scrubs as theirs.
+     * `isCauserOnly`: the person acted (as causer or through their API key —
+     * the credential links them as actor, not as subject) on another subject.
+     * Both morph columns must be present: a legacy type without an id is not
+     * "another subject".
+     *
      * @param  list<string>  $publicIds
-     * @return array{hasSubjectRef: bool, hasCauserRef: bool, hasCredential: bool, isOwnActivity: bool}|null
+     * @return array{hasSubjectRef: bool, hasCauserRef: bool, hasCredential: bool, hasCreator: bool, isOwnActivity: bool, isCauserOnly: bool}|null
+     *
+     * @internal
      */
-    private static function rowOwnership(
+    public static function rowOwnership(
         stdClass $row,
         ErasureSubjectData $subject,
         array $publicIds,
@@ -377,11 +385,15 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
             return null;
         }
 
+        $hasOtherSubject = $row->subject_type !== null && $row->{$subjectIdColumn} !== null;
+
         return [
             'hasSubjectRef' => $hasSubjectRef,
             'hasCauserRef' => $hasCauserRef,
             'hasCredential' => $hasCredential,
+            'hasCreator' => $hasCreator,
             'isOwnActivity' => $isOwnActivity,
+            'isCauserOnly' => ! $hasSubjectRef && $hasOtherSubject && ($hasCauserRef || $hasCredential),
         ];
     }
 

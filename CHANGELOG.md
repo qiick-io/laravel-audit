@@ -17,9 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read-only, never exposes the internal bigint id and returns JSON-encodable
   UTC rows. The store basis is `observed`; each row overrides it with a scalar
   `basis` (`provided` when the person caused or created it, `observed`
-  otherwise). Own rows (`scope: own`) carry full data; rows the person only
-  caused or created for somebody else (`scope: reference`) carry only the
-  type, public id, action and time, never another person's morph ids or values.
+  otherwise). Scope uses the eraser's ownership rule: rows about the person,
+  and rows they caused with no other subject, are `scope: own` with full data,
+  minus another actor's request context (IP address, user agent, credential
+  and impersonator links) and causer id; rows the person only caused for
+  another subject (also through their API key) or whose credential they only
+  created are `scope: reference` with only the type, public id, action and
+  time, never another person's morph ids or values.
   Secrets the person set are exported as
   `{"value":null,"secret":true}`; internal digests and signing material are
   omitted. Package-owned conformance checks cover the store, selection,

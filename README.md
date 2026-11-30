@@ -295,9 +295,12 @@ $export = app(AuditExporter::class)->export(
 It reads the same rows the eraser selects, with the same organisation scope,
 and writes nothing. The store basis is `observed`; each row overrides it with
 `basis: provided` when the person caused or created it, otherwise
-`basis: observed`. Rows the person owns carry full data (`scope: own`); rows
-they only acted on for somebody else carry a reference (`scope: reference`)
-with no other person's values or morph ids. The internal bigint id is omitted,
+`basis: observed`. Rows about the person, and rows they caused with no other
+subject, carry full data (`scope: own`), without another actor's IP address,
+user agent, credential links or causer id; rows they only acted on for
+somebody else, also through their API key, carry a reference
+(`scope: reference`) with no other person's values or morph ids. Scope uses
+the eraser's ownership rule, so export and erasure agree row by row. The internal bigint id is omitted,
 secrets the person set are exported as `{"value":null,"secret":true}`, internal
 digests and signing material are omitted, and dates are RFC 3339 UTC. See
 `docs/public-api.md` for the exact JSON shape.

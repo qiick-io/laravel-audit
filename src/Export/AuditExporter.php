@@ -11,6 +11,7 @@ use Illuminate\Support\Str;
 use InvalidArgumentException;
 use JsonException;
 use LogicException;
+use Qiick\Audit\Anonymisation\ActivityAnonymiser;
 use Qiick\Audit\Contracts\AuditAnonymiserContract;
 use Qiick\Audit\Data\ErasureSubjectData;
 use Qiick\Audit\Data\MorphReferenceData;
@@ -18,6 +19,7 @@ use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Services\SecretAttributeFloorService;
 use RuntimeException;
 use SensitiveParameter;
+use stdClass;
 
 /**
  * GDPR Art. 15 / 20 export of the one store this package holds: the activity
@@ -25,10 +27,16 @@ use SensitiveParameter;
  *
  * The selection comes from the bound anonymiser's `ownedRowsForExport()`, the
  * same store and morph refs erasure uses, with the same credential public ids
- * and organisation scope. Only a row that belongs to the person — their
- * subject ref or their credential — carries full data. A row they merely
- * caused or created for somebody else is a reference: its type, public id,
- * event and time, never the other person's description or values. A secret
+ * and organisation scope. Which rows carry full data is the eraser's own
+ * ownership decision (ActivityAnonymiser::rowOwnership()), so export and
+ * erasure never disagree about whose data a row holds. A row about the person
+ * (their subject ref or public id), or one they caused with no other subject,
+ * carries full data. A row they caused for somebody else — as causer or
+ * through their API key — or whose credential they only created is a
+ * reference: its type, public id, event and time, never the other person's
+ * description or values. On a full row somebody else caused, that actor's
+ * request context (IP address, user agent, credential and impersonator
+ * links) and causer id are removed: they are the actor's data. A secret
  * the person set is exported as `{"value":null,"secret":true}`: its existence
  * is visible, its value never is. Internal security material — token and key
  * hashes, replay keys and signing material — is omitted entirely. Internal
@@ -75,6 +83,20 @@ final class AuditExporter
             'created_at',
             'updated_at',
         ];
+    }
+
+    /**
+     * The reserved properties ActivityAttributionService writes about whoever
+     * made the request, plus `ip_address`, normalised. On a row about the
+     * person that somebody else caused they describe that actor, so the
+     * export omits them. `actor_kind` stays: it names a kind of actor, not a
+     * person.
+     *
+     * @return list<string>
+     */
+    private static function actorContextKeys(): array
+    {
+        return ['ip', 'ipaddress', 'useragent', 'apikeyid', 'apikeyprefix', 'apikeycreatedby', 'oauthclientid', 'impersonatorid'];
     }
 
     /**
@@ -130,7 +152,8 @@ final class AuditExporter
             throw new RuntimeException('The audit export could not read its database rows.');
         }
 
-        $refs = $subject->refs;
+        $subjectIdColumn = Activity::idColumn('subject_id');
+        $causerIdColumn = Activity::idColumn('causer_id');
 
         return [
             'activity_log' => [
@@ -138,8 +161,13 @@ final class AuditExporter
                 'rows' => array_map(
                     fn (array $row): array => self::exportRow(
                         $row,
-                        self::belongsToSubject($row, $refs, $publicIds),
-                        self::causedBySubject($row, $refs, $publicIds),
+                        ActivityAnonymiser::rowOwnership(
+                            self::ownershipRow($row, $subjectIdColumn, $causerIdColumn),
+                            $subject,
+                            $publicIds,
+                            $subjectIdColumn,
+                            $causerIdColumn,
+                        ),
                     ),
                     $rows,
                 ),
@@ -148,82 +176,44 @@ final class AuditExporter
     }
 
     /**
-     * A row belongs to the person when they are its subject, their public id
-     * is the subject, or the recorded credential is theirs. Being only the
-     * causer or the credential's creator is an act for somebody else.
+     * The columns the shared ownership rule reads, in the stored shape. A
+     * product anonymiser may omit a column or return decoded JSON; a missing
+     * column is null and decoded properties are encoded again, so the rule
+     * sees what erasure would see.
      *
      * @param  array<array-key, mixed>  $row
-     * @param  list<MorphReferenceData>  $refs
-     * @param  list<string>  $publicIds
      */
-    private static function belongsToSubject(array $row, array $refs, array $publicIds): bool
+    private static function ownershipRow(array $row, string $subjectIdColumn, string $causerIdColumn): stdClass
     {
-        return self::isSubjectIn($row, $refs, $publicIds, 'subject_type', Activity::idColumn('subject_id'), 'api_key_id');
-    }
+        $properties = $row['properties'] ?? null;
 
-    /**
-     * Data was provided by the person when they caused the activity or their
-     * credential created it; an event recorded about them by somebody else is
-     * observed, even when it carries values about them.
-     *
-     * @param  array<array-key, mixed>  $row
-     * @param  list<MorphReferenceData>  $refs
-     * @param  list<string>  $publicIds
-     */
-    private static function causedBySubject(array $row, array $refs, array $publicIds): bool
-    {
-        return self::isSubjectIn($row, $refs, $publicIds, 'causer_type', Activity::idColumn('causer_id'), 'api_key_created_by');
-    }
-
-    /**
-     * Both ownership and provenance ask the same question of a morph side:
-     * does it name the person or one of their credentials? The reserved
-     * property key differs per side, so callers name it explicitly.
-     *
-     * @param  array<array-key, mixed>  $row
-     * @param  list<MorphReferenceData>  $refs
-     * @param  list<string>  $publicIds
-     */
-    private static function isSubjectIn(
-        array $row,
-        array $refs,
-        array $publicIds,
-        string $typeColumn,
-        string $idColumn,
-        string $credentialKey,
-    ): bool {
-        $type = $row[$typeColumn] ?? null;
-        $id = $row[$idColumn] ?? null;
-
-        foreach ($refs as $ref) {
-            if ($type === $ref->type && $id === $ref->id) {
-                return true;
-            }
-        }
-
-        if (self::matchesPublicId($id, $publicIds)) {
-            return true;
-        }
-
-        $properties = self::decodeJson($row['properties'] ?? null);
-
-        return is_array($properties) && self::matchesPublicId($properties[$credentialKey] ?? null, $publicIds);
-    }
-
-    /**
-     * @param  list<string>  $publicIds  normalised, lower-case UUIDs
-     */
-    private static function matchesPublicId(mixed $value, array $publicIds): bool
-    {
-        return is_string($value) && in_array(strtolower($value), $publicIds, true);
+        return (object) [
+            'subject_type' => $row['subject_type'] ?? null,
+            $subjectIdColumn => $row[$subjectIdColumn] ?? null,
+            'causer_type' => $row['causer_type'] ?? null,
+            $causerIdColumn => $row[$causerIdColumn] ?? null,
+            'properties' => match (true) {
+                is_string($properties) => $properties,
+                is_array($properties) => json_encode($properties) ?: null,
+                default => null,
+            },
+        ];
     }
 
     /**
      * @param  array<array-key, mixed>  $row
+     * @param  array{hasSubjectRef: bool, hasCauserRef: bool, hasCredential: bool, hasCreator: bool, isOwnActivity: bool, isCauserOnly: bool}|null  $ownership
      * @return array<string, mixed>
      */
-    private static function exportRow(array $row, bool $isOwnRow, bool $isProvidedBySubject): array
+    private static function exportRow(array $row, ?array $ownership): array
     {
+        // A row the shared rule does not attribute to the person (a product
+        // anonymiser selected more widely) fails closed as a reference.
+        $isOwnRow = $ownership !== null && $ownership['isOwnActivity'] && ! $ownership['isCauserOnly'];
+        $isProvidedBySubject = $ownership !== null && ($ownership['hasCauserRef'] || $ownership['hasCreator']);
+        // The request context is the person's only when they made the
+        // request: as causer or through their own credential.
+        $isForeignActor = $ownership === null || ! ($ownership['hasCauserRef'] || $ownership['hasCredential']);
         $exported = [
             'scope' => $isOwnRow ? 'own' : 'reference',
             'basis' => $isProvidedBySubject ? 'provided' : 'observed',
@@ -232,7 +222,9 @@ final class AuditExporter
 
         foreach ($columns as $columnName) {
             $exported[$columnName] = match ($columnName) {
-                'attribute_changes', 'properties' => self::redactJsonColumn($row[$columnName] ?? null),
+                'attribute_changes' => self::redactJsonColumn($row[$columnName] ?? null),
+                'properties' => self::redactJsonColumn($row[$columnName] ?? null, $isForeignActor ? self::actorContextKeys() : []),
+                'causer_id' => $isForeignActor ? null : ($row[$columnName] ?? null),
                 'schema_version' => self::integerValue($row[$columnName] ?? null),
                 'created_at', 'updated_at', 'anonymised_at' => self::utcTimestamp($row[$columnName] ?? null),
                 default => $row[$columnName] ?? null,
@@ -242,7 +234,10 @@ final class AuditExporter
         return $exported;
     }
 
-    private static function redactJsonColumn(mixed $stored): ?string
+    /**
+     * @param  list<string>  $omittedTopLevelKeys  normalised (SecretAttributeFloorService::normalise())
+     */
+    private static function redactJsonColumn(mixed $stored, array $omittedTopLevelKeys = []): ?string
     {
         if ($stored === null) {
             return null;
@@ -250,6 +245,15 @@ final class AuditExporter
 
         $floor = SecretAttributeFloorService::configured();
         $decoded = self::decodeJson($stored);
+
+        if (is_array($decoded)) {
+            $decoded = array_filter(
+                $decoded,
+                fn (int|string $key): bool => ! in_array(SecretAttributeFloorService::normalise((string) $key), $omittedTopLevelKeys, true),
+                ARRAY_FILTER_USE_KEY,
+            );
+        }
+
         $safeValue = $decoded === null && $stored !== 'null' ? SecretAttributeFloorService::REDACTED : $decoded;
         $redacted = $floor->redactChanges(['value' => $safeValue], null)['value'];
         $marked = self::markSecrets($redacted, $floor);

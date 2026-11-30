@@ -145,10 +145,18 @@ the impersonating principal's public id, and erasure will clear it like
   is the conservative floor for a mixed store; every row carries a scalar
   `basis` that overrides it: `provided` when the person caused or created the
   activity, `observed` when somebody else did.
-- A row with `scope: own` belongs to the person (their subject ref, public id
-  or credential) and has every column of `docs/reference-schema.md` except
-  `id`, in that document's order. A row with `scope: reference` is one they
-  only caused or created for somebody else: it carries `public_id`, `log_name`,
+- Scope follows erasure's own ownership decision, so export and erasure never
+  disagree about whose data a row holds. A row with `scope: own` is about the
+  person (their subject ref or public id), or one they caused (as causer or
+  through their credential) with no other subject; it has every column of
+  `docs/reference-schema.md` except `id`, in that document's order. When
+  somebody else made the request behind an own row, that actor's data is
+  removed: `causer_id` is null and the reserved request-context properties
+  (`ip`, `ip_address`, `user_agent`, `api_key_id`, `api_key_prefix`,
+  `api_key_created_by`, `oauth_client_id`, `impersonator_id`) are absent;
+  `causer_type` and `actor_kind` stay. A row with `scope: reference` is one
+  they only caused for another subject (as causer or through their API key),
+  or whose credential they only created: it carries `public_id`, `log_name`,
   `event`, `subject_type`, `causer_type`, `schema_version` and `created_at` —
   the type, public id, action and time — and never the other person's
   `description`, `properties`, `attribute_changes`, morph ids, organisation or
