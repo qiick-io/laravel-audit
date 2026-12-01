@@ -1,0 +1,126 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Database\Eloquent\Relations\Relation;
+use Illuminate\Foundation\Testing\DatabaseMigrations;
+use Qiick\Audit\Contracts\AuditAnonymiserContract;
+use Qiick\Audit\Data\ErasureSubjectData;
+use Qiick\Audit\Data\MorphReferenceData;
+use Qiick\Audit\Models\Activity;
+use Qiick\Audit\Services\SettingsChangeLogService;
+use Qiick\Audit\Tests\Support\CreatesKeyedRecordTables;
+use Qiick\Audit\Tests\Support\Models\AuthenticatableRecord;
+use Qiick\Settings\Contracts\SettingsChangeRecorderContract;
+use Qiick\Settings\Data\SettingChangeData;
+
+/*
+ * The settings history (decision 2026-12-01): when laravel-settings is
+ * installed (here its contract's test double), every settings write becomes
+ * one row of the `settings` log, in the same shape in every product.
+ */
+
+uses(DatabaseMigrations::class);
+
+beforeEach(function (): void {
+    CreatesKeyedRecordTables::create();
+    Relation::morphMap(['user' => AuthenticatableRecord::class]);
+    config(['auth.providers.users.model' => AuthenticatableRecord::class]);
+});
+
+afterEach(function (): void {
+    Relation::morphMap([], false);
+});
+
+function settingChange(array $overrides = []): SettingChangeData
+{
+    return new SettingChangeData(...array_replace([
+        'scope' => 'instance',
+        'scopeId' => '',
+        'organisationId' => null,
+        'group' => 'app',
+        'key' => 'theme',
+        'operation' => SettingChangeData::UPDATED,
+        'oldValue' => 'light',
+        'newValue' => 'dark',
+        'isSecret' => false,
+        'revision' => 4,
+        'actorPublicId' => null,
+    ], $overrides));
+}
+
+it('is bound for laravel-settings when that package is installed', function (): void {
+    expect(app(SettingsChangeRecorderContract::class))->toBeInstanceOf(SettingsChangeLogService::class);
+});
+
+it('logs a change with its operation, old and new value and natural key', function (): void {
+    app(SettingsChangeRecorderContract::class)->record(settingChange());
+
+    $activity = Activity::query()->sole();
+
+    expect($activity->log_name)->toBe('settings')
+        ->and($activity->event)->toBe('updated')
+        ->and($activity->description)->toBe('settings.updated')
+        ->and($activity->attribute_changes?->toArray())->toBe(['attributes' => ['theme' => 'dark'], 'old' => ['theme' => 'light']])
+        ->and($activity->properties?->toArray()['setting'])->toBe([
+            'scope' => 'instance', 'scope_id' => '', 'organisation_id' => null, 'group' => 'app',
+            'key' => 'theme', 'revision' => 4, 'is_secret' => false,
+        ])
+        ->and($activity->organisation_id)->toBeNull()
+        ->and($activity->subject_id)->toBeNull();
+});
+
+it('makes a user’s own setting theirs and stamps the organisation, without copying the user key', function (): void {
+    $user = AuthenticatableRecord::query()->create(['name' => 'Ada Lovelace']);
+
+    app(SettingsChangeRecorderContract::class)->record(settingChange([
+        'scope' => 'user',
+        'scopeId' => (string) $user->getKey(),
+        'organisationId' => 'AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE',
+        'operation' => SettingChangeData::CREATED,
+        'oldValue' => null,
+    ]));
+
+    $activity = Activity::query()->sole();
+
+    expect($activity->subject_type)->toBe('user')
+        ->and((string) $activity->subject_id)->toBe((string) $user->getKey())
+        ->and($activity->organisation_id)->toBe('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee')
+        ->and($activity->event)->toBe('created')
+        ->and($activity->properties?->toArray()['setting']['scope_id'])->toBeNull();
+});
+
+it('never logs a secret value and leaves an unknown user as no subject', function (): void {
+    app(SettingsChangeRecorderContract::class)->record(settingChange([
+        'scope' => 'user',
+        'scopeId' => '999999',
+        'key' => 'api_token',
+        'oldValue' => SettingChangeData::REDACTED,
+        'newValue' => null,
+        'operation' => SettingChangeData::CLEARED,
+        'isSecret' => true,
+    ]));
+
+    $activity = Activity::query()->sole();
+
+    // The secret floor also redacts by key name, so even the cleared side reads `[redacted]`.
+    expect($activity->attribute_changes?->toArray())->toBe(['attributes' => ['api_token' => '[redacted]'], 'old' => ['api_token' => '[redacted]']])
+        ->and($activity->subject_id)->toBeNull()
+        ->and($activity->properties?->toArray()['setting']['is_secret'])->toBeTrue();
+});
+
+it('lets erasure scrub a user’s setting values, because the row is about them', function (): void {
+    $user = AuthenticatableRecord::query()->create(['name' => 'Ada Lovelace']);
+    app(SettingsChangeRecorderContract::class)->record(settingChange([
+        'scope' => 'user',
+        'scopeId' => (string) $user->getKey(),
+        'key' => 'signature',
+        'oldValue' => null,
+        'newValue' => 'Regards, Ada Lovelace',
+        'operation' => SettingChangeData::CREATED,
+    ]));
+
+    app(AuditAnonymiserContract::class)->anonymise(new ErasureSubjectData([MorphReferenceData::of($user)], 'erased', ['Ada Lovelace']));
+
+    expect(json_encode(Activity::query()->sole()->attribute_changes, JSON_THROW_ON_ERROR))->not->toContain('Ada');
+});

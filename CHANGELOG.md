@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Settings history: when `qiick/laravel-settings` is installed, its `SettingsChangeRecorderContract` is bound to `SettingsChangeLogService`, which logs every settings write in the `settings` log inside the write transaction (operation, old and new value with secrets masked, natural key, organisation, and the user as subject for a user's setting).
+
 - `blank_line_before_statement` in `pint.json`, so the fleet blank-line rule
   is enforced by the formatter instead of being left to review.
 - `Qiick\Audit\Export\AuditExporter`, the fleet F37 GDPR Art. 15 / 20 export of

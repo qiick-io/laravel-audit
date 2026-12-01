@@ -26,6 +26,7 @@ use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Resolvers\NullOrganisationResolver;
 use Qiick\Audit\Resolvers\RequestAttributeActorResolver;
 use Qiick\Audit\Services\ActivityLoggerService;
+use Qiick\Audit\Services\SettingsChangeLogService;
 use Spatie\Activitylog\Actions\CleanActivityLogAction as SpatieCleanActivityLogAction;
 use Spatie\Activitylog\Actions\LogActivityAction as SpatieLogActivityAction;
 use Spatie\Activitylog\Models\Activity as SpatieActivity;
@@ -43,6 +44,9 @@ use Spatie\Activitylog\Support\ActivityLogger as SpatieActivityLogger;
  */
 final class AuditServiceProvider extends ServiceProvider
 {
+    /** laravel-settings' history hook, implemented by SettingsChangeLogService when that package is installed. */
+    private const string SETTINGS_RECORDER_CONTRACT = 'Qiick\\Settings\\Contracts\\SettingsChangeRecorderContract';
+
     public function register(): void
     {
         $this->registerConfiguration();
@@ -79,6 +83,12 @@ final class AuditServiceProvider extends ServiceProvider
         $this->app->bindIf(AuditAnonymiserContract::class, ActivityAnonymiser::class);
         $this->app->bindIf(AuditEraser::class, fn (Container $app) => new AuditEraser($app->make(AuditAnonymiserContract::class)));
         $this->app->bindIf(AuditExporter::class);
+
+        // laravel-settings binds a no-op with bindIf; bind wins in either provider order. The
+        // contract is checked by name: loading SettingsChangeLogService without it would be fatal.
+        if (interface_exists(self::SETTINGS_RECORDER_CONTRACT)) {
+            $this->app->bind(self::SETTINGS_RECORDER_CONTRACT, SettingsChangeLogService::class);
+        }
     }
 
     /**
