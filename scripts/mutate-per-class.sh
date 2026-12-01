@@ -47,6 +47,7 @@ CLASSES=(
   'Qiick\Audit\Services\AuditCommitService'
   'Qiick\Audit\Anonymisation\LowercaseAuditColumnExpression'
   'Qiick\Audit\Export\AuditExporter'
+  'Qiick\Audit\Services\SettingsChangeLogService'
 )
 
 MIN="${MUTATE_MIN:-95}"

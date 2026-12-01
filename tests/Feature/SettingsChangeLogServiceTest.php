@@ -63,7 +63,9 @@ it('logs a change with its operation, old and new value and natural key', functi
     expect($activity->log_name)->toBe('settings')
         ->and($activity->event)->toBe('updated')
         ->and($activity->description)->toBe('settings.updated')
-        ->and($activity->attribute_changes?->toArray())->toBe(['attributes' => ['theme' => 'dark'], 'old' => ['theme' => 'light']])
+        // MySQL stores JSON objects with their own key order, so the two sides are compared one by one.
+        ->and($activity->attribute_changes?->get('attributes'))->toBe(['theme' => 'dark'])
+        ->and($activity->attribute_changes?->get('old'))->toBe(['theme' => 'light'])
         ->and($activity->properties?->toArray()['setting'])->toBe([
             'scope' => 'instance', 'scope_id' => '', 'organisation_id' => null, 'group' => 'app',
             'key' => 'theme', 'revision' => 4, 'is_secret' => false,
@@ -106,7 +108,8 @@ it('never logs a secret value and leaves an unknown user as no subject', functio
     $activity = Activity::query()->sole();
 
     // The secret floor also redacts by key name, so even the cleared side reads `[redacted]`.
-    expect($activity->attribute_changes?->toArray())->toBe(['attributes' => ['api_token' => '[redacted]'], 'old' => ['api_token' => '[redacted]']])
+    expect($activity->attribute_changes?->get('attributes'))->toBe(['api_token' => '[redacted]'])
+        ->and($activity->attribute_changes?->get('old'))->toBe(['api_token' => '[redacted]'])
         ->and($activity->subject_id)->toBeNull()
         ->and($activity->properties?->toArray()['setting']['is_secret'])->toBeTrue();
 });
