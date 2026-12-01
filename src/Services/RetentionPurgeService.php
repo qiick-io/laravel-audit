@@ -19,7 +19,7 @@ use Qiick\Audit\Models\Activity;
  * Every deleting path goes through here (`audit:prune` and Spatie's
  * activitylog:clean through the package's clean action), so a caller asking
  * for a shorter age cannot purge below a floor. Each pass deletes in chunks
- * of `audit.purge.chunk_size` ids, read first because MySQL refuses a DELETE
+ * of `audit.prune.chunk_size` ids, read first because MySQL refuses a DELETE
  * whose subquery reads the same table. Two purges may overlap (the scheduler
  * prevents it, a manual run may not): every delete is idempotent and checks
  * the cutoff again, so the floors hold either way.
@@ -44,7 +44,7 @@ final readonly class RetentionPurgeService
     {
         $retentionDays = self::positiveInteger($config->get('audit.retention_days'), 'audit.retention_days must be a positive number of days.');
         $securityRetentionDays = self::positiveInteger($config->get('audit.security_retention_days'), 'audit.security_retention_days must be a positive number of days.');
-        $chunkSize = self::positiveInteger($config->get('audit.purge.chunk_size'), 'audit.purge.chunk_size must be a positive integer.');
+        $chunkSize = self::positiveInteger($config->get('audit.prune.chunk_size'), 'audit.prune.chunk_size must be a positive integer.');
         $securityLogNames = self::logNames($config->get('audit.security_log_names'));
 
         if ($securityRetentionDays < $retentionDays) {

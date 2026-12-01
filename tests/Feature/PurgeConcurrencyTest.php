@@ -24,7 +24,7 @@ uses(DatabaseMigrations::class);
 
 beforeEach(function (): void {
     $this->travelTo(now('UTC')->setDate(2026, 11, 25)->setTime(12, 0));
-    config()->set('audit.purge.chunk_size', 3);
+    config()->set('audit.prune.chunk_size', 3);
 });
 
 function insertConcurrencyRow(string $logName, int $ageInDays): int

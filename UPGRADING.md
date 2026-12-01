@@ -62,10 +62,18 @@ The retention command takes the fleet `prune` verb. No alias ships, so
 `php artisan audit:purge` fails with "command not defined". The package
 schedule switches by itself; update any cron entry, deploy script or
 `$schedule->command('audit:purge')` in the product (only needed when
-`audit.purge.schedule` is false), and imports of
+`audit.prune.schedule` is false), and imports of
 `Qiick\Audit\Console\Commands\PurgeActivityLogCommand`, now
-`PruneActivityLogCommand`. The `audit.purge.*` config keys, the
-`--dry-run` option and the output are unchanged.
+`PruneActivityLogCommand`. The `--dry-run` option and the output are
+unchanged.
+
+The config block is renamed with it: in a published `config/audit.php`,
+rename `'purge' => [...]` to `'prune' => [...]` (`audit.purge.schedule` →
+`audit.prune.schedule`, `audit.purge.time` → `audit.prune.time`,
+`audit.purge.chunk_size` → `audit.prune.chunk_size`). No alias ships: boot
+stops with "audit.purge was renamed to audit.prune" while the old block is
+present, so a product that had turned the package schedule off cannot end up
+with a second, package-scheduled prune.
 
 ### `AUDIT_MIGRATIONS_LOAD`
 

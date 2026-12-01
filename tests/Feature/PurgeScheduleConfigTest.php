@@ -10,8 +10,8 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Qiick\Audit\Tests\Support\PackageTestCase;
 
 /**
- * The purge schedule follows audit.purge.time, and a product that runs the
- * purge itself turns the package schedule off with audit.purge.schedule.
+ * The purge schedule follows audit.prune.time, and a product that runs the
+ * purge itself turns the package schedule off with audit.prune.schedule.
  */
 final class PurgeScheduleConfigTest extends PackageTestCase
 {
@@ -22,7 +22,7 @@ final class PurgeScheduleConfigTest extends PackageTestCase
 
     public function test_it_does_not_schedule_when_the_product_turns_it_off(): void
     {
-        config()->set('audit.purge.schedule', false);
+        config()->set('audit.prune.schedule', false);
         $this->app->forgetInstance(Schedule::class);
 
         $this->assertSame([], $this->purgeExpressions());
@@ -31,11 +31,11 @@ final class PurgeScheduleConfigTest extends PackageTestCase
     #[DataProvider('invalidPurgeTimes')]
     public function test_it_refuses_a_purge_time_that_is_not_hh_mm(mixed $purgeTime): void
     {
-        config()->set('audit.purge.time', $purgeTime);
+        config()->set('audit.prune.time', $purgeTime);
         $this->app->forgetInstance(Schedule::class);
 
         $this->expectException(\InvalidArgumentException::class);
-        $this->expectExceptionMessage('audit.purge.time must be a time of day as HH:MM.');
+        $this->expectExceptionMessage('audit.prune.time must be a time of day as HH:MM.');
 
         $this->app->make(Schedule::class);
     }
@@ -60,7 +60,7 @@ final class PurgeScheduleConfigTest extends PackageTestCase
     public function test_it_accepts_the_edges_of_the_day(): void
     {
         foreach (['00:00' => '0 0 * * *', '23:59' => '59 23 * * *', '19:30' => '30 19 * * *'] as $purgeTime => $expression) {
-            config()->set('audit.purge.time', $purgeTime);
+            config()->set('audit.prune.time', $purgeTime);
             $this->app->forgetInstance(Schedule::class);
 
             $this->assertSame([$expression], $this->purgeExpressions());
@@ -70,7 +70,7 @@ final class PurgeScheduleConfigTest extends PackageTestCase
     protected function defineEnvironment($app): void
     {
         parent::defineEnvironment($app);
-        $app['config']->set('audit.purge.time', '04:15');
+        $app['config']->set('audit.prune.time', '04:15');
         $app['config']->set('audit.retention_days', 30);
     }
 

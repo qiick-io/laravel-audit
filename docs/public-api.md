@@ -72,9 +72,9 @@ Every key sits in `config/audit.php`, which documents each one:
 - `audit.retention_days`
 - `audit.security_log_names`
 - `audit.security_retention_days`
-- `audit.purge.schedule`
-- `audit.purge.time`
-- `audit.purge.chunk_size`
+- `audit.prune.schedule`
+- `audit.prune.time`
+- `audit.prune.chunk_size`
 - `audit.migrations.load` (env `AUDIT_MIGRATIONS_LOAD`)
 - `audit.columns`
 
@@ -109,7 +109,7 @@ the impersonating principal's public id, and erasure will clear it like
 
 ## Artisan commands
 
-- `audit:prune` (scheduled daily by the provider unless `audit.purge.schedule`
+- `audit:prune` (scheduled daily by the provider unless `audit.prune.schedule`
   is false). `--dry-run` counts what each of the two passes would delete and
   leaves every row untouched. Spatie's `activitylog:clean` stays available and
   goes through the same retention floors.
@@ -186,7 +186,7 @@ migration, never in place:
   `audit.security_retention_days`, default 730, never shorter) on `created_at`,
   the security logs named by `audit.security_log_names` (trimmed, lower case),
   `audit:prune` as the deleting command, scheduled daily by the package unless
-  `audit.purge.schedule` is false, `audit:prune --dry-run` as the read-only
+  `audit.prune.schedule` is false, `audit:prune --dry-run` as the read-only
   preview, and `activitylog:clean` bound to the same floors.
 - **Erasure and export interfaces.** `AuditEraser::erase()` with its named
   arguments and `DELETE` / `ANONYMISE` modes and the optional organisation

@@ -98,3 +98,10 @@ it('stops on the user agent length key renamed before 1.0', function (): void {
     expect(fn () => bootChecks()->assert())
         ->toThrow(RuntimeException::class, 'audit.user_agent_max was renamed to audit.user_agent_max_length: rename the key in config/audit.php.');
 });
+
+it('stops on the purge config block renamed to prune before 1.0', function (): void {
+    config()->set('audit.purge', ['schedule' => false]);
+
+    expect(fn () => bootChecks()->assert())
+        ->toThrow(RuntimeException::class, 'audit.purge was renamed to audit.prune: rename the block in config/audit.php.');
+});

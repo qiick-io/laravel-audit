@@ -61,7 +61,7 @@ return [
     'security_log_names' => ['auth', 'security', 'access', 'api-keys'],
     'security_retention_days' => 730,
 
-    'purge' => [
+    'prune' => [
         /*
          * Retention is a privacy obligation, so the provider schedules the
          * purge daily unless the product turns this off and schedules

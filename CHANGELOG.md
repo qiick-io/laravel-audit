@@ -40,8 +40,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking before the RC:** the retention command is renamed `audit:purge` →
   `audit:prune` (class `PurgeActivityLogCommand` → `PruneActivityLogCommand`),
   the fleet `prune` verb. No alias ships: a product that schedules or calls
-  `audit:purge` itself must switch to `audit:prune`. The `audit.purge.*`
-  config keys keep their names.
+  `audit:purge` itself must switch to `audit:prune`.
+- **Breaking before the RC:** the `audit.purge.*` config keys are renamed
+  `audit.prune.*` (`schedule`, `time`, `chunk_size`), so the config matches the
+  command. No alias: boot stops while a published config still has an
+  `audit.purge` block, instead of ignoring it.
 - `audit.migrations.load` reads `AUDIT_MIGRATIONS_LOAD` (default `true`).
 - **Breaking before the RC:** all 29/11 deprecated aliases and trait wrappers
   are removed. `AuditAnonymiserContract` is the one anonymiser contract and

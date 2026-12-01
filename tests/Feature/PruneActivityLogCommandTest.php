@@ -112,7 +112,7 @@ it('reads the floors and the security log name from the config', function (): vo
 });
 
 it('deletes in chunks and reports both passes', function (): void {
-    config()->set('audit.purge.chunk_size', 2);
+    config()->set('audit.prune.chunk_size', 2);
 
     foreach (range(1, 5) as $row) {
         insertActivityRow('default', 400);
@@ -170,13 +170,13 @@ it('refuses retention settings that would purge early or never', function (strin
     ['audit.security_log_names', ['auth', 7], 'audit.security_log_names must be a non-empty list of log names.'],
     ['audit.security_log_names', 'auth', 'audit.security_log_names must be a non-empty list of log names.'],
     ['audit.security_log_names', null, 'audit.security_log_names must be a non-empty list of log names.'],
-    ['audit.purge.chunk_size', 0, 'audit.purge.chunk_size must be a positive integer.'],
+    ['audit.prune.chunk_size', 0, 'audit.prune.chunk_size must be a positive integer.'],
 ]);
 
 it('accepts equal floors and the smallest values', function (): void {
     config()->set('audit.retention_days', 1);
     config()->set('audit.security_retention_days', 1);
-    config()->set('audit.purge.chunk_size', 1);
+    config()->set('audit.prune.chunk_size', 1);
     $old = insertActivityRow('auth', 2);
 
     $this->artisan('audit:prune')->assertSuccessful();

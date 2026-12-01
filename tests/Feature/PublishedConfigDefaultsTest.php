@@ -29,15 +29,15 @@ final class PublishedConfigDefaultsTest extends PackageTestCase
 
     public function test_a_missing_nested_key_takes_the_package_default(): void
     {
-        $this->assertTrue(config('audit.purge.schedule'));
-        $this->assertSame(1000, config('audit.purge.chunk_size'));
+        $this->assertTrue(config('audit.prune.schedule'));
+        $this->assertSame(1000, config('audit.prune.chunk_size'));
         $this->assertTrue(config('audit.migrations.load'));
         $this->assertSame('causer_id', config('audit.columns.causer_id'));
     }
 
     public function test_a_nested_key_the_product_set_is_kept(): void
     {
-        $this->assertSame('04:15', config('audit.purge.time'));
+        $this->assertSame('04:15', config('audit.prune.time'));
         $this->assertSame(['auth'], config('audit.security_log_names'));
     }
 
@@ -70,7 +70,7 @@ final class PublishedConfigDefaultsTest extends PackageTestCase
         $this->publishedPurge = ['schedule' => 'true'];
 
         $this->expectException(InvalidArgumentException::class);
-        $this->expectExceptionMessage('audit.purge.schedule must be true or false.');
+        $this->expectExceptionMessage('audit.prune.schedule must be true or false.');
 
         $this->refreshApplication();
     }
@@ -91,7 +91,7 @@ final class PublishedConfigDefaultsTest extends PackageTestCase
         $this->publishedMigrations = ['load' => false];
         $this->refreshApplication();
 
-        $this->assertFalse(config('audit.purge.schedule'));
+        $this->assertFalse(config('audit.prune.schedule'));
         $this->assertFalse(config('audit.migrations.load'));
     }
 
@@ -102,7 +102,7 @@ final class PublishedConfigDefaultsTest extends PackageTestCase
         // An older published file: whole blocks and nested keys are missing.
         $app['config']->set('audit', [
             'security_log_names' => ['auth'],
-            'purge' => $this->publishedPurge,
+            'prune' => $this->publishedPurge,
             'migrations' => $this->publishedMigrations,
             'columns' => $this->publishedColumns,
         ]);

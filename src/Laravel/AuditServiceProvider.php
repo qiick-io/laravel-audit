@@ -95,7 +95,7 @@ final class AuditServiceProvider extends ServiceProvider
         $config = $this->app->make('config');
         $packageDefaults = require __DIR__.'/../../config/audit.php';
 
-        foreach (['purge', 'migrations', 'columns'] as $block) {
+        foreach (['prune', 'migrations', 'columns'] as $block) {
             $configuredBlock = $config->get("audit.{$block}");
 
             if (! is_array($configuredBlock)) {
@@ -113,7 +113,7 @@ final class AuditServiceProvider extends ServiceProvider
 
         // A string 'true' would leave the purge unscheduled or the table
         // missing without a word: the switches take booleans only.
-        foreach (['audit.purge.schedule', 'audit.migrations.load'] as $switch) {
+        foreach (['audit.prune.schedule', 'audit.migrations.load'] as $switch) {
             if (! is_bool($config->get($switch))) {
                 throw new InvalidArgumentException("{$switch} must be true or false.");
             }
@@ -151,7 +151,7 @@ final class AuditServiceProvider extends ServiceProvider
     /**
      * Retention is a privacy obligation (design §10), so the purge does not
      * depend on a product remembering to schedule it: it runs daily unless
-     * the product turns `audit.purge.schedule` off and runs it itself.
+     * the product turns `audit.prune.schedule` off and runs it itself.
      */
     private function scheduleRetentionPurge(): void
     {
@@ -161,14 +161,14 @@ final class AuditServiceProvider extends ServiceProvider
         $this->commands([PruneActivityLogCommand::class, CheckAuditCommand::class]);
 
         $this->callAfterResolving(Schedule::class, function (Schedule $schedule) use ($config): void {
-            if ($config->get('audit.purge.schedule') !== true) {
+            if ($config->get('audit.prune.schedule') !== true) {
                 return;
             }
 
-            $purgeTime = $config->get('audit.purge.time');
+            $purgeTime = $config->get('audit.prune.time');
 
             if (! is_string($purgeTime) || preg_match('/\A([01]\d|2[0-3]):[0-5]\d\z/', $purgeTime) !== 1) {
-                throw new InvalidArgumentException('audit.purge.time must be a time of day as HH:MM.');
+                throw new InvalidArgumentException('audit.prune.time must be a time of day as HH:MM.');
             }
 
             // One run at a time across servers (needs a cache store with locks,
