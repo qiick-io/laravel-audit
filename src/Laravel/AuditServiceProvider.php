@@ -16,7 +16,7 @@ use Qiick\Audit\Actions\LogActivityAction;
 use Qiick\Audit\Anonymisation\ActivityAnonymiser;
 use Qiick\Audit\AuditContext;
 use Qiick\Audit\Console\Commands\CheckAuditCommand;
-use Qiick\Audit\Console\Commands\PurgeActivityLogCommand;
+use Qiick\Audit\Console\Commands\PruneActivityLogCommand;
 use Qiick\Audit\Contracts\AuditActorResolverContract;
 use Qiick\Audit\Contracts\AuditAnonymiserContract;
 use Qiick\Audit\Contracts\OrganisationResolverContract;
@@ -158,7 +158,7 @@ final class AuditServiceProvider extends ServiceProvider
         $config = $this->app->make('config');
         $config->set('activitylog.clean_after_days', $config->get('audit.retention_days'));
 
-        $this->commands([PurgeActivityLogCommand::class, CheckAuditCommand::class]);
+        $this->commands([PruneActivityLogCommand::class, CheckAuditCommand::class]);
 
         $this->callAfterResolving(Schedule::class, function (Schedule $schedule) use ($config): void {
             if ($config->get('audit.purge.schedule') !== true) {
@@ -173,7 +173,7 @@ final class AuditServiceProvider extends ServiceProvider
 
             // One run at a time across servers (needs a cache store with locks,
             // shared by the servers, as Laravel's scheduler always does).
-            $schedule->command(PurgeActivityLogCommand::class)
+            $schedule->command(PruneActivityLogCommand::class)
                 ->dailyAt($purgeTime)
                 ->timezone('UTC')
                 ->withoutOverlapping()

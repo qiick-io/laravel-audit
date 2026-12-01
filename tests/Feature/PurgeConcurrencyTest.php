@@ -93,7 +93,7 @@ it('never deletes a row that is no longer past its floor when the delete runs', 
 
 it('schedules the purge on one server and without overlapping runs', function (): void {
     $purgeEvent = collect(app(Schedule::class)->events())
-        ->first(fn (ScheduledEvent $event): bool => str_contains((string) $event->command, 'audit:purge'));
+        ->first(fn (ScheduledEvent $event): bool => str_contains((string) $event->command, 'audit:prune'));
 
     expect($purgeEvent)->not->toBeNull()
         ->and($purgeEvent->withoutOverlapping)->toBeTrue()

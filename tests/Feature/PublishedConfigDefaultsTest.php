@@ -45,7 +45,7 @@ final class PublishedConfigDefaultsTest extends PackageTestCase
     {
         $purgeEvents = array_filter(
             $this->app->make(Schedule::class)->events(),
-            fn (ScheduledEvent $event): bool => str_contains((string) $event->command, 'audit:purge'),
+            fn (ScheduledEvent $event): bool => str_contains((string) $event->command, 'audit:prune'),
         );
 
         $this->assertSame(['15 4 * * *'], array_values(array_map(fn (ScheduledEvent $event): string => $event->expression, $purgeEvents)));

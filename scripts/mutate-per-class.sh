@@ -25,7 +25,7 @@ CLASSES=(
   'Qiick\Audit\Laravel\AuditBootChecks'
   'Qiick\Audit\Services\RetentionPurgeService'
   'Qiick\Audit\Actions\CleanActivityLogAction'
-  'Qiick\Audit\Console\Commands\PurgeActivityLogCommand'
+  'Qiick\Audit\Console\Commands\PruneActivityLogCommand'
   'Qiick\Audit\Console\Commands\CheckAuditCommand'
   'Qiick\Audit\Anonymisation\ActivityAnonymiser'
   'Qiick\Audit\Data\ErasureSubjectData'

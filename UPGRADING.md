@@ -56,12 +56,30 @@ implements it must change with it.
 `config/audit.php`; boot stops while the old key is present. `aliases.php` is
 deleted and Composer no longer loads it.
 
+### `audit:purge` is now `audit:prune`
+
+The retention command takes the fleet `prune` verb. No alias ships, so
+`php artisan audit:purge` fails with "command not defined". The package
+schedule switches by itself; update any cron entry, deploy script or
+`$schedule->command('audit:purge')` in the product (only needed when
+`audit.purge.schedule` is false), and imports of
+`Qiick\Audit\Console\Commands\PurgeActivityLogCommand`, now
+`PruneActivityLogCommand`. The `audit.purge.*` config keys, the
+`--dry-run` option and the output are unchanged.
+
+### `AUDIT_MIGRATIONS_LOAD`
+
+`audit.migrations.load` now reads `AUDIT_MIGRATIONS_LOAD` (default `true`). A
+published `config/audit.php` keeps its literal; replace it with
+`env('AUDIT_MIGRATIONS_LOAD', true)` to switch it per environment. A value that
+is not a boolean still stops the boot.
+
 ### New in the RC
 
 - `Qiick\Audit\Export\AuditExporter` exposes the GDPR Art. 15 / 20 export of
   the same store erasure selects, read-only, with the same JSON shape described
   in `docs/public-api.md`.
-- `audit:purge --dry-run` previews both retention passes without deleting rows.
+- `audit:prune --dry-run` previews both retention passes without deleting rows.
 
 ## From 0.1.0-beta.1 to 0.1.0-beta.2
 
@@ -179,7 +197,7 @@ For excubia-app, signaculum-core and instituta-core (design §6.1). externa
    `{"value":null,"secret":true}` and internal digests and signing material
    are absent. Update any consumer of the beta export shape.
 8. `activitylog:clean` can be removed from the schedule: the package
-   schedules `audit:purge` daily (365 days, 730 for the security logs `auth`,
+   schedules `audit:prune` daily (365 days, 730 for the security logs `auth`,
    `security`, `access` and `api-keys`). If it
    stays, it goes through the same two floors. Product prune commands that
    delete activity rows (for example after 90 days) must go: no row may leave

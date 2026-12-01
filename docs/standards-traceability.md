@@ -19,7 +19,7 @@ A1–A14.
 | ASVS V8 (authorization), fleet core | tenant isolation of reads | `forOrganisation()` | A5: `ActivityScopesTest` |
 | Fleet core schema | no internal ids leave the database; UUID v7 `public_id` (RFC 9562) | `Activity` | A6: `AuditActorTest`, `AuditContextTest`, `IntegrationTest` |
 | GDPR Art. 17(1), 17(3)(b) and (e) | erase personal data, keep evidence under a legal obligation | `AuditEraser`, `ActivityAnonymiser` | A7, A8, A14, E1–E14: `ActivityAnonymiserTest`, `AuditEraserTest`, `tests/Erasure` |
-| GDPR Art. 5(1)(e), NIST SP 800-92 | bounded retention, enforced on every delete path | `RetentionPurgeService`, `audit:purge`, `CleanActivityLogAction` | `PurgeActivityLogCommandTest`, `PurgeScheduleConfigTest`, `CleanActivityLogActionTest`, `PurgeConcurrencyTest` |
+| GDPR Art. 5(1)(e), NIST SP 800-92 | bounded retention, enforced on every delete path | `RetentionPurgeService`, `audit:prune`, `CleanActivityLogAction` | `PruneActivityLogCommandTest`, `PurgeScheduleConfigTest`, `CleanActivityLogActionTest`, `PurgeConcurrencyTest` |
 | GDPR Art. 5(2), 25 | the log is append-only for the application | write-once model | `ActivityImmutabilityTest`, `ActivityWritesArchitectureTest` |
 | Fleet conventions F1, F2, F5, F9, F12 | nested config defaults, deploy check, `*Event` names, scheduled chunked purge, the standard package files | provider, `audit:check`, `Events\*Event`, `docs/` | `PublishedConfigDefaultsTest`, `AuditCheckCommandTest`, `NamingArchitectureTest`, `PublicApiTest` |
 

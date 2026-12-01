@@ -16,6 +16,18 @@ it('is registered by the test app', function (): void {
     expect(app()->getProviders(AuditServiceProvider::class))->toHaveCount(1);
 });
 
+it('reads the migration switch from AUDIT_MIGRATIONS_LOAD', function (): void {
+    putenv('AUDIT_MIGRATIONS_LOAD=false');
+
+    try {
+        $shippedConfig = require dirname(__DIR__, 2).'/config/audit.php';
+    } finally {
+        putenv('AUDIT_MIGRATIONS_LOAD');
+    }
+
+    expect($shippedConfig['migrations']['load'])->toBeFalse();
+});
+
 it('merges the package defaults under the audit key', function (): void {
     expect(config('audit.user_agent_max_length'))->toBe(512)
         ->and(config('audit.retention_days'))->toBe(365)

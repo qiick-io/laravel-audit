@@ -16,7 +16,7 @@ use Qiick\Audit\Models\Activity;
  * `audit.retention_days` and rows of the security logs
  * (`audit.security_log_names`) after `audit.security_retention_days`.
  *
- * Every deleting path goes through here (`audit:purge` and Spatie's
+ * Every deleting path goes through here (`audit:prune` and Spatie's
  * activitylog:clean through the package's clean action), so a caller asking
  * for a shorter age cannot purge below a floor. Each pass deletes in chunks
  * of `audit.purge.chunk_size` ids, read first because MySQL refuses a DELETE

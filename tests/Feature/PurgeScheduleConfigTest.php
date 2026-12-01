@@ -85,7 +85,7 @@ final class PurgeScheduleConfigTest extends PackageTestCase
     private function purgeExpressions(): array
     {
         return collect($this->app->make(Schedule::class)->events())
-            ->filter(fn (ScheduledEvent $event): bool => str_contains((string) $event->command, 'audit:purge'))
+            ->filter(fn (ScheduledEvent $event): bool => str_contains((string) $event->command, 'audit:prune'))
             ->map(fn (ScheduledEvent $event): string => $event->expression)
             ->values()
             ->all();
