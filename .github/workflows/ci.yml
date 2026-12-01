@@ -21,14 +21,12 @@ concurrency:
 
 jobs:
   # The shared PHP / Laravel matrix and database list (app-ui
-  # docs/package-matrix.md). spatie/laravel-activitylog v5 requires PHP 8.4,
-  # so this package excludes 8.3 (design §10, the one fleet exception).
+  # docs/package-matrix.md). Its PHP floor is 8.4 since app-ui#339, which
+  # spatie/laravel-activitylog v5 needs, so no PHP version is excluded.
   package-matrix:
-    # qiick-io/app-ui develop after #289 (database jobs on every non-docs PR)
-    uses: qiick-io/app-ui/.github/workflows/package-matrix.yml@94753d4fb73913f6b5a3a5d0a685357b70829391 # develop
+    uses: qiick-io/app-ui/.github/workflows/package-matrix.yml@2fa4ea698619ca1e51eb45a616e252af53d3dc45 # develop after #339
     with:
-      app-ui-ref: 94753d4fb73913f6b5a3a5d0a685357b70829391
-      exclude-php-versions: '["8.3"]'
+      app-ui-ref: 2fa4ea698619ca1e51eb45a616e252af53d3dc45
 
   tests:
     name: PHP ${{ matrix.php }} Laravel ${{ matrix.laravel }} ${{ matrix.dependency-version }}
