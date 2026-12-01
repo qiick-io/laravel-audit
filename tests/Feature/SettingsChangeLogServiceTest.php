@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Contracts\Auth\Guard;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Qiick\Audit\Contracts\AuditAnonymiserContract;
@@ -124,3 +126,59 @@ it('lets erasure scrub a user’s setting values, because the row is about them'
 
     expect(json_encode(Activity::query()->sole()->attribute_changes, JSON_THROW_ON_ERROR))->not->toContain('Ada');
 });
+
+it('gives no subject when the guard returns a user that is not a model, or has no user provider', function (Closure $configureGuard): void {
+    $user = AuthenticatableRecord::query()->create(['name' => 'Ada Lovelace']);
+    $configureGuard();
+
+    app(SettingsChangeRecorderContract::class)->record(settingChange(['scope' => 'user', 'scopeId' => (string) $user->getKey()]));
+
+    expect(Activity::query()->sole()->subject_id)->toBeNull();
+})->with([
+    'database provider' => function (): void {
+        config(['auth.providers.users' => ['driver' => 'database', 'table' => 'integer_keyed_records']]);
+        app('auth')->forgetGuards();
+    },
+    'custom guard' => function (): void {
+        // A guard with no getProvider(), as a token or API-key guard may be.
+        app('auth')->extend('settings-test', fn (): Guard => new class implements Guard
+        {
+            public function check(): bool
+            {
+                return false;
+            }
+
+            public function guest(): bool
+            {
+                return true;
+            }
+
+            public function user(): ?Authenticatable
+            {
+                return null;
+            }
+
+            public function id(): null
+            {
+                return null;
+            }
+
+            public function validate(array $credentials = []): bool
+            {
+                return false;
+            }
+
+            public function hasUser(): bool
+            {
+                return false;
+            }
+
+            public function setUser(Authenticatable $user): static
+            {
+                return $this;
+            }
+        });
+        config(['auth.guards.web' => ['driver' => 'settings-test']]);
+        app('auth')->forgetGuards();
+    },
+]);

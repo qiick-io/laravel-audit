@@ -80,12 +80,8 @@ final readonly class SettingsChangeLogService implements SettingsChangeRecorderC
     private function user(string $userKey): ?Model
     {
         $guard = $this->auth->guard();
-
-        if (! method_exists($guard, 'getProvider')) {
-            return null;
-        }
-
-        $provider = $guard->getProvider();
+        // A custom guard may have no user provider; then the row simply has no subject.
+        $provider = method_exists($guard, 'getProvider') ? $guard->getProvider() : null;
         $user = $provider instanceof UserProvider ? $provider->retrieveById($userKey) : null;
 
         return $user instanceof Model ? $user : null;
