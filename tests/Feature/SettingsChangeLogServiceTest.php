@@ -66,7 +66,8 @@ it('logs a change with its operation, old and new value and natural key', functi
         // MySQL stores JSON objects with their own key order, so the two sides are compared one by one.
         ->and($activity->attribute_changes?->get('attributes'))->toBe(['theme' => 'dark'])
         ->and($activity->attribute_changes?->get('old'))->toBe(['theme' => 'light'])
-        ->and($activity->properties?->toArray()['setting'])->toBe([
+        // toEqual: MySQL returns JSON object keys in its own order.
+        ->and($activity->properties?->toArray()['setting'])->toEqual([
             'scope' => 'instance', 'scope_id' => '', 'organisation_id' => null, 'group' => 'app',
             'key' => 'theme', 'revision' => 4, 'is_secret' => false,
         ])
