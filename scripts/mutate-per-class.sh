@@ -38,6 +38,7 @@ CLASSES=(
   'Qiick\Audit\Concerns\LogsActivityTrait'
   'Qiick\Audit\Relations\StringKeyedMorphMany'
   'Qiick\Audit\Services\ActivityLoggerService'
+  'Qiick\Audit\Enums\ActivityHashFormatEnum'
   'Qiick\Audit\Services\SecretAttributeFloorService'
   'Qiick\Audit\Actions\LogActivityAction'
   'Qiick\Audit\Laravel\AuditServiceProvider'

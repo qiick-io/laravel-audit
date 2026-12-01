@@ -53,6 +53,22 @@ it('refuses an api_key_created_by that is a bigint or empty (A6)', function (str
         ->toThrow(InvalidArgumentException::class, 'api_key_created_by must be the creator\'s public id, never an internal id.');
 })->with(['42', '0', '9223372036854775807', '', ' ']);
 
+it('keeps the acting and owning principals as lowercase public UUIDs', function (): void {
+    $actor = new AuditActorData(null, 'public_api', actorPrincipalPublicId: strtoupper(KEY_UUID), ownerPrincipalPublicId: strtoupper(CLIENT_UUID));
+
+    expect($actor->actorPrincipalPublicId)->toBe(KEY_UUID)
+        ->and($actor->ownerPrincipalPublicId)->toBe(CLIENT_UUID)
+        ->and((new AuditActorData(null, 'unattended'))->actorPrincipalPublicId)->toBeNull()
+        ->and((new AuditActorData(null, 'unattended'))->ownerPrincipalPublicId)->toBeNull();
+});
+
+it('refuses principals that are not public UUIDs', function (string $principalId): void {
+    expect(fn () => new AuditActorData(null, 'public_api', actorPrincipalPublicId: $principalId))
+        ->toThrow(InvalidArgumentException::class, 'actor_principal_public_id must be the principal\'s public UUID.')
+        ->and(fn () => new AuditActorData(null, 'public_api', ownerPrincipalPublicId: $principalId))
+        ->toThrow(InvalidArgumentException::class, 'owner_principal_public_id must be the principal\'s public UUID.');
+})->with(['42', '', 'agent-7', '00000000-0000-0000-0000-000000000000']);
+
 it('refuses an empty api_key_prefix', function (): void {
     expect(fn () => new AuditActorData(null, 'api_key', apiKeyPrefix: ''))
         ->toThrow(InvalidArgumentException::class, 'api_key_prefix must not be empty.');

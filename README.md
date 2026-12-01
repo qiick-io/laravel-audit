@@ -267,7 +267,10 @@ $report = app(AuditEraser::class)->erase(
 
 Both modes retain audit evidence and scrub the personal data. The report
 counts anonymised and kept rows, with separate counts for the subject and
-causer IDs retained in cleartext for `legal_obligation`. A repeat run reports
+causer IDs and the acting and owning principal UUIDs retained in cleartext
+for `legal_obligation`. A row under legal hold (`retain_until` in the future)
+is counted as kept and left unchanged until the hold passes; run the erasure
+again then. A repeat run reports
 `changed() === 0`. Set `dryRun: true` for a preview without writes or events.
 A report uses `legal_obligation` for the whole evidence store, including
 security logs. Log-specific retention periods still apply.
@@ -313,7 +316,9 @@ Audit erasure is one step of the product's Art. 17 erasure.
 
 - Rows where the user, one of their principals or one of their keys is the
   **causer or the subject**, or where one of their keys is the recorded
-  **API credential**. The eraser uses the alias and class name of
+  **API credential** or the **acting principal** (`actor_principal_public_id`).
+  Rows of an acting principal the person owns (`owner_principal_public_id`)
+  are linked like a key they created. The eraser uses the alias and class name of
   `auth.providers.users.model` for the user, and matches principal and key
   morphs by their supplied UUIDs. It honours `audit.columns` and confines a
   scoped run to the given `organisation_id`, excluding rows with no organisation.
@@ -370,6 +375,10 @@ hours, so a run still going after a day can meet the next one. A product
 that runs it itself sets `audit.prune.schedule` to `false`. Overlapping runs
 are safe anyway: the ids to delete are read from the write connection (never
 a replica that may lag) and each delete rechecks the cutoff.
+
+A row under legal hold (`retain_until`, UTC, set by the product on stored
+rows) is skipped until the hold has passed; a hold only lengthens retention.
+See "Legal hold" in `docs/reference-schema.md`.
 
 Spatie's `activitylog:clean` goes through the same two floors: the package
 sets `activitylog.actions.clean_log` to its own clean action, so

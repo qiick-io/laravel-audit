@@ -97,6 +97,12 @@ Written by the package on every row, never by callers (design §3.1): `ip`,
 `user_agent`, `actor_kind`, `api_key_id`, `api_key_prefix`,
 `api_key_created_by`, `oauth_client_id`, `impersonator_id`.
 
+The acting and owning principals are columns, not property keys:
+`AuditActorData` takes them as `actorPrincipalPublicId` and
+`ownerPrincipalPublicId` (public UUIDs, stored lower case) and the package
+writes them to `actor_principal_public_id` and `owner_principal_public_id`
+(`docs/reference-schema.md`, "Principal columns").
+
 `impersonator_id` is reserved for impersonation, which lands after 1.0: the
 package removes a caller's value and writes none yet. When it does, it will be
 the impersonating principal's public id, and erasure will clear it like
@@ -151,7 +157,8 @@ the impersonating principal's public id, and erasure will clear it like
   through their credential) with no other subject; it has every column of
   `docs/reference-schema.md` except `id`, in that document's order. When
   somebody else made the request behind an own row, that actor's data is
-  removed: `causer_id` is null and the reserved request-context properties
+  removed: `causer_id`, `actor_principal_public_id` and
+  `owner_principal_public_id` are null and the reserved request-context properties
   (`ip`, `ip_address`, `user_agent`, `api_key_id`, `api_key_prefix`,
   `api_key_created_by`, `oauth_client_id`, `impersonator_id`) are absent;
   `causer_type` and `actor_kind` stay. A row with `scope: reference` is one

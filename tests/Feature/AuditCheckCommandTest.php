@@ -42,7 +42,7 @@ it('fails when the activity_log table is missing', function (): void {
     Schema::drop('activity_log');
 
     $this->artisan('audit:check')
-        ->expectsOutput('The activity_log table is missing or lacks the columns id, public_id, log_name, description, event, subject_type, subject_id, causer_type, causer_id, organisation_id, attribute_changes, properties, schema_version, request_id, anonymised_at, created_at, updated_at.')
+        ->expectsOutput('The activity_log table is missing or lacks the columns id, public_id, log_name, description, event, subject_type, subject_id, causer_type, causer_id, organisation_id, attribute_changes, properties, schema_version, request_id, actor_principal_public_id, owner_principal_public_id, retain_until, anonymised_at, created_at, updated_at.')
         ->assertExitCode(1);
 });
 
@@ -50,7 +50,7 @@ it('fails when a configured morph column does not exist', function (): void {
     config()->set('audit.columns.subject_id', 'subject_ref');
 
     $this->artisan('audit:check')
-        ->expectsOutput('The activity_log table is missing or lacks the columns id, public_id, log_name, description, event, subject_type, subject_ref, causer_type, causer_id, organisation_id, attribute_changes, properties, schema_version, request_id, anonymised_at, created_at, updated_at.')
+        ->expectsOutput('The activity_log table is missing or lacks the columns id, public_id, log_name, description, event, subject_type, subject_ref, causer_type, causer_id, organisation_id, attribute_changes, properties, schema_version, request_id, actor_principal_public_id, owner_principal_public_id, retain_until, anonymised_at, created_at, updated_at.')
         ->assertExitCode(1);
 });
 

@@ -23,15 +23,19 @@ additive migrations, with `subject_ref` / `causer_ref` named in
 | `subject_id` | string(64) | yes | null | in `subject` | bigint, UUID and ULID keys, bound as strings |
 | `causer_type` | string(255) | yes | null | `causer` (`causer_type`, `causer_id`) | Morph class |
 | `causer_id` | string(64) | yes | null | in `causer` | As `subject_id` |
+| `actor_principal_public_id` | uuid | yes | null | index | The principal that acted (an AI agent, a service account, the person's own principal), lower case, from `AuditActorData`; never request input |
+| `owner_principal_public_id` | uuid | yes | null | index | The principal the actor acts for ("agent X on behalf of Y"), lower case, from `AuditActorData` |
 | `organisation_id` | uuid | yes | null | (`organisation_id`, `created_at`) | Tenant perimeter; never taken from `properties` |
 | `attribute_changes` | json | yes | null | — | Spatie v5; secret values stored as `[redacted]` |
 | `properties` | json | yes | null | — | Reserved keys written by the package (see `docs/public-api.md`) |
 | `schema_version` | unsignedSmallInteger | no | `1` | — | `1` current row format, `0` legacy externa row |
 | `request_id` | string(128) | yes | null | index | From Laravel's context `request_id` (http-basics accepts up to 128) |
 | `trace_id` | char(32) | yes | null | index | W3C Trace Context trace id (32 lowercase hex), as http-basics `idempotency_records.trace_id`; not written yet |
-| `content_hash` | char(64) | yes | null | index | Reserved for the hash chain (issue #34); null in 0.x |
-| `previous_hash` | char(64) | yes | null | index | Reserved for the hash chain (issue #34); null in 0.x |
+| `content_hash` | string(160) | yes | null | index | Reserved for the hash chain (issue #34), format-tagged (`sha256:v1:<hex>`); null in 0.x |
+| `previous_hash` | string(160) | yes | null | index | As `content_hash` |
+| `chain_key` | string(64) | yes | null | (`chain_key`, `id`) | Reserved: the chain a row belongs to, the organisation key; null = the instance chain; null in 0.x |
 | `batch_uuid` | uuid | yes | null | index | Reserved for batches (Spatie v5 dropped its own); null in 0.x |
+| `retain_until` | dateTime | yes | null | index | Legal hold (UTC): prune and erasure leave the row alone until then; null = no hold |
 | `anonymised_at` | dateTime | yes | null | — | Set by the anonymiser |
 | `created_at` | dateTime | no | — (written in UTC by the code) | index; (`log_name`, `created_at`), (`organisation_id`, `created_at`) | Retention and date filters scan it |
 | `updated_at` | dateTime | yes | null | — | |
@@ -44,8 +48,9 @@ additive migrations, with `subject_ref` / `causer_ref` named in
   `created_at` has no database default: the package writes it from PHP in UTC
   so a session time zone can never shift a retention cutoff.
 - Case-exact identifiers (`public_id`, morph types and ids,
+  `actor_principal_public_id`, `owner_principal_public_id`,
   `organisation_id`, `request_id`, `trace_id`, `content_hash`,
-  `previous_hash` and `batch_uuid`) use NO PAD binary collations on MySQL 8
+  `previous_hash`, `chain_key` and `batch_uuid`) use NO PAD binary collations on MySQL 8
   (`utf8mb4_0900_bin`) and MariaDB (`utf8mb4_nopad_bin`). SQLite and PostgreSQL
   compare these columns case-sensitively by default. A trailing space is part
   of the identifier, never a match for the value without it.
@@ -53,8 +58,12 @@ additive migrations, with `subject_ref` / `causer_ref` named in
   `activity_log_organisation_created_at`, `activity_log_log_name_created_at`,
   plus Laravel's default names for the single-column indexes and the
   `public_id` unique index. The hash-chain and batch lookups use
-  `activity_log_content_hash_index`, `activity_log_previous_hash_index` and
-  `activity_log_batch_uuid_index`.
+  `activity_log_content_hash_index`, `activity_log_previous_hash_index`,
+  `activity_log_chain_key_id` (the head of one chain) and
+  `activity_log_batch_uuid_index`; the principal and hold lookups use
+  `activity_log_actor_principal_public_id_index`,
+  `activity_log_owner_principal_public_id_index` and
+  `activity_log_retain_until_index`.
 - The internal bigint `id` is the tie-breaker after `created_at` for cursor
   pagination and hash-chain ordering. It is never serialised or exported, so
   two rows written in the same instant still have one stable order.
@@ -63,7 +72,7 @@ additive migrations, with `subject_ref` / `causer_ref` named in
 
 ### Reserved columns
 
-`trace_id`, `content_hash`, `previous_hash` and `batch_uuid` exist so the
+`trace_id`, `content_hash`, `previous_hash`, `chain_key` and `batch_uuid` exist so the
 features need no migration on the table frozen at 1.0. In 0.x they are
 always null, are never mass-assigned, and hold no personal data. Historical
 rows are never rewritten to fill them.
@@ -71,21 +80,57 @@ rows are never rewritten to fill them.
 Planned hash-chain algorithm (a placeholder, binding only once the feature
 lands):
 
-- `content_hash` = lowercase hex SHA-256 of `previous_hash` (empty for the
+- One chain per `chain_key`: the organisation key, or null for the
+  instance chain, so tenants never serialise each other's writes.
+- Every stored hash is tagged `<algorithm>:<version>:<lowercase hex>`
+  (`Qiick\Audit\Enums\ActivityHashFormatEnum`, today only `sha256:v1`).
+  A verifier recomputes each row with the format its own tag names, so rows
+  of an old and a new format verify side by side after a change of
+  algorithm or key. An unknown tag, an untagged or a malformed digest never
+  verifies (fail closed).
+- `content_hash` = the tagged SHA-256 of `previous_hash` (empty for the
   first row of a chain) followed by the canonical JSON (sorted keys, UTC
   `Y-m-d H:i:s` timestamps) of only the columns that never identify a
   person and that the package generates or the product code names:
   `public_id`, `log_name`, `event`, `subject_type`, `causer_type`,
-  `organisation_id`, `schema_version`, `batch_uuid`, `created_at`.
+  `organisation_id`, `schema_version`, `chain_key`, `batch_uuid`,
+  `created_at`.
 - `previous_hash` = the `content_hash` of the row before it in the chain.
-- Outside the hash: `subject_id` and `causer_id` (they point at a person),
+- Outside the hash: `subject_id`, `causer_id` and the two principal
+  columns (they point at a person), `retain_until` (a hold changes after
+  the write),
   `request_id` and `trace_id` (an inbound caller may choose them),
   `description`, `properties` and `attribute_changes` (personal data). A
   hash of any of them would be a pseudonymous trace of the person that
   erasure (design §5) cannot scrub without breaking the chain.
 
+### Principal columns
+
+`actor_principal_public_id` and `owner_principal_public_id` come only from
+the bound actor (`AuditActorData::$actorPrincipalPublicId` and
+`$ownerPrincipalPublicId`, set through `AuditContext::bindCredential()` or a
+product `AuditActorResolverContract`); a value a caller sets is replaced.
+Export and erasure select a person's rows through these two indexes, never
+by scanning JSON: a row their principal acted on is theirs like a row their
+API key acted on, and a row of a principal they own is linked like a key
+they created. Like the morph ids, the UUIDs stay in cleartext as evidence
+and the erasure report counts them (`legal_obligation`).
+
+### Legal hold
+
+`retain_until` (UTC) holds a row: `audit:prune` and Spatie's clean action
+skip it until the hold has passed (a hold only lengthens retention, it never
+shortens a floor), and erasure counts it as kept and leaves it unchanged.
+The package never writes it and clears a value set at write time, so a row
+is never born held; the product's legal-hold process sets it on stored rows
+with the query builder (`Activity::query()->whereKey($ids)->update(['retain_until' => …])`)
+and records the hold itself in the audit log. When a hold ends, run the
+erasure again for anyone erased meanwhile; otherwise the prune deletes the
+row once both hold and floor have passed.
+
 ### Value sets
 
+- `content_hash`, `previous_hash` format tags: `sha256:v1`.
 - `schema_version`: `0`, `1`; a value above `1` is a future additive format,
   and readers fail closed on values they do not know.
 - `properties.actor_kind`: `web_session`, `api_key`, `oauth_grant`,

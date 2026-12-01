@@ -13,7 +13,13 @@ names below, then run the deploy check.
 
 The `create_` migration changed in place: `content_hash`, `previous_hash` and
 `batch_uuid` are now indexed, and every case-exact identifier uses a NO PAD
-binary collation on MySQL 8 / MariaDB. `migrate` alone does nothing, because
+binary collation on MySQL 8 / MariaDB. The RC also adds the pre-1.0 schema
+headroom (decision 2026-12-01): `content_hash` and `previous_hash` become
+string(160) for format-tagged hashes (`sha256:v1:<hex>`), `chain_key`
+(string(64)) partitions the future chain per organisation,
+`actor_principal_public_id` and `owner_principal_public_id` (uuid, indexed)
+record "agent acting on behalf of", and `retain_until` (dateTime, indexed) is
+a per-row legal hold that `audit:prune` and erasure honour. `migrate` alone does nothing, because
 the migration is already recorded. In any beta environment, recreate the
 database and run `migrate` (and the seeders), or drop `activity_log`, delete
 the migration record and run `migrate`. Do not add an `alter_` migration: the
@@ -82,12 +88,31 @@ published `config/audit.php` keeps its literal; replace it with
 `env('AUDIT_MIGRATIONS_LOAD', true)` to switch it per environment. A value that
 is not a boolean still stops the boot.
 
+### Adopted tables (externa 1.x)
+
+A table the product owns (`audit.migrations.load` false) adds
+`actor_principal_public_id` and `owner_principal_public_id` (nullable uuid,
+indexed), `retain_until` (nullable dateTime, indexed) and `chain_key`
+(nullable string(64)) in its own additive migration, and widens
+`content_hash` / `previous_hash` to string(160) if it has them. Prune,
+erasure and export read the new columns, and `audit:check` fails until they
+exist.
+
 ### New in the RC
 
 - `Qiick\Audit\Export\AuditExporter` exposes the GDPR Art. 15 / 20 export of
   the same store erasure selects, read-only, with the same JSON shape described
   in `docs/public-api.md`.
 - `audit:prune --dry-run` previews both retention passes without deleting rows.
+- `AuditActorData` takes `actorPrincipalPublicId` and `ownerPrincipalPublicId`
+  (optional, public UUIDs); the attributor writes them to the new principal
+  columns. Export and erasure find a person's rows through them, and the
+  erasure report gains `cleartext:activity_log.actor_principal_public_id` and
+  `cleartext:activity_log.owner_principal_public_id` counts. An export row
+  gains `actor_principal_public_id`, `owner_principal_public_id`, `chain_key`
+  and `retain_until`.
+- Legal hold: set `retain_until` on stored rows to keep them from the prune
+  and from erasure until that instant (UTC). See `docs/reference-schema.md`.
 
 ## From 0.1.0-beta.1 to 0.1.0-beta.2
 

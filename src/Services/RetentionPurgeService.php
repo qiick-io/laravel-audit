@@ -24,6 +24,10 @@ use Qiick\Audit\Models\Activity;
  * prevents it, a manual run may not): every delete is idempotent and checks
  * the cutoff again, so the floors hold either way.
  *
+ * A legal hold (`retain_until`, UTC) only lengthens retention: a held row
+ * stays until the hold has passed and its floor has passed. Both the read
+ * and the delete check the hold, so a hold set during a purge is honoured.
+ *
  * @internal
  */
 final readonly class RetentionPurgeService
@@ -107,6 +111,7 @@ final readonly class RetentionPurgeService
                     ? $query->where(fn (Builder $logQuery) => $logQuery->whereNull('log_name')->orWhereNotIn('log_name', $this->securityLogNames))
                     : $query->where('log_name', $onlyLogName),
                 $now->copy()->subDays(max($minimumAgeInDays, $this->retentionDays)),
+                $now,
                 $isDryRun,
             );
         }
@@ -115,6 +120,7 @@ final readonly class RetentionPurgeService
             $deletedRows['security'] = $this->deleteOlderThan(
                 fn (Builder $query) => $query->whereIn('log_name', $onlyLogName === null ? $this->securityLogNames : [$onlyLogName]),
                 $now->copy()->subDays(max($minimumAgeInDays, $this->securityRetentionDays)),
+                $now,
                 $isDryRun,
             );
         }
@@ -125,12 +131,14 @@ final readonly class RetentionPurgeService
     /**
      * @param  callable(Builder): mixed  $scopeToLogs
      */
-    private function deleteOlderThan(callable $scopeToLogs, Carbon $cutoff, bool $isDryRun): int
+    private function deleteOlderThan(callable $scopeToLogs, Carbon $cutoff, Carbon $now, bool $isDryRun): int
     {
         $activityModel = Activity::newConfiguredModel();
         $connection = $activityModel->getConnection();
         $table = $activityModel->getTable();
         $storedCutoff = $activityModel->fromDateTime($cutoff);
+        $storedNow = $activityModel->fromDateTime($now);
+        $scopeToPastHolds = fn (Builder $holdQuery) => $holdQuery->whereNull('retain_until')->orWhere('retain_until', '<=', $storedNow);
         $deletedRows = 0;
         $lastId = null;
 
@@ -138,7 +146,7 @@ final readonly class RetentionPurgeService
             // From the writer: a lagging read replica could keep returning rows
             // already deleted. Starting after the last id also stops a repeatable
             // read snapshot from re-reading rows another session deleted.
-            $query = $connection->table($table)->useWritePdo()->where('created_at', '<', $storedCutoff);
+            $query = $connection->table($table)->useWritePdo()->where('created_at', '<', $storedCutoff)->where($scopeToPastHolds);
             $scopeToLogs($query);
             $ids = $query->when($lastId !== null, fn (Builder $chunkQuery) => $chunkQuery->where('id', '>', $lastId))
                 ->orderBy('id')->limit($this->chunkSize)->pluck('id')->all();
@@ -155,6 +163,7 @@ final readonly class RetentionPurgeService
                     $deletedRows += $connection->table($table)
                         ->whereIn('id', $ids)
                         ->where('created_at', '<', $storedCutoff)
+                        ->where($scopeToPastHolds)
                         ->delete();
                 }
             }

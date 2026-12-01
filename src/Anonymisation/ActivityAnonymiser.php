@@ -35,8 +35,12 @@ use UnexpectedValueException;
  *   match, or the value becomes the tombstone;
  * - `anonymised_at` is set.
  *
+ * A row under legal hold (`retain_until` still ahead, UTC) is counted as
+ * kept and left unchanged: erasure runs again after the hold, or the
+ * retention prune deletes the row once hold and floor have passed.
+ *
  * It never deletes a row and never changes the event, the log, the
- * timestamps or the morphs (A8). It never throws on stored JSON or free text.
+ * timestamps, the morphs or the principal columns (A8). It never throws on stored JSON or free text.
  * It is idempotent: a row whose content does not change and that is already
  * marked is skipped. Rows are read lazily in chunks by id, inside one
  * transaction.
@@ -102,6 +106,8 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
             $table => self::storeCounts($counts['anonymised'], $counts['kept']),
             'cleartext:'.$table.'.'.Activity::idColumn('subject_id') => self::storeCounts(0, $counts['subjectIds']),
             'cleartext:'.$table.'.'.Activity::idColumn('causer_id') => self::storeCounts(0, $counts['causerIds']),
+            'cleartext:'.$table.'.actor_principal_public_id' => self::storeCounts(0, $counts['actorPrincipalIds']),
+            'cleartext:'.$table.'.owner_principal_public_id' => self::storeCounts(0, $counts['ownerPrincipalIds']),
         ]);
     }
 
@@ -152,7 +158,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
      * avoid InnoDB range locks during the candidate scan at REPEATABLE READ.
      *
      * @param  list<string>  $publicIds  Empty for the original anonymiser API.
-     * @return array{anonymised: int, kept: int, subjectIds: int, causerIds: int}
+     * @return array{anonymised: int, kept: int, subjectIds: int, causerIds: int, actorPrincipalIds: int, ownerPrincipalIds: int}
      */
     private function scrubRows(
         Activity $activityModel,
@@ -170,7 +176,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         // identifierForms() sorts scrub tokens; identifier order itself does not matter.
         $identifiers = $subject->identifiers;
         $query = $this->candidateQuery($activityModel, $subject, $publicIds, $organisationId);
-        $counts = ['anonymised' => 0, 'kept' => 0, 'subjectIds' => 0, 'causerIds' => 0];
+        $counts = ['anonymised' => 0, 'kept' => 0, 'subjectIds' => 0, 'causerIds' => 0, 'actorPrincipalIds' => 0, 'ownerPrincipalIds' => 0];
 
         // Unlocked, chunked scan by id: decide ownership from the page row, then
         // lock and recheck only eligible ids. Locking every properties-bearing
@@ -191,10 +197,9 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
                 continue;
             }
 
-            $counts['anonymised'] += $rowCounts['anonymised'];
-            $counts['kept'] += $rowCounts['kept'];
-            $counts['subjectIds'] += $rowCounts['subjectIds'];
-            $counts['causerIds'] += $rowCounts['causerIds'];
+            foreach ($rowCounts as $countName => $rowCount) {
+                $counts[$countName] += $rowCount;
+            }
         }
 
         return $counts;
@@ -202,7 +207,8 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
 
     /**
      * Rows that can belong to the person: their morph refs, their public ids
-     * in either id column, or any row with properties that may hold one.
+     * in either id column or either principal column (by index), or any row
+     * with properties that may hold one.
      * Ownership is decided in PHP after propertiesMap(), never with a LIKE on
      * raw JSON: an escaped key (`api_key_\u0069d`) would defeat the filter.
      *
@@ -218,7 +224,11 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         $causerIdColumn = Activity::idColumn('causer_id');
         $query = $activityModel->getConnection()
             ->table($activityModel->getTable())
-            ->select(['id', 'description', 'properties', 'attribute_changes', 'anonymised_at', 'subject_type', 'causer_type', $subjectIdColumn, $causerIdColumn])
+            ->select([
+                'id', 'description', 'properties', 'attribute_changes', 'anonymised_at', 'retain_until',
+                'subject_type', 'causer_type', $subjectIdColumn, $causerIdColumn,
+                'actor_principal_public_id', 'owner_principal_public_id',
+            ])
             ->where(function (Builder $query) use ($subject, $subjectIdColumn, $causerIdColumn, $publicIds): void {
                 foreach ($subject->refs as $ref) {
                     $query
@@ -236,6 +246,11 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
                     foreach ([$subjectIdColumn, $causerIdColumn] as $selector) {
                         $query->orWhereIn(new LowercaseAuditColumnExpression($selector), $publicIds);
                     }
+
+                    // Written lower-cased by the attributor, so the plain
+                    // indexed lookup is exact.
+                    $query->orWhereIn('actor_principal_public_id', $publicIds)
+                        ->orWhereIn('owner_principal_public_id', $publicIds);
 
                     $query->orWhereNotNull('properties');
                 }
@@ -255,7 +270,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
      * @param  list<string>  $publicIds
      * @param  list<string>  $personalKeys
      * @param  list<string>  $identifiers
-     * @return array{anonymised: int, kept: int, subjectIds: int, causerIds: int}|null
+     * @return array{anonymised: int, kept: int, subjectIds: int, causerIds: int, actorPrincipalIds: int, ownerPrincipalIds: int}|null
      */
     private function scrubCandidate(
         Activity $activityModel,
@@ -303,7 +318,15 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
             'kept' => 1,
             'subjectIds' => $hasSubjectRef ? 1 : 0,
             'causerIds' => $hasCauserRef ? 1 : 0,
+            'actorPrincipalIds' => self::hasPublicId($row->actor_principal_public_id, $publicIds) ? 1 : 0,
+            'ownerPrincipalIds' => self::hasPublicId($row->owner_principal_public_id, $publicIds) ? 1 : 0,
         ];
+
+        // Legal hold: the evidence stays exactly as it is until the hold
+        // passes. Read from the locked row, so a hold set meanwhile counts.
+        if ($row->retain_until !== null && Carbon::parse(self::stringColumn($row, 'retain_until'), 'UTC')->isAfter(Carbon::now('UTC'))) {
+            return $counts;
+        }
 
         // A row the person only caused about another subject is evidence
         // about that subject: `properties` (the request's context) lose
@@ -377,8 +400,13 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         // collation can return broader morph matches.
         $hasMorph = $publicIds === [] || $hasSubjectRef || $hasCauserRef;
         $propertiesMap = self::propertiesMap($propertiesRaw);
-        $hasCredential = self::hasPublicId($propertiesMap['api_key_id'] ?? null, $publicIds);
-        $hasCreator = self::hasPublicId($propertiesMap['api_key_created_by'] ?? null, $publicIds);
+        // Acting through one of the person's principals (their agent, their
+        // own principal) is acting through a credential they hold; owning
+        // the principal that acted is like having created its key.
+        $hasCredential = self::hasPublicId($propertiesMap['api_key_id'] ?? null, $publicIds)
+            || self::hasPublicId($row->actor_principal_public_id ?? null, $publicIds);
+        $hasCreator = self::hasPublicId($propertiesMap['api_key_created_by'] ?? null, $publicIds)
+            || self::hasPublicId($row->owner_principal_public_id ?? null, $publicIds);
         $isOwnActivity = $hasMorph || $hasCredential;
 
         if (! $isOwnActivity && ! $hasCreator) {

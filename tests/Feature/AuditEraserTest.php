@@ -96,6 +96,8 @@ it('reports exactly which evidence it touched and which cleartext references it 
             'activity_log' => ['deleted' => 0, 'anonymised' => 4, 'kept' => 4, 'reason' => 'legal_obligation'],
             'cleartext:activity_log.subject_id' => ['deleted' => 0, 'anonymised' => 0, 'kept' => 2, 'reason' => 'legal_obligation'],
             'cleartext:activity_log.causer_id' => ['deleted' => 0, 'anonymised' => 0, 'kept' => 3, 'reason' => 'legal_obligation'],
+            'cleartext:activity_log.actor_principal_public_id' => ['deleted' => 0, 'anonymised' => 0, 'kept' => 0, 'reason' => null],
+            'cleartext:activity_log.owner_principal_public_id' => ['deleted' => 0, 'anonymised' => 0, 'kept' => 0, 'reason' => null],
         ])
         ->and(DB::table('activity_log')->whereNotNull('anonymised_at')->orderBy('id')->pluck('id')->all())->toBe([$historical, $current, $principalOnly, $subjectOnly])
         ->and(DB::table('activity_log')->where('id', $historical)->value('description'))->toBe('erased used erased')
@@ -432,4 +434,32 @@ it('reports deleted and anonymised counts together', function (): void {
     ]);
 
     expect($report->changed())->toBe(11);
+});
+
+it('finds the person\'s rows by the principal columns and reports the principal ids it kept', function (): void {
+    $userId = '420000';
+    $publicId = (string) Str::uuid();
+    $agentPrincipal = '0193a3b0-7c1d-7000-8000-00000000a6e7';
+    $actedThroughAgent = seedFleetActivity([
+        'actor_principal_public_id' => $agentPrincipal,
+        'description' => 'Ada Lovelace asked the agent',
+    ]);
+    $ownedAgent = seedFleetActivity([
+        'actor_principal_public_id' => '0193a3b0-7c1d-7000-8000-0000000000b0',
+        'owner_principal_public_id' => strtolower($publicId),
+        'description' => 'Ada Lovelace agent ran',
+    ]);
+    $unrelated = seedFleetActivity([
+        'actor_principal_public_id' => '0193a3b0-7c1d-7000-8000-0000000000b0',
+        'description' => 'Ada Lovelace is only named',
+    ]);
+
+    $report = app(AuditEraser::class)->erase($userId, strtoupper($publicId), AuditEraser::ANONYMISE, [strtoupper($agentPrincipal)], ['Ada Lovelace']);
+
+    expect($report->stores['cleartext:activity_log.actor_principal_public_id'])->toBe(['deleted' => 0, 'anonymised' => 0, 'kept' => 1, 'reason' => 'legal_obligation'])
+        ->and($report->stores['cleartext:activity_log.owner_principal_public_id'])->toBe(['deleted' => 0, 'anonymised' => 0, 'kept' => 1, 'reason' => 'legal_obligation'])
+        ->and(DB::table('activity_log')->where('id', $actedThroughAgent)->first(['description', 'actor_principal_public_id']))
+        ->toEqual((object) ['description' => 'erased asked the agent', 'actor_principal_public_id' => $agentPrincipal])
+        ->and(DB::table('activity_log')->where('id', $ownedAgent)->value('description'))->toBe('erased agent ran')
+        ->and(DB::table('activity_log')->where('id', $unrelated)->value('description'))->toBe('Ada Lovelace is only named');
 });

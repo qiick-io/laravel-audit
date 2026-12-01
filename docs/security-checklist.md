@@ -23,5 +23,9 @@ The risks of the design (`projects/qiick/packages/laravel-audit-design.md`
 Retention (design §10): `tests/Feature/PruneActivityLogCommandTest.php`,
 `tests/Feature/PurgeScheduleConfigTest.php`,
 `tests/Feature/CleanActivityLogActionTest.php` (Spatie's `activitylog:clean`
-honours both floors). Write-once rows: `tests/Feature/ActivityImmutabilityTest.php`,
+honours both floors). Legal hold (`retain_until`) in prune and erasure,
+including a hold set mid-run: `tests/Feature/LegalHoldTest.php`. Forged
+principal columns and hold at write time: `tests/Feature/AttributionTest.php`,
+`tests/Feature/LogActivityActionTest.php`. Hash format tags fail closed:
+`tests/Unit/ActivityHashFormatEnumTest.php`. Write-once rows: `tests/Feature/ActivityImmutabilityTest.php`,
 `tests/Arch/ActivityWritesArchitectureTest.php`.

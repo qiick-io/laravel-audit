@@ -118,6 +118,7 @@ it('reads the ids to delete from the write connection, so a stale replica cannot
             $table->id();
             $table->string('log_name')->nullable();
             $table->dateTime('created_at');
+            $table->dateTime('retain_until')->nullable();
         });
     }
 

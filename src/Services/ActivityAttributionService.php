@@ -27,6 +27,7 @@ use Qiick\Audit\Models\Activity;
  * - a credential's owner principal replaces the caller's causer. Otherwise an
  *   explicit causedBy() / causedByAnonymous() stands, so an admin stopping an
  *   impersonation is recorded as the causer, not the impersonated user;
+ * - the acting and owning principals come from the actor resolver only;
  * - the organisation comes from an explicit stamp or the product resolver,
  *   never from properties, and is always a UUID;
  * - the request id comes from the `request_id` key of Laravel's context (the
@@ -57,6 +58,8 @@ final class ActivityAttributionService
 
         $activity->properties = $this->propertiesWithAttribution($activity->properties, $actor);
         $activity->organisation_id = $this->organisationId($activity);
+        $activity->actor_principal_public_id = $actor->actorPrincipalPublicId;
+        $activity->owner_principal_public_id = $actor->ownerPrincipalPublicId;
         $activity->request_id = $this->requestId();
     }
 

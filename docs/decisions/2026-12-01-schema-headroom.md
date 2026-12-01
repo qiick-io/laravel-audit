@@ -1,0 +1,32 @@
+# 2026-12-01: Schema headroom on activity_log before the RC
+
+**Context.** `activity_log` is the largest table of every product and is
+frozen at 1.0. Three independent schema reviews (2026-12-01) agreed that a
+few columns cost nothing now but would need an ALTER on that table later:
+per-row retention, an algorithm tag on the hashes, a per-tenant chain, and
+typed attribution for AI agents acting on behalf of a person.
+
+**Decision** (coordinator synthesis, 2026-12-01):
+
+1. **`retain_until`** (nullable dateTime, UTC, indexed) is a legal hold. A
+   hold only lengthens retention: the prune deletes a row only once its
+   floor and its hold have passed. Erasure leaves a held row unchanged and
+   counts it as kept (GDPR Art. 17(3)(e)). The package never sets it and
+   clears a value set at write time; the product's hold process sets it on
+   stored rows.
+2. **Hashes** are string(160) and tagged `<algorithm>:<version>:<hex>`
+   (`sha256:v1`). A verifier recomputes each row in the format its own tag
+   names, so formats coexist in one chain; an unknown, untagged or malformed
+   hash fails closed. Same shape as mcp-oauth #104.
+3. **`chain_key`** (nullable string(64)) partitions the chain by
+   organisation; null is the instance chain. A global chain would serialise
+   every tenant's writes, and the nullable column keeps the global choice
+   open without a migration.
+4. **`actor_principal_public_id`** and **`owner_principal_public_id`**
+   (nullable uuid, indexed) come only from the bound actor. Erasure and
+   export match them by index: acting through a principal counts like acting
+   through a key, owning the acting principal like having created the key.
+   The UUIDs stay in cleartext as evidence, like the morph ids.
+
+**Rejected.** A `hash_version` column (the tag carries it), a general
+legal-hold state machine on rows, soft deletes, and a surface/channel column.

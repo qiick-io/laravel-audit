@@ -10,6 +10,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Pre-1.0 schema headroom on `activity_log` (decision
+  `docs/decisions/2026-12-01-schema-headroom.md`), so these features need no
+  ALTER on the table frozen at 1.0:
+  - `retain_until`, a per-row legal hold (nullable UTC dateTime, indexed):
+    `audit:prune` and Spatie's clean action skip a held row until the hold
+    has passed, and erasure counts it as kept and leaves it unchanged. A
+    value set at write time is cleared.
+  - `actor_principal_public_id` and `owner_principal_public_id` (nullable
+    uuid, indexed), written from the new `AuditActorData`
+    `actorPrincipalPublicId` / `ownerPrincipalPublicId` for "agent acting on
+    behalf of" and ownership. Export and erasure select a person's rows
+    through these indexes; the erasure report counts the UUIDs kept.
+  - `chain_key` (nullable string(64), index (`chain_key`, `id`)), reserved
+    for a hash chain per organisation (null = the instance chain).
+  - `Qiick\Audit\Enums\ActivityHashFormatEnum` (`@internal`): the
+    `sha256:v1:<hex>` tag of the reserved hashes; rows of every known format
+    verify side by side and an unknown or untagged hash fails closed.
+
 - `blank_line_before_statement` in `pint.json`, so the fleet blank-line rule
   is enforced by the formatter instead of being left to review.
 - `Qiick\Audit\Export\AuditExporter`, the fleet F37 GDPR Art. 15 / 20 export of
@@ -36,6 +54,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   documented as the tie-breaker for cursor pagination and hash ordering.
 
 ### Changed
+
+- **Breaking before the RC:** `content_hash` and `previous_hash` are
+  string(160) instead of char(64), for format-tagged hashes, and
+  `audit:check` requires the new columns. Recreate beta databases
+  (`UPGRADING.md`).
 
 - **Breaking before the RC:** the retention command is renamed `audit:purge` →
   `audit:prune` (class `PurgeActivityLogCommand` → `PruneActivityLogCommand`),

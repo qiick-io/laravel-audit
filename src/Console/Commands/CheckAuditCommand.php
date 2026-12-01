@@ -40,6 +40,7 @@ final class CheckAuditCommand extends Command
                 'id', 'public_id', 'log_name', 'description', 'event',
                 'subject_type', Activity::idColumn('subject_id'), 'causer_type', Activity::idColumn('causer_id'),
                 'organisation_id', 'attribute_changes', 'properties', 'schema_version', 'request_id',
+                'actor_principal_public_id', 'owner_principal_public_id', 'retain_until',
                 'anonymised_at', 'created_at', 'updated_at',
             ];
         } catch (InvalidArgumentException $invalidConfiguration) {

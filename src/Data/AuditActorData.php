@@ -16,6 +16,11 @@ use InvalidArgumentException;
  * ids only: `apiKeyId` and `oauthClientId` are UUIDs and `apiKeyCreatedBy` is
  * the creator's public id, never an internal bigint.
  *
+ * `actorPrincipalPublicId` is the principal that acted (an AI agent, a
+ * service account, the person's own principal) and `ownerPrincipalPublicId`
+ * the principal it acts for, so "everything agent X did for Y" and erasure
+ * of Y read two indexed columns instead of JSON. Both are public UUIDs.
+ *
  * @api
  */
 final readonly class AuditActorData
@@ -27,6 +32,10 @@ final readonly class AuditActorData
 
     public ?string $oauthClientId;
 
+    public ?string $actorPrincipalPublicId;
+
+    public ?string $ownerPrincipalPublicId;
+
     public function __construct(
         public ?Model $causer,
         public string $actorKind,
@@ -34,6 +43,8 @@ final readonly class AuditActorData
         public ?string $apiKeyPrefix = null,
         public ?string $apiKeyCreatedBy = null,
         ?string $oauthClientId = null,
+        ?string $actorPrincipalPublicId = null,
+        ?string $ownerPrincipalPublicId = null,
     ) {
         if (! in_array($actorKind, self::actorKinds(), true)) {
             throw new InvalidArgumentException("Unknown actor kind [{$actorKind}].");
@@ -49,6 +60,8 @@ final readonly class AuditActorData
 
         $this->apiKeyId = self::publicUuid($apiKeyId, 'api_key_id must be the key\'s public UUID.');
         $this->oauthClientId = self::publicUuid($oauthClientId, 'oauth_client_id must be the client\'s UUID.');
+        $this->actorPrincipalPublicId = self::publicUuid($actorPrincipalPublicId, 'actor_principal_public_id must be the principal\'s public UUID.');
+        $this->ownerPrincipalPublicId = self::publicUuid($ownerPrincipalPublicId, 'owner_principal_public_id must be the principal\'s public UUID.');
     }
 
     /**

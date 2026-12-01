@@ -19,10 +19,17 @@ use Illuminate\Support\Facades\Schema;
  * - request_id (up to 128 characters) for correlation and anonymised_at for provable erasure;
  * - trace_id, the W3C Trace Context trace id (32 lowercase hex characters),
  *   as qiick/laravel-http-basics stores it in idempotency_records.trace_id;
- * - content_hash, previous_hash and batch_uuid, reserved for the hash chain
- *   and for batches (issue #34): always null in 0.x, added now so the
- *   features need no migration on the table frozen at 1.0, and indexed for
- *   the planned lookups;
+ * - content_hash, previous_hash, chain_key and batch_uuid, reserved for the
+ *   hash chain and for batches (issue #34): always null in 0.x, added now so
+ *   the features need no migration on the table frozen at 1.0, and indexed
+ *   for the planned lookups. The hashes are string(160) with a format tag
+ *   (`sha256:v1:<hex>`), so a new algorithm or key sits beside the old one;
+ *   chain_key partitions the chain per organisation (null = the instance);
+ * - actor_principal_public_id and owner_principal_public_id: the principal
+ *   that acted (an agent, a key) and the principal it acts for, indexed so
+ *   export and erasure find a person's rows without scanning JSON;
+ * - retain_until, a per-row legal hold: prune and erasure leave a row alone
+ *   until it passes;
  * - NO PAD binary collations for case-exact identifiers on MySQL and MariaDB,
  *   so `Ada` and `Ada ` are different people and no Unicode folding can merge
  *   identifiers from two tenants;
@@ -74,10 +81,15 @@ return new class extends Migration
             // 128: qiick/laravel-http-basics accepts request ids of up to 128 characters.
             $binary($table->string('request_id', 128)->nullable())->index();
             $binary($table->char('trace_id', 32)->nullable())->index();
-            // SHA-256 as 64 hex characters; the planned algorithm is in docs/reference-schema.md.
-            $binary($table->char('content_hash', 64)->nullable())->index();
-            $binary($table->char('previous_hash', 64)->nullable())->index();
+            $binary($table->uuid('actor_principal_public_id')->nullable())->index();
+            $binary($table->uuid('owner_principal_public_id')->nullable())->index();
+            // `<algorithm>:<version>:<hex>` (ActivityHashFormatEnum); 160 leaves room
+            // for a longer digest. The planned algorithm is in docs/reference-schema.md.
+            $binary($table->string('content_hash', 160)->nullable())->index();
+            $binary($table->string('previous_hash', 160)->nullable())->index();
+            $binary($table->string('chain_key', 64)->nullable());
             $binary($table->uuid('batch_uuid')->nullable())->index();
+            $table->dateTime('retain_until')->nullable()->index();
             $table->dateTime('anonymised_at')->nullable();
             // No database default: CURRENT_TIMESTAMP follows the session time zone,
             // while the package writes created_at in UTC itself.
@@ -89,6 +101,8 @@ return new class extends Migration
             // also serves its first column alone.
             $table->index(['organisation_id', 'created_at'], 'activity_log_organisation_created_at');
             $table->index(['log_name', 'created_at'], 'activity_log_log_name_created_at');
+            // The head of one chain: its newest row by id.
+            $table->index(['chain_key', 'id'], 'activity_log_chain_key_id');
         });
     }
 
