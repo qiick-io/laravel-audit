@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Qiick\Audit\Anonymisation;
 
+use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Carbon;
 use InvalidArgumentException;
@@ -14,6 +15,7 @@ use Qiick\Audit\Data\ErasureSubjectData;
 use Qiick\Audit\Erasure\ErasureReport;
 use Qiick\Audit\Events\ActivityAnonymisedEvent;
 use Qiick\Audit\Models\Activity;
+use Qiick\Audit\Services\ActivityChainService;
 use Qiick\Audit\Services\AuditCommitService;
 use Qiick\Audit\Services\SecretAttributeFloorService;
 use RuntimeException;
@@ -177,6 +179,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         $identifiers = $subject->identifiers;
         $query = $this->candidateQuery($activityModel, $subject, $publicIds, $organisationId);
         $counts = ['anonymised' => 0, 'kept' => 0, 'subjectIds' => 0, 'causerIds' => 0, 'actorPrincipalIds' => 0, 'ownerPrincipalIds' => 0];
+        $anonymisedPublicIds = [];
 
         // Unlocked, chunked scan by id: decide ownership from the page row, then
         // lock and recheck only eligible ids. Locking every properties-bearing
@@ -200,6 +203,16 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
             foreach ($rowCounts as $countName => $rowCount) {
                 $counts[$countName] += $rowCount;
             }
+
+            if ($rowCounts['anonymised'] === 1 && is_string($scanned->public_id)) {
+                $anonymisedPublicIds[] = $scanned->public_id;
+            }
+        }
+
+        // The erasure is evidence too: the chain records which rows lost
+        // their personal salt, so audit:verify can tell erasure from tampering.
+        if (! $isDryRun && $anonymisedPublicIds !== []) {
+            ActivityChainService::recordErasure($activityModel->getConnection(), $activityModel->getTable(), app(ConfigRepository::class), $anonymisedPublicIds);
         }
 
         return $counts;
@@ -225,7 +238,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         $query = $activityModel->getConnection()
             ->table($activityModel->getTable())
             ->select([
-                'id', 'description', 'properties', 'attribute_changes', 'anonymised_at', 'retain_until',
+                'id', 'public_id', 'description', 'properties', 'attribute_changes', 'anonymised_at', 'retain_until',
                 'subject_type', 'causer_type', $subjectIdColumn, $causerIdColumn,
                 'actor_principal_public_id', 'owner_principal_public_id',
             ])
@@ -362,6 +375,9 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
 
         if (! $isDryRun) {
             $updates['anonymised_at'] = $activityModel->fromDateTime(Carbon::now('UTC'));
+            // Crypto-shredding: without its salt the sealed personal digest
+            // can no longer confirm a guess about the scrubbed values.
+            $updates['personal_salt'] = null;
             $activityModel->getConnection()->table($activityModel->getTable())->where('id', $row->id)->update($updates);
         }
 
@@ -382,7 +398,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
      * "another subject".
      *
      * @param  list<string>  $publicIds
-     * @return array{hasSubjectRef: bool, hasCauserRef: bool, hasCredential: bool, hasCreator: bool, isOwnActivity: bool, isCauserOnly: bool}|null
+     * @return array{hasSubjectRef: bool, hasCauserRef: bool, hasCredential: bool, hasActingPrincipal: bool, hasCreator: bool, isOwnActivity: bool, isCauserOnly: bool}|null
      *
      * @internal
      */
@@ -400,13 +416,17 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         // collation can return broader morph matches.
         $hasMorph = $publicIds === [] || $hasSubjectRef || $hasCauserRef;
         $propertiesMap = self::propertiesMap($propertiesRaw);
-        // Acting through one of the person's principals (their agent, their
-        // own principal) is acting through a credential they hold; owning
-        // the principal that acted is like having created its key.
-        $hasCredential = self::hasPublicId($propertiesMap['api_key_id'] ?? null, $publicIds)
-            || self::hasPublicId($row->actor_principal_public_id ?? null, $publicIds);
-        $hasCreator = self::hasPublicId($propertiesMap['api_key_created_by'] ?? null, $publicIds)
-            || self::hasPublicId($row->owner_principal_public_id ?? null, $publicIds);
+        // A delegated row belongs to the principal it was done for: an agent
+        // several people share acts for one owner at a time, so matching the
+        // agent alone would hand one owner's row to another. Only a row with
+        // no owner falls back to the acting principal. Acting through one's
+        // principal counts as acting through a credential one holds.
+        $ownerPrincipal = $row->owner_principal_public_id ?? null;
+        $hasActingPrincipal = $ownerPrincipal !== null
+            ? self::hasPublicId($ownerPrincipal, $publicIds)
+            : self::hasPublicId($row->actor_principal_public_id ?? null, $publicIds);
+        $hasCredential = self::hasPublicId($propertiesMap['api_key_id'] ?? null, $publicIds) || $hasActingPrincipal;
+        $hasCreator = self::hasPublicId($propertiesMap['api_key_created_by'] ?? null, $publicIds);
         $isOwnActivity = $hasMorph || $hasCredential;
 
         if (! $isOwnActivity && ! $hasCreator) {
@@ -419,6 +439,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
             'hasSubjectRef' => $hasSubjectRef,
             'hasCauserRef' => $hasCauserRef,
             'hasCredential' => $hasCredential,
+            'hasActingPrincipal' => $hasActingPrincipal,
             'hasCreator' => $hasCreator,
             'isOwnActivity' => $isOwnActivity,
             'isCauserOnly' => ! $hasSubjectRef && $hasOtherSubject && ($hasCauserRef || $hasCredential),

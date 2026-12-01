@@ -60,6 +60,9 @@ return new class implements ErasureFixture
                 'content_hash' => 'other',
                 'previous_hash' => 'other',
                 'chain_key' => 'other',
+                // A salted digest; erasure deletes the salt, so it confirms nothing after.
+                'personal_digest' => 'other',
+                'personal_salt' => 'other',
                 'batch_uuid' => 'other',
                 'retain_until' => 'other',
                 'anonymised_at' => 'other',

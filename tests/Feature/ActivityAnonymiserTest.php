@@ -159,7 +159,8 @@ it('scrubs every ref of the person: user, principals and keys', function (): voi
     $report = app(AuditAnonymiserContract::class)->anonymise(new ErasureSubjectData([MorphReferenceData::of($person), MorphReferenceData::of($principal)], TOMBSTONE));
 
     expect($report->rows)->toBe(2)
-        ->and(Activity::query()->pluck('properties')->map(fn ($properties) => $properties['email'])->all())->toBe([TOMBSTONE, TOMBSTONE]);
+        // Rows with a causer: the erasure record the anonymiser adds has none.
+        ->and(Activity::query()->whereNotNull('causer_type')->pluck('properties')->map(fn ($properties) => $properties['email'])->all())->toBe([TOMBSTONE, TOMBSTONE]);
 });
 
 it('leaves other people\'s rows alone, including a same id under another morph type', function (): void {
@@ -186,7 +187,9 @@ it('never deletes a row or changes its event, log, timestamps or morphs (A8)', f
 
     $after = rawRow($activity->getKey());
 
-    expect(DB::table('activity_log')->count())->toBe($rowCountBefore);
+    // One row more: the erasure record of the hash chain.
+    expect(DB::table('activity_log')->count())->toBe($rowCountBefore + 1)
+        ->and(DB::table('activity_log')->where('log_name', 'audit')->where('event', 'anonymised')->count())->toBe(1);
 
     foreach (['id', 'public_id', 'log_name', 'event', 'subject_type', 'subject_id', 'causer_type', 'causer_id', 'organisation_id', 'schema_version', 'request_id', 'created_at', 'updated_at'] as $column) {
         expect($after[$column])->toBe($before[$column]);
@@ -318,7 +321,9 @@ it('anonymises more rows than one chunk', function (): void {
     $rows->chunk(250)->each(fn ($chunk) => DB::table('activity_log')->insert($chunk->values()->all()));
 
     expect(anonymise($person))->toBe(1001)
-        ->and(Activity::query()->whereNull('anonymised_at')->count())->toBe(0);
+        ->and(Activity::query()->whereNotNull('causer_type')->whereNull('anonymised_at')->count())->toBe(0)
+        // 1,001 erased rows fit in two erasure records of at most 1,000 ids.
+        ->and(DB::table('activity_log')->where('log_name', 'audit')->where('event', 'anonymised')->count())->toBe(2);
 });
 
 it('follows the configured morph columns', function (): void {

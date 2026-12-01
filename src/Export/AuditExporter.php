@@ -209,7 +209,7 @@ final class AuditExporter
 
     /**
      * @param  array<array-key, mixed>  $row
-     * @param  array{hasSubjectRef: bool, hasCauserRef: bool, hasCredential: bool, hasCreator: bool, isOwnActivity: bool, isCauserOnly: bool}|null  $ownership
+     * @param  array{hasSubjectRef: bool, hasCauserRef: bool, hasCredential: bool, hasActingPrincipal: bool, hasCreator: bool, isOwnActivity: bool, isCauserOnly: bool}|null  $ownership
      * @return array<string, mixed>
      */
     private static function exportRow(array $row, ?array $ownership): array
@@ -217,7 +217,7 @@ final class AuditExporter
         // A row the shared rule does not attribute to the person (a product
         // anonymiser selected more widely) fails closed as a reference.
         $isOwnRow = $ownership !== null && $ownership['isOwnActivity'] && ! $ownership['isCauserOnly'];
-        $isProvidedBySubject = $ownership !== null && ($ownership['hasCauserRef'] || $ownership['hasCreator']);
+        $isProvidedBySubject = $ownership !== null && ($ownership['hasCauserRef'] || $ownership['hasActingPrincipal'] || $ownership['hasCreator']);
         // The request context is the person's only when they made the
         // request: as causer or through their own credential.
         $isForeignActor = $ownership === null || ! ($ownership['hasCauserRef'] || $ownership['hasCredential']);

@@ -57,6 +57,10 @@ class LogActivityAction extends SpatieLogActivityAction
             $activity->setAttribute($reservedColumn, null);
         }
 
+        // One chain per organisation (null = the instance), so tenants never
+        // wait on each other's chain; audit:seal links the row later.
+        $activity->setAttribute('chain_key', $activity->getAttribute('organisation_id'));
+
         // A hold keeps a row from erasure, so only the product's legal-hold
         // process sets it, on stored rows; a row is never born held.
         $activity->setAttribute('retain_until', null);

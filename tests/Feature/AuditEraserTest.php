@@ -449,6 +449,13 @@ it('finds the person\'s rows by the principal columns and reports the principal 
         'owner_principal_public_id' => strtolower($publicId),
         'description' => 'Ada Lovelace agent ran',
     ]);
+    // The same agent, shared, acting for somebody else: never the person's row.
+    $sharedAgentForAnotherOwner = seedFleetActivity([
+        'actor_principal_public_id' => $agentPrincipal,
+        'owner_principal_public_id' => '0193a3b0-7c1d-7000-8000-0000000000b1',
+        'description' => 'Bob asked the agent',
+        'properties' => json_encode(['email' => 'bob@example.com'], JSON_THROW_ON_ERROR),
+    ]);
     $unrelated = seedFleetActivity([
         'actor_principal_public_id' => '0193a3b0-7c1d-7000-8000-0000000000b0',
         'description' => 'Ada Lovelace is only named',
@@ -461,5 +468,7 @@ it('finds the person\'s rows by the principal columns and reports the principal 
         ->and(DB::table('activity_log')->where('id', $actedThroughAgent)->first(['description', 'actor_principal_public_id']))
         ->toEqual((object) ['description' => 'erased asked the agent', 'actor_principal_public_id' => $agentPrincipal])
         ->and(DB::table('activity_log')->where('id', $ownedAgent)->value('description'))->toBe('erased agent ran')
-        ->and(DB::table('activity_log')->where('id', $unrelated)->value('description'))->toBe('Ada Lovelace is only named');
+        ->and(DB::table('activity_log')->where('id', $unrelated)->value('description'))->toBe('Ada Lovelace is only named')
+        ->and(DB::table('activity_log')->where('id', $sharedAgentForAnotherOwner)->first(['description', 'properties', 'anonymised_at']))
+        ->toEqual((object) ['description' => 'Bob asked the agent', 'properties' => json_encode(['email' => 'bob@example.com']), 'anonymised_at' => null]);
 });

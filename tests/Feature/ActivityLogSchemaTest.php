@@ -55,6 +55,8 @@ it('has exactly the package columns', function (): void {
         'content_hash',
         'previous_hash',
         'chain_key',
+        'personal_digest',
+        'personal_salt',
         'batch_uuid',
         'retain_until',
         'anonymised_at',

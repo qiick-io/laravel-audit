@@ -72,6 +72,7 @@ Every key sits in `config/audit.php`, which documents each one:
 - `audit.retention_days`
 - `audit.security_log_names`
 - `audit.security_retention_days`
+- `audit.chain.schedule`
 - `audit.prune.schedule`
 - `audit.prune.time`
 - `audit.prune.chunk_size`
@@ -120,8 +121,15 @@ the impersonating principal's public id, and erasure will clear it like
   leaves every row untouched. Spatie's `activitylog:clean` stays available and
   goes through the same retention floors.
 - `audit:check` (the deploy check: exits non-zero when the retention floors,
-  the purge time of the package schedule or the `activity_log` columns, under
-  the configured morph names, are wrong).
+  the purge time of the package schedule, or the `activity_log` table, under
+  the configured morph names, is wrong: every column the package reads or
+  writes, the widths of the hash, chain and id columns, the indexes the
+  package queries by, and the format tag of every stored hash).
+- `audit:seal` (scheduled hourly by the provider unless `audit.chain.schedule`
+  is false): links rows older than five minutes into the hash chain of their
+  organisation (`docs/reference-schema.md`, "Hash chain").
+- `audit:verify`: walks every chain end to end; exits non-zero on the first
+  break of any chain and warns about unsealed rows older than 65 minutes.
 
 ## Publish tags
 

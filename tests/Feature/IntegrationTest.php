@@ -102,10 +102,11 @@ it('erases a person after logging, keeping the evidence (A7, A8)', function (): 
         new ErasureSubjectData([MorphReferenceData::of($person)], 'erased-1', ['Ada']),
     ));
 
-    $row = Activity::query()->sole();
+    $row = Activity::query()->whereNotNull('causer_type')->sole();
 
     expect($report->rows)->toBe(1)
-        ->and(DB::table('activity_log')->count())->toBe($rowsBefore)
+        // Plus the erasure record of the hash chain.
+        ->and(DB::table('activity_log')->count())->toBe($rowsBefore + 1)
         ->and($row->description)->toBe('erased-1 signed in')
         ->and($row->getProperty('email'))->toBe('erased-1')
         ->and($row->anonymised_at)->not->toBeNull();
