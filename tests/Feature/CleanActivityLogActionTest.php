@@ -117,3 +117,7 @@ it('cleans a named security log with the security floor', function (): void {
 
     expect(rowsLeft())->toBe([$apiKeys400]);
 });
+
+it('keeps execute() final, so a product subclass cannot bypass the floors or the legal hold', function (): void {
+    expect((new ReflectionMethod(CleanActivityLogAction::class, 'execute'))->isFinal())->toBeTrue();
+});

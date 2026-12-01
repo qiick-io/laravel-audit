@@ -22,11 +22,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `actorPrincipalPublicId` / `ownerPrincipalPublicId` for "agent acting on
     behalf of" and ownership. Export and erasure select a person's rows
     through these indexes; the erasure report counts the UUIDs kept.
-  - `chain_key` (nullable string(64), index (`chain_key`, `id`)), reserved
-    for a hash chain per organisation (null = the instance chain).
-  - `Qiick\Audit\Enums\ActivityHashFormatEnum` (`@internal`): the
-    `sha256:v1:<hex>` tag of the reserved hashes; rows of every known format
-    verify side by side and an unknown or untagged hash fails closed.
+  - A tamper-evident hash chain per organisation (`chain_key`, null = the
+    instance, index (`chain_key`, `id`)): the hourly `audit:seal` links rows
+    older than five minutes with tagged hashes (`sha256:v1:<hex>`,
+    `ActivityHashFormatEnum`), and `audit:verify` walks every chain end to
+    end, exits non-zero on the first break and warns about unsealed rows
+    older than 65 minutes. Personal columns enter through a salted
+    `personal_digest`; erasure deletes the salt and records itself in the
+    chain, so every link stays verifiable after erasure. New config key
+    `audit.chain.schedule`.
 
 - `blank_line_before_statement` in `pint.json`, so the fleet blank-line rule
   is enforced by the formatter instead of being left to review.
@@ -56,9 +60,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Breaking before the RC:** `content_hash` and `previous_hash` are
-  string(160) instead of char(64), for format-tagged hashes, and
-  `audit:check` requires the new columns. Recreate beta databases
+  string(160) instead of char(64), for format-tagged hashes. `audit:check`
+  now verifies the real table: every column, the widths, the indexes the
+  package queries by and the stored hash tags. Recreate beta databases
   (`UPGRADING.md`).
+- **Breaking before the RC:** `CleanActivityLogAction::execute()` is final,
+  and `AuditEraser` rolls back an erasure whose anonymiser changed a row
+  under legal hold.
+- A delegated row (`owner_principal_public_id` set) is exported to and erased
+  for its owner only; a row the person acted on through their own principal
+  exports with `basis: provided`.
 
 - **Breaking before the RC:** the retention command is renamed `audit:purge` →
   `audit:prune` (class `PurgeActivityLogCommand` → `PruneActivityLogCommand`),

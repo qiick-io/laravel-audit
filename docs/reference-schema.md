@@ -31,9 +31,11 @@ additive migrations, with `subject_ref` / `causer_ref` named in
 | `schema_version` | unsignedSmallInteger | no | `1` | — | `1` current row format, `0` legacy externa row |
 | `request_id` | string(128) | yes | null | index | From Laravel's context `request_id` (http-basics accepts up to 128) |
 | `trace_id` | char(32) | yes | null | index | W3C Trace Context trace id (32 lowercase hex), as http-basics `idempotency_records.trace_id`; not written yet |
-| `content_hash` | string(160) | yes | null | index | Reserved for the hash chain (issue #34), format-tagged (`sha256:v1:<hex>`); null in 0.x |
-| `previous_hash` | string(160) | yes | null | index | As `content_hash` |
-| `chain_key` | string(64) | yes | null | (`chain_key`, `id`) | Reserved: the chain a row belongs to, the organisation key; null = the instance chain; null in 0.x |
+| `content_hash` | string(160) | yes | null | index | Hash chain link, tagged `sha256:v1:<hex>`; written by `audit:seal`, null until then |
+| `previous_hash` | string(160) | yes | null | index | The `content_hash` of the row before in the chain; written by `audit:seal` |
+| `chain_key` | string(64) | yes | null | (`chain_key`, `id`) | The chain of the row: its `organisation_id` at write time; null = the instance chain |
+| `personal_digest` | string(160) | yes | null | — | Tagged digest of the salted personal columns; written by `audit:seal` |
+| `personal_salt` | char(32) | yes | null | — | Random salt of `personal_digest`; written by `audit:seal`, deleted by erasure |
 | `batch_uuid` | uuid | yes | null | index | Reserved for batches (Spatie v5 dropped its own); null in 0.x |
 | `retain_until` | dateTime | yes | null | index | Legal hold (UTC): prune and erasure leave the row alone until then; null = no hold |
 | `anonymised_at` | dateTime | yes | null | — | Set by the anonymiser |
@@ -50,7 +52,8 @@ additive migrations, with `subject_ref` / `causer_ref` named in
 - Case-exact identifiers (`public_id`, morph types and ids,
   `actor_principal_public_id`, `owner_principal_public_id`,
   `organisation_id`, `request_id`, `trace_id`, `content_hash`,
-  `previous_hash`, `chain_key` and `batch_uuid`) use NO PAD binary collations on MySQL 8
+  `previous_hash`, `chain_key`, `personal_digest`, `personal_salt` and
+  `batch_uuid`) use NO PAD binary collations on MySQL 8
   (`utf8mb4_0900_bin`) and MariaDB (`utf8mb4_nopad_bin`). SQLite and PostgreSQL
   compare these columns case-sensitively by default. A trailing space is part
   of the identifier, never a match for the value without it.
@@ -72,37 +75,66 @@ additive migrations, with `subject_ref` / `causer_ref` named in
 
 ### Reserved columns
 
-`trace_id`, `content_hash`, `previous_hash`, `chain_key` and `batch_uuid` exist so the
-features need no migration on the table frozen at 1.0. In 0.x they are
-always null, are never mass-assigned, and hold no personal data. Historical
-rows are never rewritten to fill them.
+`trace_id` and `batch_uuid` exist so their features need no migration on the
+table frozen at 1.0. In 0.x they are always null, are never mass-assigned,
+and hold no personal data.
 
-Planned hash-chain algorithm (a placeholder, binding only once the feature
-lands):
+### Hash chain
 
-- One chain per `chain_key`: the organisation key, or null for the
-  instance chain, so tenants never serialise each other's writes.
-- Every stored hash is tagged `<algorithm>:<version>:<lowercase hex>`
-  (`Qiick\Audit\Enums\ActivityHashFormatEnum`, today only `sha256:v1`).
-  A verifier recomputes each row with the format its own tag names, so rows
-  of an old and a new format verify side by side after a change of
-  algorithm or key. An unknown tag, an untagged or a malformed digest never
-  verifies (fail closed).
-- `content_hash` = the tagged SHA-256 of `previous_hash` (empty for the
-  first row of a chain) followed by the canonical JSON (sorted keys, UTC
-  `Y-m-d H:i:s` timestamps) of only the columns that never identify a
-  person and that the package generates or the product code names:
-  `public_id`, `log_name`, `event`, `subject_type`, `causer_type`,
-  `organisation_id`, `schema_version`, `chain_key`, `batch_uuid`,
-  `created_at`.
-- `previous_hash` = the `content_hash` of the row before it in the chain.
-- Outside the hash: `subject_id`, `causer_id` and the two principal
-  columns (they point at a person), `retain_until` (a hold changes after
-  the write),
-  `request_id` and `trace_id` (an inbound caller may choose them),
-  `description`, `properties` and `attribute_changes` (personal data). A
-  hash of any of them would be a pseudonymous trace of the person that
-  erasure (design §5) cannot scrub without breaking the chain.
+One tamper-evident chain per `chain_key`: the organisation the row was
+written for, or null for the instance chain, so tenants never wait on each
+other. `Qiick\Audit\Services\ActivityChainService` implements it.
+
+- **Writes never wait on the chain.** A row is written unsealed. The hourly
+  `audit:seal` (`audit.chain.schedule`, on one server, without overlapping)
+  links every row older than **5 minutes**, in id order, and stops at the
+  first younger row. Rows from the last 5 to 65 minutes are therefore not yet
+  in the chain: that is the **unsealed window**, and tampering inside it is
+  not detectable. A concurrent seal never forks a chain: rows are locked by
+  primary key and updated only while `content_hash` is still null.
+- **Tagged hashes.** Every hash is `<algorithm>:<version>:<lowercase hex>`
+  (`ActivityHashFormatEnum`, today `sha256:v1`). A verifier recomputes each
+  row in the format its own tag names, so formats coexist; an unknown,
+  untagged or malformed hash never verifies, and `audit:check` refuses to
+  deploy a release that does not know a stored tag.
+- **Payloads.** Each value enters length-prefixed (`name=N` for null,
+  `name=S<bytes>:<value>`), one line per column in a fixed order, dates in
+  UTC seconds, so no bytes can move between columns.
+  - `personal_digest` = tag + SHA-256 of `personal_salt` (32 random hex) and
+    the personal columns: `description`, the two morph ids, the two
+    principal columns, `attribute_changes`, `properties`, `request_id`,
+    `trace_id`.
+  - `content_hash` = tag + SHA-256 of `previous_hash` (empty for the first
+    row) and `public_id`, `log_name`, `event`, `subject_type`,
+    `causer_type`, `organisation_id`, `schema_version`, `chain_key`,
+    `batch_uuid`, `created_at` and `personal_digest`.
+  - Outside both: `anonymised_at`, `retain_until` and `updated_at`, which
+    erasure and legal holds change legitimately.
+- **Erasure keeps every link verifiable.** Erasure scrubs the personal
+  columns and deletes the row's `personal_salt`. The content hash still
+  matches because it covers the digest, not the data, and without the salt
+  the digest can no longer confirm a guess (crypto-shredding). The erasure
+  itself is evidence: each run adds an `audit` / `anonymised` row to the
+  instance chain listing the public ids it scrubbed
+  (`properties.anonymised_public_ids`, at most 1,000 per row, no personal
+  data), held for `audit.security_retention_days` so it outlives them. A
+  product anonymiser bound in place of the package one gets the same
+  treatment from `AuditEraser`.
+- **`audit:verify`** walks every chain in id order and exits non-zero on the
+  first break of any chain, naming the row by `public_id`: a changed column,
+  personal data changed while its salt is present, a salt deleted without an
+  erasure record, or a `previous_hash` that does not link. A link may skip
+  rows only where the prune could have deleted them: the row before the gap
+  is past `audit.retention_days` and no unsealed row sits inside it. Such
+  gaps, including the start of a pruned chain, are counted, not failed.
+  Unsealed rows older than 65 minutes are warnings.
+- **Limits.** The newest rows (the unsealed window), the tail of a chain
+  (a changed last row can have its hash removed and be sealed again), and
+  rows deleted at the start of a chain cannot be told from legitimate
+  writes, sealing and pruning. Publishing chain heads outside the database
+  (an external checkpoint) is the upgrade path. Verification reads the
+  engine's stored text, so a database upgrade that rewrites JSON columns
+  needs a re-seal plan.
 
 ### Principal columns
 
@@ -110,10 +142,13 @@ lands):
 the bound actor (`AuditActorData::$actorPrincipalPublicId` and
 `$ownerPrincipalPublicId`, set through `AuditContext::bindCredential()` or a
 product `AuditActorResolverContract`); a value a caller sets is replaced.
-Export and erasure select a person's rows through these two indexes, never
-by scanning JSON: a row their principal acted on is theirs like a row their
-API key acted on, and a row of a principal they own is linked like a key
-they created. Like the morph ids, the UUIDs stay in cleartext as evidence
+Export and erasure find a person's rows through these two indexes (the
+same query also keeps its legacy candidates: rows whose `properties` may
+name the person's API key). A delegated row belongs to its owner: when
+`owner_principal_public_id` is set, only the owner matches, so an agent
+several people share never hands one owner's rows to another; a row with no
+owner matches its acting principal. The person's own delegated rows count
+as acting through a credential they hold (`basis: provided`). Like the morph ids, the UUIDs stay in cleartext as evidence
 and the erasure report counts them (`legal_obligation`).
 
 ### Legal hold
@@ -123,8 +158,21 @@ skip it until the hold has passed (a hold only lengthens retention, it never
 shortens a floor), and erasure counts it as kept and leaves it unchanged.
 The package never writes it and clears a value set at write time, so a row
 is never born held; the product's legal-hold process sets it on stored rows
-with the query builder (`Activity::query()->whereKey($ids)->update(['retain_until' => …])`)
-and records the hold itself in the audit log. When a hold ends, run the
+with the query builder and checks that every row was still there: a prune
+that won the race leaves the update short, and that hold did not happen.
+
+```php
+$heldRows = Activity::query()->whereKey($ids)->update(['retain_until' => $until]);
+
+if ($heldRows !== count($ids)) {
+    // Some rows were already pruned: report it, do not record a full hold.
+}
+```
+
+Record the hold itself in the audit log. `AuditEraser` holds a product
+anonymiser to the rule too: if a held row in the erasure scope changes,
+the erasure is rolled back with a `LogicException`, and the package clean
+action's `execute()` is final. When a hold ends, run the
 erasure again for anyone erased meanwhile; otherwise the prune deletes the
 row once both hold and floor have passed.
 

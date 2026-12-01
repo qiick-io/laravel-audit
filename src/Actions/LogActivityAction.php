@@ -26,9 +26,10 @@ use Spatie\Activitylog\Actions\LogActivityAction as SpatieLogActivityAction;
  * beforeLogging callback (ActivityAttributionService), so the server always wins. It
  * redacts secret values in attribute_changes, resolves description
  * placeholders through the secret floor, and replaces any public_id a
- * caller set, and clears the reserved columns (trace_id, content_hash,
- * previous_hash, chain_key, batch_uuid) and the legal hold (retain_until) a
- * caller set through tap().
+ * caller set, clears the reserved and chain columns (trace_id, content_hash,
+ * previous_hash, personal_digest, personal_salt, batch_uuid) and the legal
+ * hold (retain_until) a caller set through tap(), and stamps chain_key with
+ * the organisation: audit:seal links the row later.
  *
  * It also writes `schema_version` itself rather than relying on the column
  * default: externa's adopted table defaults to `0` (legacy rows), and every

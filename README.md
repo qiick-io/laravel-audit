@@ -316,9 +316,10 @@ Audit erasure is one step of the product's Art. 17 erasure.
 
 - Rows where the user, one of their principals or one of their keys is the
   **causer or the subject**, or where one of their keys is the recorded
-  **API credential** or the **acting principal** (`actor_principal_public_id`).
-  Rows of an acting principal the person owns (`owner_principal_public_id`)
-  are linked like a key they created. The eraser uses the alias and class name of
+  **API credential**, or that one of their principals acted on or owns
+  (`actor_principal_public_id`, `owner_principal_public_id`). A delegated row
+  belongs to its owner only, so an agent several people share never links
+  one owner's rows to another. The eraser uses the alias and class name of
   `auth.providers.users.model` for the user, and matches principal and key
   morphs by their supplied UUIDs. It honours `audit.columns` and confines a
   scoped run to the given `organisation_id`, excluding rows with no organisation.
@@ -358,6 +359,17 @@ Audit erasure is one step of the product's Art. 17 erasure.
 3. Deactivate the account first, then anonymise, so no new row about the
    person is written during the erasure.
 4. Erase or anonymise the product's own tables, logs and backups.
+
+## Hash chain
+
+Every organisation's rows, and the instance's, form a tamper-evident hash
+chain. Writes never wait on it: the hourly `audit:seal` (scheduled by the
+provider on one server unless `audit.chain.schedule` is false) links rows
+older than five minutes. `php artisan audit:verify` walks every chain end to
+end and exits non-zero on the first break; run it from monitoring. Erasure
+deletes each scrubbed row's personal salt and records itself in the chain,
+so the chain stays verifiable after erasure. The window, the limits and the
+payloads are in `docs/reference-schema.md`, "Hash chain".
 
 ## Retention
 

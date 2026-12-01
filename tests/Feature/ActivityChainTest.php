@@ -11,10 +11,13 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Str;
 use Qiick\Audit\Audit;
 use Qiick\Audit\Contracts\AuditAnonymiserContract;
+use Qiick\Audit\Data\AnonymisationReportData;
 use Qiick\Audit\Data\ErasureSubjectData;
 use Qiick\Audit\Data\MorphReferenceData;
 use Qiick\Audit\Enums\ActivityHashFormatEnum;
 use Qiick\Audit\Erasure\AuditEraser;
+use Qiick\Audit\Erasure\ErasureReport;
+use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Services\ActivityChainService;
 use Qiick\Audit\Services\RetentionPurgeService;
 use Qiick\Audit\Tests\Support\CreatesKeyedRecordTables;
@@ -244,7 +247,8 @@ it('stops a chain without forking it when another seal links the rows first', fu
     $hasInterleaved = false;
 
     Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$hasInterleaved): void {
-        if ($hasInterleaved || ! str_contains($query->sql, '"created_at" from')) {
+        // The unlocked candidate read selects (id, created_at); quoting differs per engine.
+        if ($hasInterleaved || preg_match('/created_at\W{0,2} from/', $query->sql) !== 1) {
             return;
         }
 
@@ -272,3 +276,53 @@ it('schedules the seal hourly on one server unless the product turns it off', fu
             ->and($sealEvents[0]->withoutOverlapping)->toBeTrue();
     }
 })->with([true, false]);
+
+/** A product anonymiser that knows nothing about holds or the chain: it scrubs every row in scope. */
+function bindCarelessAnonymiser(): void
+{
+    app()->instance(AuditAnonymiserContract::class, new class implements AuditAnonymiserContract
+    {
+        public function anonymise(ErasureSubjectData $subject): AnonymisationReportData
+        {
+            return new AnonymisationReportData(0);
+        }
+
+        public function anonymiseForErasure(Activity $activityModel, ErasureSubjectData $subject, array $publicIds, ?string $organisationId, string $mode, bool $isDryRun): ErasureReport
+        {
+            if (! $isDryRun) {
+                DB::table('activity_log')->update(['description' => 'scrubbed', 'anonymised_at' => now('UTC')]);
+            }
+
+            return new ErasureReport('qiick/laravel-audit', $mode, $isDryRun, []);
+        }
+
+        public function ownedRowsForExport(Activity $activityModel, ErasureSubjectData $subject, array $publicIds, ?string $organisationId): array
+        {
+            return [];
+        }
+    });
+    app()->forgetInstance(AuditEraser::class);
+}
+
+it('rolls back a product anonymiser that changes a row under legal hold', function (): void {
+    $held = chainRow(ORGANISATION_A, attributes: ['retain_until' => '2027-01-01 00:00:00']);
+    $free = chainRow(ORGANISATION_A);
+    bindCarelessAnonymiser();
+
+    expect(fn () => app(AuditEraser::class)->erase('420000', (string) Str::uuid(), AuditEraser::ANONYMISE))
+        ->toThrow(LogicException::class, 'The audit anonymiser changed or deleted a row under legal hold: the erasure was rolled back.')
+        ->and(DB::table('activity_log')->whereIn('id', [$held, $free])->pluck('description')->unique()->all())->toBe(['Ada Lovelace signed in']);
+});
+
+it('deletes the salt and records the erasure of rows a product anonymiser scrubbed', function (): void {
+    chainRow(ORGANISATION_A);
+    chainRow(null);
+    sealChains();
+    bindCarelessAnonymiser();
+
+    app(AuditEraser::class)->erase('420000', (string) Str::uuid(), AuditEraser::ANONYMISE);
+
+    expect(DB::table('activity_log')->where('description', 'scrubbed')->whereNotNull('personal_salt')->exists())->toBeFalse()
+        ->and(DB::table('activity_log')->where('log_name', 'audit')->where('event', 'anonymised')->count())->toBe(1)
+        ->and(verifyChains())->toMatchArray(['exit' => 0]);
+});

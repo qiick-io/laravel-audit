@@ -28,5 +28,24 @@ typed attribution for AI agents acting on behalf of a person.
    through a key, owning the acting principal like having created the key.
    The UUIDs stay in cleartext as evidence, like the morph ids.
 
+**Addendum** (coordinator, after review, 2026-12-01). The chain ships in the
+RC with its writer and verifier, not as reserved columns:
+
+5. Rows are written unsealed; the hourly `audit:seal` links rows older than
+   five minutes in id order, with an optimistic `content_hash IS NULL`
+   update after a primary-key lock, so writes never wait on a chain lock and
+   a concurrent seal never forks a chain.
+6. Personal columns enter the chain only through `personal_digest`, a
+   digest under a per-row random `personal_salt`. Erasure deletes the salt
+   (the digest then confirms nothing) and records the scrubbed rows in an
+   `audit` / `anonymised` row, so every link stays verifiable after erasure
+   and the erasure is itself evidence.
+7. `audit:verify` reports the first break per chain, accepts only the gaps
+   the prune could have left, and warns about unsealed rows older than the
+   seal interval. The unsealed window and the chain tail are documented
+   limits; external checkpoints are the upgrade path.
+8. A delegated row belongs to its owner: the acting principal matches only
+   a row with no owner.
+
 **Rejected.** A `hash_version` column (the tag carries it), a general
 legal-hold state machine on rows, soft deletes, and a surface/channel column.

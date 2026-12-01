@@ -16,7 +16,8 @@ The `create_` migration changed in place: `content_hash`, `previous_hash` and
 binary collation on MySQL 8 / MariaDB. The RC also adds the pre-1.0 schema
 headroom (decision 2026-12-01): `content_hash` and `previous_hash` become
 string(160) for format-tagged hashes (`sha256:v1:<hex>`), `chain_key`
-(string(64)) partitions the future chain per organisation,
+(string(64)) partitions the hash chain per organisation, `personal_digest`
+(string(160)) and `personal_salt` (char(32)) keep it verifiable after erasure,
 `actor_principal_public_id` and `owner_principal_public_id` (uuid, indexed)
 record "agent acting on behalf of", and `retain_until` (dateTime, indexed) is
 a per-row legal hold that `audit:prune` and erasure honour. `migrate` alone does nothing, because
@@ -90,13 +91,17 @@ is not a boolean still stops the boot.
 
 ### Adopted tables (externa 1.x)
 
-A table the product owns (`audit.migrations.load` false) adds
-`actor_principal_public_id` and `owner_principal_public_id` (nullable uuid,
-indexed), `retain_until` (nullable dateTime, indexed) and `chain_key`
-(nullable string(64)) in its own additive migration, and widens
-`content_hash` / `previous_hash` to string(160) if it has them. Prune,
-erasure and export read the new columns, and `audit:check` fails until they
-exist.
+A table the product owns (`audit.migrations.load` false) adds, in its own
+additive migration, every column and index of `docs/reference-schema.md` it
+lacks: `actor_principal_public_id` and `owner_principal_public_id` (nullable
+uuid, each indexed), `retain_until` (nullable dateTime, indexed),
+`chain_key` (nullable string(64)) with the index (`chain_key`, `id`),
+`personal_digest` (nullable string(160)), `personal_salt` (nullable
+char(32)), and `content_hash` / `previous_hash` as nullable string(160),
+each indexed. The first write fills `chain_key`, so a missing column fails
+every audit write: `audit:check` now verifies the real columns, their widths,
+the indexes the package queries by and the format tag of every stored hash,
+and fails the deploy until they are right.
 
 ### New in the RC
 
@@ -112,7 +117,28 @@ exist.
   gains `actor_principal_public_id`, `owner_principal_public_id`, `chain_key`
   and `retain_until`.
 - Legal hold: set `retain_until` on stored rows to keep them from the prune
-  and from erasure until that instant (UTC). See `docs/reference-schema.md`.
+  and from erasure until that instant (UTC), and check the affected-row
+  count: a prune that won the race leaves it short. See
+  `docs/reference-schema.md`.
+- Hash chain: `audit:seal` is scheduled hourly (`audit.chain.schedule`, on
+  one server); rows written before the upgrade are sealed by its first run.
+  Run `audit:verify` from monitoring: it exits non-zero on the first break
+  of any chain and warns about unsealed rows older than 65 minutes. The
+  newest five to 65 minutes of rows are not yet sealed.
+- Erasure adds one `audit` / `anonymised` row per 1,000 scrubbed rows to the
+  instance chain (no personal data). Tests that count `activity_log` rows
+  after an erasure see it.
+- A product anonymiser (`AuditAnonymiserContract`) must leave rows under legal
+  hold unchanged: `AuditEraser` now rolls the erasure back with a
+  `LogicException` when a held row changed. Rows it scrubs must get
+  `anonymised_at`; the eraser deletes their personal salt and records them in
+  the chain. A direct `anonymise()` replacement must do both itself.
+- Delegated rows: export and erasure give a row with an
+  `owner_principal_public_id` to that owner only, never to another owner of
+  the same acting agent.
+- `CleanActivityLogAction::execute()` is final. A product subclass that
+  overrode it must drop the override: the floors and the legal hold apply to
+  every clean.
 
 ## From 0.1.0-beta.1 to 0.1.0-beta.2
 

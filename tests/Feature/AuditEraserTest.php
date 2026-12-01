@@ -469,6 +469,7 @@ it('finds the person\'s rows by the principal columns and reports the principal 
         ->toEqual((object) ['description' => 'erased asked the agent', 'actor_principal_public_id' => $agentPrincipal])
         ->and(DB::table('activity_log')->where('id', $ownedAgent)->value('description'))->toBe('erased agent ran')
         ->and(DB::table('activity_log')->where('id', $unrelated)->value('description'))->toBe('Ada Lovelace is only named')
-        ->and(DB::table('activity_log')->where('id', $sharedAgentForAnotherOwner)->first(['description', 'properties', 'anonymised_at']))
-        ->toEqual((object) ['description' => 'Bob asked the agent', 'properties' => json_encode(['email' => 'bob@example.com']), 'anonymised_at' => null]);
+        ->and(DB::table('activity_log')->where('id', $sharedAgentForAnotherOwner)->first(['description', 'anonymised_at']))
+        ->toEqual((object) ['description' => 'Bob asked the agent', 'anonymised_at' => null])
+        ->and(json_decode((string) DB::table('activity_log')->where('id', $sharedAgentForAnotherOwner)->value('properties'), true))->toBe(['email' => 'bob@example.com']);
 });

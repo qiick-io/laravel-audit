@@ -17,6 +17,17 @@ use Qiick\Audit\Models\Activity;
  * breaking for every product that implements it, so a new method is a major
  * version, never a minor or patch release.
  *
+ * Invariants every implementation keeps (docs/reference-schema.md):
+ * - a row under legal hold (`retain_until` after now, read from the locked
+ *   row) is left exactly as it is; AuditEraser rolls an erasure back when a
+ *   held row changed;
+ * - every scrubbed row gets `anonymised_at`; AuditEraser then deletes its
+ *   `personal_salt` and records it in the hash chain if the implementation
+ *   did not, so audit:verify tells the erasure from tampering. A direct
+ *   `anonymise()` call has no such backstop: it must do both itself;
+ * - a delegated row (`owner_principal_public_id` set) belongs to its owner
+ *   only, never to the acting principal's other owners.
+ *
  * @api
  */
 interface AuditAnonymiserContract

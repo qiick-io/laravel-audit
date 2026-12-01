@@ -27,5 +27,11 @@ honours both floors). Legal hold (`retain_until`) in prune and erasure,
 including a hold set mid-run: `tests/Feature/LegalHoldTest.php`. Forged
 principal columns and hold at write time: `tests/Feature/AttributionTest.php`,
 `tests/Feature/LogActivityActionTest.php`. Hash format tags fail closed:
-`tests/Unit/ActivityHashFormatEnumTest.php`. Write-once rows: `tests/Feature/ActivityImmutabilityTest.php`,
+`tests/Unit/ActivityHashFormatEnumTest.php`. Hash chain (seal, end-to-end
+verify, tampering of each column, deletion, removed hashes, prune gaps,
+erasure after seal, per-organisation chains, product anonymisers that skip
+holds or salts): `tests/Feature/ActivityChainTest.php`. A shared agent never
+hands one owner's rows to another: `tests/Feature/ExporterConformanceTest.php`
+(X21), `tests/Feature/AuditEraserTest.php`. Deploy check on adopted tables
+(columns, widths, indexes, hash tags): `tests/Feature/AuditCheckCommandTest.php`. Write-once rows: `tests/Feature/ActivityImmutabilityTest.php`,
 `tests/Arch/ActivityWritesArchitectureTest.php`.

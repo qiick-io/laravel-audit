@@ -166,7 +166,8 @@ the impersonating principal's public id, and erasure will clear it like
   `docs/reference-schema.md` except `id`, in that document's order. When
   somebody else made the request behind an own row, that actor's data is
   removed: `causer_id`, `actor_principal_public_id` and
-  `owner_principal_public_id` are null and the reserved request-context properties
+  `owner_principal_public_id` are null (a delegated row is the owner's: an
+  agent shared by several people never makes one owner's row another's) and the reserved request-context properties
   (`ip`, `ip_address`, `user_agent`, `api_key_id`, `api_key_prefix`,
   `api_key_created_by`, `oauth_client_id`, `impersonator_id`) are absent;
   `causer_type` and `actor_kind` stay. A row with `scope: reference` is one
