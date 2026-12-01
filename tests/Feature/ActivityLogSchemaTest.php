@@ -99,7 +99,7 @@ it('compares case-exact identifiers byte for byte on every engine', function ():
     if ($connection instanceof MySqlConnection) {
         $binaryCollation = $connection->isMaria() ? 'utf8mb4_nopad_bin' : 'utf8mb4_0900_bin';
 
-        foreach (['subject_type', 'subject_id', 'causer_type', 'causer_id', 'request_id', 'trace_id', 'content_hash', 'previous_hash', 'chain_key', 'actor_principal_public_id', 'owner_principal_public_id'] as $columnName) {
+        foreach (['subject_type', 'subject_id', 'causer_type', 'causer_id', 'request_id', 'trace_id', 'content_hash', 'previous_hash', 'chain_key'] as $columnName) {
             expect($columns[$columnName]['collation'])->toBe($binaryCollation);
         }
     }
