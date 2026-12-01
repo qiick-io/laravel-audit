@@ -68,10 +68,10 @@ package in a product" in [UPGRADING.md](./UPGRADING.md) instead.
 | `audit.retention_days` | `365` | general retention floor |
 | `audit.security_log_names` | `auth`, `security`, `access`, `api-keys` | the security logs, kept longer |
 | `audit.security_retention_days` | `730` | security logs retention floor |
-| `audit.purge.schedule` | `true` | the provider schedules the purge daily |
-| `audit.purge.time` | `03:00` | when the scheduled purge runs, UTC |
-| `audit.purge.chunk_size` | `1000` | rows deleted per statement |
-| `audit.migrations.load` | `true` | load the package's `activity_log` migration |
+| `audit.prune.schedule` | `true` | the provider schedules the purge daily |
+| `audit.prune.time` | `03:00` | when the scheduled purge runs, UTC |
+| `audit.prune.chunk_size` | `1000` | rows deleted per statement |
+| `audit.migrations.load` | `true` (`AUDIT_MIGRATIONS_LOAD`) | load the package's `activity_log` migration |
 | `audit.columns` | `subject_id` / `causer_id` | morph id columns (externa 1.x only changes them) |
 
 ## Schema
@@ -159,7 +159,7 @@ against code that sets out to change it. Inside the package, a test allows
 query-builder writes to `activity_log` only in the anonymiser and the
 retention purge. The strong guarantee is the database: give the web and
 queue processes a role that can `INSERT` and `SELECT` on `activity_log` but
-not `UPDATE` or `DELETE`, and run `audit:purge` and the erasure job with a
+not `UPDATE` or `DELETE`, and run `audit:prune` and the erasure job with a
 role that can. Each row's `public_id` and timestamps make tampering visible
 only to someone who compares copies; hash chaining is after 1.0 (design §3).
 
@@ -360,14 +360,14 @@ Every log is kept 365 days, and the security logs 730 days: `auth`,
 `security`, `access` and `api-keys` by default (`audit.security_log_names`),
 because security events are kept two years. Log names are stored trimmed and
 in lower case, so `Auth` and `auth` are one log on every engine.
-`php artisan audit:purge` deletes in two passes on `created_at`: rows outside
+`php artisan audit:prune` deletes in two passes on `created_at`: rows outside
 the security logs past `audit.retention_days`, then security log rows past
 `audit.security_retention_days`. The provider schedules it daily at
-`audit.purge.time` (UTC), on one server and without overlapping itself,
+`audit.prune.time` (UTC), on one server and without overlapping itself,
 through the scheduler's cache lock: every scheduler host must use the same
 cache store, with locks and the same prefix, and the overlap lock lasts 24
 hours, so a run still going after a day can meet the next one. A product
-that runs it itself sets `audit.purge.schedule` to `false`. Overlapping runs
+that runs it itself sets `audit.prune.schedule` to `false`. Overlapping runs
 are safe anyway: the ids to delete are read from the write connection (never
 a replica that may lag) and each delete rechecks the cutoff.
 
@@ -375,14 +375,14 @@ Spatie's `activitylog:clean` goes through the same two floors: the package
 sets `activitylog.actions.clean_log` to its own clean action, so
 `activitylog:clean --days=1` (or a named log) never deletes a row younger than
 365 days, or a security log row younger than 730. A product that keeps it in the
-schedule loses nothing; `audit:purge` alone is enough.
+schedule loses nothing; `audit:prune` alone is enough.
 
 ## Deploy check
 
 Run `php artisan audit:check` in every deploy, after `migrate`. It exits
 non-zero, naming the key, when the retention floors are invalid, when
-`audit.purge.time` is invalid while the package schedules the purge
-(`audit.purge.schedule`; a product that schedules `audit:purge` itself owns its
+`audit.prune.time` is invalid while the package schedules the purge
+(`audit.prune.schedule`; a product that schedules `audit:prune` itself owns its
 time), or when the `activity_log` table (on the activity model's connection)
 lacks a column the package writes, purges or erases by, under the configured
 morph id names. The

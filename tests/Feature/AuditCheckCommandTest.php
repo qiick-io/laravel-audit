@@ -30,11 +30,11 @@ it('fails when the security floor is shorter than the general one', function ():
 });
 
 it('fails when the scheduled purge time is not HH:MM', function (): void {
-    config()->set('audit.purge.time', '3am');
+    config()->set('audit.prune.time', '3am');
     $this->app->forgetInstance(Schedule::class);
 
     $this->artisan('audit:check')
-        ->expectsOutput('audit.purge.time must be a time of day as HH:MM.')
+        ->expectsOutput('audit.prune.time must be a time of day as HH:MM.')
         ->assertExitCode(1);
 });
 
@@ -68,8 +68,8 @@ it('fails when a column the first write needs is missing', function (): void {
 });
 
 it('ignores the purge time when the product schedules the purge itself', function (): void {
-    config()->set('audit.purge.schedule', false);
-    config()->set('audit.purge.time', '3am');
+    config()->set('audit.prune.schedule', false);
+    config()->set('audit.prune.time', '3am');
     $this->app->forgetInstance(Schedule::class);
 
     $this->artisan('audit:check')->assertExitCode(0);

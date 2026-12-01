@@ -28,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `{"value":null,"secret":true}`; internal digests and signing material are
   omitted. Package-owned conformance checks cover the store, selection,
   organisation scope, ownership, secret handling, validation and failure path.
-- `audit:purge --dry-run` previews both retention passes without deleting any
+- `audit:prune --dry-run` previews both retention passes without deleting any
   row, with the same floors and chunked read as the real run.
 - Indexes on `content_hash`, `previous_hash` and `batch_uuid` for the planned
   hash-chain and batch lookups, and case-exact NO PAD binary collations on
@@ -37,6 +37,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking before the RC:** the retention command is renamed `audit:purge` →
+  `audit:prune` (class `PurgeActivityLogCommand` → `PruneActivityLogCommand`),
+  the fleet `prune` verb. No alias ships: a product that schedules or calls
+  `audit:purge` itself must switch to `audit:prune`.
+- **Breaking before the RC:** the `audit.purge.*` config keys are renamed
+  `audit.prune.*` (`schedule`, `time`, `chunk_size`), so the config matches the
+  command. No alias: boot stops while a published config still has an
+  `audit.purge` block, instead of ignoring it.
+- `audit.migrations.load` reads `AUDIT_MIGRATIONS_LOAD` (default `true`).
 - **Breaking before the RC:** all 29/11 deprecated aliases and trait wrappers
   are removed. `AuditAnonymiserContract` is the one anonymiser contract and
   declares `anonymise()`, `anonymiseForErasure()` and `ownedRowsForExport()`.

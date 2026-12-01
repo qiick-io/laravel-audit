@@ -12,7 +12,7 @@ config key is missing below.
 
 Public means the name, the public methods and constructor, public constants
 and the public properties of readonly value objects. Internal on purpose:
-`AuditBootChecks`, `PurgeActivityLogCommand` (the command name is public, not
+`AuditBootChecks`, `PruneActivityLogCommand` (the command name is public, not
 the class), `StringKeyedMorphMany`, `ActivityAttributionService`,
 `ActivityLoggerService`, `RetentionPurgeService` and
 `SecretAttributeFloorService`. `AuditContext::rememberHttpRequest()`
@@ -72,10 +72,10 @@ Every key sits in `config/audit.php`, which documents each one:
 - `audit.retention_days`
 - `audit.security_log_names`
 - `audit.security_retention_days`
-- `audit.purge.schedule`
-- `audit.purge.time`
-- `audit.purge.chunk_size`
-- `audit.migrations.load`
+- `audit.prune.schedule`
+- `audit.prune.time`
+- `audit.prune.chunk_size`
+- `audit.migrations.load` (env `AUDIT_MIGRATIONS_LOAD`)
 - `audit.columns`
 
 The package also sets and checks Spatie's keys: it fills
@@ -109,7 +109,7 @@ the impersonating principal's public id, and erasure will clear it like
 
 ## Artisan commands
 
-- `audit:purge` (scheduled daily by the provider unless `audit.purge.schedule`
+- `audit:prune` (scheduled daily by the provider unless `audit.prune.schedule`
   is false). `--dry-run` counts what each of the two passes would delete and
   leaves every row untouched. Spatie's `activitylog:clean` stays available and
   goes through the same retention floors.
@@ -185,8 +185,8 @@ migration, never in place:
 - **Retention.** Two floors (`audit.retention_days`, default 365;
   `audit.security_retention_days`, default 730, never shorter) on `created_at`,
   the security logs named by `audit.security_log_names` (trimmed, lower case),
-  `audit:purge` as the deleting command, scheduled daily by the package unless
-  `audit.purge.schedule` is false, `audit:purge --dry-run` as the read-only
+  `audit:prune` as the deleting command, scheduled daily by the package unless
+  `audit.prune.schedule` is false, `audit:prune --dry-run` as the read-only
   preview, and `activitylog:clean` bound to the same floors.
 - **Erasure and export interfaces.** `AuditEraser::erase()` with its named
   arguments and `DELETE` / `ANONYMISE` modes and the optional organisation

@@ -56,6 +56,13 @@ final readonly class AuditBootChecks
             throw new RuntimeException('audit.user_agent_max was renamed to audit.user_agent_max_length: rename the key in config/audit.php.');
         }
 
+        // Renamed before 1.0 with the audit:prune command. A leftover block
+        // would be ignored, so a product that turned the package schedule off
+        // would silently get a second, package-scheduled prune.
+        if ($this->config->has('audit.purge')) {
+            throw new RuntimeException('audit.purge was renamed to audit.prune: rename the block in config/audit.php.');
+        }
+
         if ($this->config->get('app.timezone') !== 'UTC') {
             throw new RuntimeException('app.timezone must be UTC: audit timestamps are stored and exported in UTC.');
         }

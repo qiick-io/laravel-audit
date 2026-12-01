@@ -24,7 +24,7 @@ uses(DatabaseMigrations::class);
 
 beforeEach(function (): void {
     $this->travelTo(now('UTC')->setDate(2026, 11, 25)->setTime(12, 0));
-    config()->set('audit.purge.chunk_size', 3);
+    config()->set('audit.prune.chunk_size', 3);
 });
 
 function insertConcurrencyRow(string $logName, int $ageInDays): int
@@ -93,7 +93,7 @@ it('never deletes a row that is no longer past its floor when the delete runs', 
 
 it('schedules the purge on one server and without overlapping runs', function (): void {
     $purgeEvent = collect(app(Schedule::class)->events())
-        ->first(fn (ScheduledEvent $event): bool => str_contains((string) $event->command, 'audit:purge'));
+        ->first(fn (ScheduledEvent $event): bool => str_contains((string) $event->command, 'audit:prune'));
 
     expect($purgeEvent)->not->toBeNull()
         ->and($purgeEvent->withoutOverlapping)->toBeTrue()

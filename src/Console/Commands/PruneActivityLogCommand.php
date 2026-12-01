@@ -18,11 +18,11 @@ use Qiick\Audit\Services\RetentionPurgeService;
  * 2. rows of the security logs older than `audit.security_retention_days`
  *    (730).
  *
- * @internal The command name `audit:purge` is the public surface, not the class.
+ * @internal The command name `audit:prune` is the public surface, not the class.
  */
-final class PurgeActivityLogCommand extends Command
+final class PruneActivityLogCommand extends Command
 {
-    protected $signature = 'audit:purge {--dry-run : Count the rows each pass would purge without deleting them}';
+    protected $signature = 'audit:prune {--dry-run : Count the rows each pass would purge without deleting them}';
 
     protected $description = 'Delete activity rows past their retention: 365 days, 730 for the security logs';
 

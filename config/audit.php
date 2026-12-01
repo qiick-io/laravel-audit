@@ -52,7 +52,7 @@ return [
      * Retention: general logs are kept 365 days and security logs 730 days,
      * because security events must remain available for two years. The list
      * below selects those logs; names compare in lower case. The daily
-     * `audit:purge` deletes in two chunked passes so the two floors cannot be
+     * `audit:prune` deletes in two chunked passes so the two floors cannot be
      * conflated. retention_days also feeds Spatie's
      * activitylog.clean_after_days, and Spatie's activitylog:clean goes
      * through the same two floors (the package's clean action).
@@ -61,11 +61,11 @@ return [
     'security_log_names' => ['auth', 'security', 'access', 'api-keys'],
     'security_retention_days' => 730,
 
-    'purge' => [
+    'prune' => [
         /*
          * Retention is a privacy obligation, so the provider schedules the
          * purge daily unless the product turns this off and schedules
-         * `audit:purge` itself.
+         * `audit:prune` itself.
          */
         'schedule' => true,
 
@@ -78,7 +78,7 @@ return [
 
     'migrations' => [
         /* Load the package's activity_log migration (externa 1.x sets false). */
-        'load' => true,
+        'load' => env('AUDIT_MIGRATIONS_LOAD', true),
     ],
 
     /*
