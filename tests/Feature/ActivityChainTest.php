@@ -304,7 +304,8 @@ it('hashes the documented payload, so another release or tool can recompute ever
     foreach ($rowsToSeal as $position => $values) {
         $sealedRow = $sealedRows[$position];
         $personalPayload = $sealedRow->personal_salt."\n".implode("\n", array_map(
-            fn (string $column): string => expectedPayloadLine($column, $values[$column]),
+            // As stored: MySQL rewrites JSON with its own spacing, and the seal hashes what the row holds.
+            fn (string $column): string => expectedPayloadLine($column, (string) $sealedRow->{$column}),
             ['description', 'subject_id', 'causer_id', 'actor_principal_public_id', 'owner_principal_public_id', 'attribute_changes', 'properties', 'request_id', 'trace_id'],
         ));
         $contentPayload = ($previousHash ?? '')."\n".implode("\n", [
