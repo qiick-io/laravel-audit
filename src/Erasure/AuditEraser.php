@@ -102,7 +102,7 @@ final class AuditEraser
      * must leave them. The package anonymiser skips them itself; this guard
      * holds a product replacement to the same rule.
      *
-     * @return list<stdClass>
+     * @return array<int, stdClass>
      */
     private function heldRows(ConnectionInterface $connection, Activity $activityModel, ?string $organisationId): array
     {
@@ -113,16 +113,12 @@ final class AuditEraser
             ->when($organisationId !== null, fn (Builder $query) => $query->where('organisation_id', $organisationId))
             ->pluck('id')->all();
 
-        if ($heldIds === []) {
-            return [];
-        }
-
-        return array_values($connection->table($activityModel->getTable())
-            ->whereIn('id', $heldIds)->orderBy('id')->lockForUpdate()->get()->all());
+        return $connection->table($activityModel->getTable())
+            ->whereIn('id', $heldIds)->orderBy('id')->lockForUpdate()->get()->all();
     }
 
     /**
-     * @param  list<stdClass>  $heldRows
+     * @param  array<int, stdClass>  $heldRows
      *
      * @throws LogicException rolling the erasure back, when a held row changed
      */
@@ -147,11 +143,8 @@ final class AuditEraser
         $rows = $connection->table($activityModel->getTable())
             ->where('anonymised_at', '>=', $activityModel->fromDateTime($startedAt))->whereNotNull('personal_salt')
             ->orderBy('id')->get(['id', 'public_id']);
-        $publicIds = [];
-
-        foreach ($rows as $row) {
-            $publicIds[] = is_scalar($row->public_id) ? (string) $row->public_id : '';
-        }
+        /** @var list<string> $publicIds public_id is a non-null uuid column */
+        $publicIds = $rows->pluck('public_id')->all();
 
         if ($publicIds === []) {
             return;

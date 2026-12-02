@@ -59,6 +59,8 @@ it('clears the reserved columns a caller set through tap() (issue #34)', functio
         $activity->content_hash = str_repeat('a', 64);
         $activity->previous_hash = str_repeat('b', 64);
         $activity->chain_key = 'forged-chain';
+        $activity->personal_digest = 'sha256:v1:'.str_repeat('c', 64);
+        $activity->personal_salt = str_repeat('d', 32);
         $activity->batch_uuid = '0193a3b0-7c1d-7000-8000-00000000babe';
         // A row is never born under legal hold: a hold would keep it from erasure.
         $activity->retain_until = '2099-01-01 00:00:00';
@@ -66,6 +68,6 @@ it('clears the reserved columns a caller set through tap() (issue #34)', functio
 
     app(ActivityBuffer::class)->flush();
 
-    expect(Activity::query()->sole()->only(['trace_id', 'content_hash', 'previous_hash', 'chain_key', 'batch_uuid', 'retain_until']))
-        ->toBe(['trace_id' => null, 'content_hash' => null, 'previous_hash' => null, 'chain_key' => null, 'batch_uuid' => null, 'retain_until' => null]);
+    expect(Activity::query()->sole()->only(['trace_id', 'content_hash', 'previous_hash', 'chain_key', 'personal_digest', 'personal_salt', 'batch_uuid', 'retain_until']))
+        ->toBe(['trace_id' => null, 'content_hash' => null, 'previous_hash' => null, 'chain_key' => null, 'personal_digest' => null, 'personal_salt' => null, 'batch_uuid' => null, 'retain_until' => null]);
 })->with(['stored directly' => false, 'buffered' => true]);

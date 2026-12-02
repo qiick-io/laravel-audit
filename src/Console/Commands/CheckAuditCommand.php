@@ -92,7 +92,7 @@ final class CheckAuditCommand extends Command
      * A column narrower than the package writes fails on the first long
      * value. SQLite declares no width and stores any length.
      *
-     * @param  list<array<string, mixed>>  $columns
+     * @param  list<array{name: string, type: string}>  $columns
      * @param  array<string, int>  $minimumWidths
      * @return list<string>
      */
@@ -100,15 +100,12 @@ final class CheckAuditCommand extends Command
     {
         $problems = [];
 
-        foreach ($columns as $column) {
-            $name = $column['name'] ?? null;
-            $type = $column['type'] ?? null;
-
-            if (! is_string($name) || ! is_string($type) || ! isset($minimumWidths[$name])) {
+        foreach ($columns as ['name' => $name, 'type' => $type]) {
+            if (! isset($minimumWidths[$name])) {
                 continue;
             }
 
-            if (preg_match('/\((\d+)\)/', $type, $width) === 1 && (int) $width[1] < $minimumWidths[$name]) {
+            if (preg_match('/\((\d+)\)/', $type, $width) === 1 && $width[1] < $minimumWidths[$name]) {
                 $problems[] = "stores {$name} in {$type}, narrower than the {$minimumWidths[$name]} characters the package writes";
             }
         }
@@ -120,7 +117,7 @@ final class CheckAuditCommand extends Command
      * The indexes the package queries by: each must exist with these leading
      * columns, or tenant pages, prune, erasure and the chain scan the table.
      *
-     * @param  list<array<string, mixed>>  $indexes
+     * @param  list<array{columns: list<string>, unique: bool}>  $indexes
      * @return list<string>
      */
     private function missingIndexes(array $indexes, string $subjectIdColumn, string $causerIdColumn): array
@@ -137,9 +134,8 @@ final class CheckAuditCommand extends Command
             $isIndexed = false;
 
             foreach ($indexes as $index) {
-                $columns = is_array($index['columns'] ?? null) ? $index['columns'] : [];
-                $isUniqueWhereRequired = $requiredColumns !== ['public_id'] || ($index['unique'] ?? false) === true;
-                $isIndexed = $isIndexed || (array_slice($columns, 0, count($requiredColumns)) === $requiredColumns && $isUniqueWhereRequired);
+                $isUniqueWhereRequired = $requiredColumns !== ['public_id'] || $index['unique'];
+                $isIndexed = $isIndexed || (array_slice($index['columns'], 0, count($requiredColumns)) === $requiredColumns && $isUniqueWhereRequired);
             }
 
             if (! $isIndexed) {

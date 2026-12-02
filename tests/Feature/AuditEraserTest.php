@@ -11,6 +11,8 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Qiick\Audit\Contracts\AuditAnonymiserContract;
+use Qiick\Audit\Data\ErasureSubjectData;
+use Qiick\Audit\Data\MorphReferenceData;
 use Qiick\Audit\Erasure\AuditEraser;
 use Qiick\Audit\Erasure\ErasureReport;
 use Qiick\Audit\Erasure\OrganisationScopeUnsupportedException;
@@ -473,3 +475,28 @@ it('finds the person\'s rows by the principal columns and reports the principal 
         ->toEqual((object) ['description' => 'Bob asked the agent', 'anonymised_at' => null])
         ->and(json_decode((string) DB::table('activity_log')->where('id', $sharedAgentForAnotherOwner)->value('properties'), true))->toBe(['email' => 'bob@example.com']);
 });
+
+it('matches the user by morph alias and class name once each', function (bool $hasMorphMap, array $expectedMorphTypes): void {
+    if (! $hasMorphMap) {
+        Relation::morphMap([], false);
+    }
+
+    $capturedMorphTypes = [];
+    $anonymiser = Mockery::mock(AuditAnonymiserContract::class);
+    $anonymiser->shouldReceive('anonymiseForErasure')->once()->andReturnUsing(
+        function (mixed $activityModel, ErasureSubjectData $subject) use (&$capturedMorphTypes): ErasureReport {
+            $capturedMorphTypes = array_map(fn (MorphReferenceData $ref): string => $ref->type, $subject->refs);
+
+            return new ErasureReport('qiick/laravel-audit', AuditEraser::ANONYMISE, false, []);
+        },
+    );
+    app()->instance(AuditAnonymiserContract::class, $anonymiser);
+    app()->forgetInstance(AuditEraser::class);
+
+    app(AuditEraser::class)->erase('420000', (string) Str::uuid(), AuditEraser::ANONYMISE);
+
+    expect($capturedMorphTypes)->toBe($expectedMorphTypes);
+})->with([
+    'with a morph map' => [true, ['user', AuthenticatableRecord::class]],
+    'without one, the class name only once' => [false, [AuthenticatableRecord::class]],
+]);

@@ -117,7 +117,7 @@ final class ActivityChainService
         $head = self::chain($connection->table($table), $chainKey)
             ->whereNotNull('content_hash')->orderByDesc('id')->lockForUpdate()->first(['id', 'content_hash']);
         $candidates = self::chain($connection->table($table)->useWritePdo(), $chainKey)
-            ->whereNull('content_hash')->where('id', '>', $head === null ? 0 : $head->id)
+            ->whereNull('content_hash')->when($head, fn (Builder $query, stdClass $head) => $query->where('id', '>', $head->id))
             ->orderBy('id')->limit(self::CHUNK_SIZE)->get(['id', 'created_at'])->all();
         $ids = [];
 
@@ -129,10 +129,6 @@ final class ActivityChainService
             }
 
             $ids[] = self::text($candidate->id);
-        }
-
-        if ($ids === []) {
-            return 0;
         }
 
         $rows = $connection->table($table)->whereIn('id', $ids)->whereNull('content_hash')
@@ -192,8 +188,8 @@ final class ActivityChainService
             $previous = null;
 
             foreach (self::chain($connection->table($table), $chainKey)->whereNotNull('content_hash')->lazyById(self::CHUNK_SIZE) as $row) {
-                $hasUnsealedRowsBefore = fn (): bool => self::chain($connection->table($table), $chainKey)
-                    ->whereNull('content_hash')->where('id', '>', $previous === null ? 0 : $previous->id)->where('id', '<', $row->id)->exists();
+                $hasUnsealedRowsBefore = fn (stdClass $previous): bool => self::chain($connection->table($table), $chainKey)
+                    ->whereNull('content_hash')->where('id', '>', $previous->id)->where('id', '<', $row->id)->exists();
                 $break = self::rowBreak($row, $previous, $pruneFloor, $erasedPublicIds, $hasUnsealedRowsBefore, $report['gaps']);
 
                 if ($break !== null) {
@@ -219,8 +215,8 @@ final class ActivityChainService
     }
 
     /**
-     * @param  array<string, true>  $erasedPublicIds
-     * @param  callable(): bool  $hasUnsealedRowsBefore  whether an unsealed row sits between $previous and $row
+     * @param  array<string, string>  $erasedPublicIds
+     * @param  callable(stdClass): bool  $hasUnsealedRowsBefore  whether an unsealed row sits between $previous and $row
      */
     private static function rowBreak(stdClass $row, ?stdClass $previous, Carbon $pruneFloor, array $erasedPublicIds, callable $hasUnsealedRowsBefore, int &$gaps): ?string
     {
@@ -230,7 +226,7 @@ final class ActivityChainService
         } elseif ($row->previous_hash !== $previous->content_hash) {
             // The prune deletes whole rows; a row left without its hash
             // inside the gap was unlinked by somebody else.
-            if (! self::utc($previous->created_at)->isBefore($pruneFloor) || $hasUnsealedRowsBefore()) {
+            if (! self::utc($previous->created_at)->isBefore($pruneFloor) || $hasUnsealedRowsBefore($previous)) {
                 return 'previous_hash does not link to row '.self::text($previous->public_id);
             }
 
@@ -267,7 +263,7 @@ final class ActivityChainService
 
         foreach (array_chunk($anonymisedPublicIds, self::ERASED_IDS_PER_RECORD) as $publicIds) {
             $connection->table($table)->insert([
-                'public_id' => (string) Str::uuid7(),
+                'public_id' => Str::uuid7()->toString(),
                 'log_name' => self::ERASURE_LOG_NAME,
                 'event' => self::ERASURE_EVENT,
                 'description' => 'Activity rows anonymised',
@@ -284,7 +280,7 @@ final class ActivityChainService
      * shortcut: loads every erased public id into memory; fine for erasure
      * volumes, move to a per-row lookup if a product erases millions of rows.
      *
-     * @return array<string, true>
+     * @return array<string, string>
      */
     private function erasedPublicIds(ConnectionInterface $connection, string $table): array
     {
@@ -298,7 +294,7 @@ final class ActivityChainService
 
             foreach (is_array($publicIds) ? $publicIds : [] as $publicId) {
                 if (is_string($publicId)) {
-                    $erasedPublicIds[$publicId] = true;
+                    $erasedPublicIds[$publicId] = $publicId;
                 }
             }
         }
@@ -352,6 +348,7 @@ final class ActivityChainService
 
     private static function text(mixed $value): string
     {
-        return is_scalar($value) ? (string) $value : '';
+        // A non-scalar (only ever null here) reads as the empty string.
+        return (string) (is_scalar($value) ? $value : null);
     }
 }

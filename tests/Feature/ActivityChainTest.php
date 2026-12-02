@@ -243,21 +243,102 @@ it('warns about unsealed rows older than the seal interval without failing', fun
 });
 
 it('stops a chain without forking it when another seal links the rows first', function (): void {
-    chainRow(ORGANISATION_A);
+    $first = chainRow(ORGANISATION_A);
+    $second = chainRow(ORGANISATION_A);
     $hasInterleaved = false;
 
-    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$hasInterleaved): void {
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$hasInterleaved, $first): void {
         // The unlocked candidate read selects (id, created_at); quoting differs per engine.
         if ($hasInterleaved || preg_match('/created_at\W{0,2} from/', $query->sql) !== 1) {
             return;
         }
 
+        // The other seal links only the first row: sealing the second from the old head would fork the chain.
         $hasInterleaved = true;
-        DB::table('activity_log')->update(['content_hash' => 'sha256:v1:'.str_repeat('a', 64)]);
+        DB::table('activity_log')->where('id', $first)->update(['content_hash' => 'sha256:v1:'.str_repeat('a', 64)]);
     });
 
     expect(sealChains())->toBe(0)
-        ->and(DB::table('activity_log')->value('content_hash'))->toBe('sha256:v1:'.str_repeat('a', 64));
+        ->and(DB::table('activity_log')->where('id', $first)->value('content_hash'))->toBe('sha256:v1:'.str_repeat('a', 64))
+        ->and(DB::table('activity_log')->where('id', $second)->value('content_hash'))->toBeNull();
+});
+
+it('seals a chain longer than one chunk in one run', function (): void {
+    foreach (range(1, 501) as $rowNumber) {
+        chainRow(ORGANISATION_A);
+    }
+
+    expect(sealChains())->toBe(501)
+        ->and(DB::table('activity_log')->whereNull('content_hash')->exists())->toBeFalse()
+        ->and(verifyChains())->toMatchArray(['exit' => 0]);
+});
+
+/** One payload line as docs/reference-schema.md specifies it: `name=N` or `name=S<bytes>:<value>`. */
+function expectedPayloadLine(string $column, ?string $value): string
+{
+    return $column.'='.($value === null ? 'N' : 'S'.strlen($value).':'.$value);
+}
+
+it('hashes the documented payload, so another release or tool can recompute every link', function (): void {
+    $rowValues = fn (string $publicId, string $description): array => [
+        'public_id' => $publicId, 'log_name' => 'auth', 'event' => 'signed-in', 'subject_type' => 'user',
+        'causer_type' => 'user', 'organisation_id' => ORGANISATION_A, 'schema_version' => 3, 'chain_key' => ORGANISATION_A,
+        'batch_uuid' => '0193a3b0-7c1d-7000-8000-00000000babe', 'created_at' => '2026-12-01 11:50:00',
+        'description' => $description, 'subject_id' => '42', 'causer_id' => '43',
+        'actor_principal_public_id' => '0193a3b0-7c1d-7000-8000-00000000a6e7',
+        'owner_principal_public_id' => '0193a3b0-7c1d-7000-8000-00000000013e',
+        'attribute_changes' => '{"attributes":{"name":"Ada"}}', 'properties' => '{"ip":"192.0.2.1"}',
+        'request_id' => 'request-1', 'trace_id' => str_repeat('f', 32),
+    ];
+    $rowsToSeal = [
+        $rowValues('0193a3b0-7c1d-7000-8000-000000000001', 'Ada Lovelace signed in'),
+        $rowValues('0193a3b0-7c1d-7000-8000-000000000002', 'Ada Lovelace signed out'),
+    ];
+    DB::table('activity_log')->insert($rowsToSeal);
+
+    sealChains();
+
+    $sealedRows = DB::table('activity_log')->orderBy('id')->get()->all();
+    $previousHash = null;
+
+    foreach ($rowsToSeal as $position => $values) {
+        $sealedRow = $sealedRows[$position];
+        $personalPayload = $sealedRow->personal_salt."\n".implode("\n", array_map(
+            fn (string $column): string => expectedPayloadLine($column, $values[$column]),
+            ['description', 'subject_id', 'causer_id', 'actor_principal_public_id', 'owner_principal_public_id', 'attribute_changes', 'properties', 'request_id', 'trace_id'],
+        ));
+        $contentPayload = ($previousHash ?? '')."\n".implode("\n", [
+            ...array_map(
+                fn (string $column): string => expectedPayloadLine($column, (string) $values[$column]),
+                ['public_id', 'log_name', 'event', 'subject_type', 'causer_type', 'organisation_id', 'schema_version', 'chain_key', 'batch_uuid', 'created_at'],
+            ),
+            expectedPayloadLine('personal_digest', $sealedRow->personal_digest),
+        ]);
+
+        expect($sealedRow->personal_digest)->toBe('sha256:v1:'.hash('sha256', $personalPayload))
+            ->and($sealedRow->previous_hash)->toBe($previousHash)
+            ->and($sealedRow->content_hash)->toBe('sha256:v1:'.hash('sha256', $contentPayload));
+
+        $previousHash = $sealedRow->content_hash;
+    }
+});
+
+it('writes the erasure record as a current, held row of the instance chain', function (): void {
+    $insertStatements = [];
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$insertStatements): void {
+        $insertStatements[] = $query->sql;
+    });
+
+    ActivityChainService::recordErasure(DB::connection(), 'activity_log', config(), ['0193a3b0-7c1d-7000-8000-000000000001']);
+
+    $record = DB::table('activity_log')->sole();
+
+    expect($record->schema_version)->toEqual(Activity::currentSchemaVersion())
+        ->and($record->updated_at)->toBe(Activity::newConfiguredModel()->fromDateTime(now('UTC')))
+        ->and($record->chain_key)->toBeNull()
+        ->and(Str::isUuid($record->public_id))->toBeTrue()
+        // The row states its format itself: the frozen column default would not follow a format bump.
+        ->and($insertStatements[0])->toContain('schema_version');
 });
 
 it('schedules the seal hourly on one server unless the product turns it off', function (bool $isScheduled): void {

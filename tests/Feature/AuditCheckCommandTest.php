@@ -114,7 +114,21 @@ it('fails when an index the package queries by is missing', function (string $in
     ['activity_log_actor_principal_public_id_index', 'actor_principal_public_id'],
     ['activity_log_owner_principal_public_id_index', 'owner_principal_public_id'],
     ['activity_log_organisation_created_at', 'organisation_id, created_at'],
+    ['subject', 'subject_type, subject_id'],
+    ['causer', 'causer_type, causer_id'],
+    ['activity_log_log_name_created_at', 'log_name, created_at'],
+    ['activity_log_created_at_index', 'created_at'],
+    ['activity_log_request_id_index', 'request_id'],
+    ['activity_log_content_hash_index', 'content_hash'],
+    ['activity_log_previous_hash_index', 'previous_hash'],
 ]);
+
+it('accepts an index that leads with the required columns and adds more', function (): void {
+    adoptedActivityLog(fn (Blueprint $table) => $table->dropIndex('activity_log_request_id_index'));
+    adoptedActivityLog(fn (Blueprint $table) => $table->index(['request_id', 'id'], 'activity_log_request_id_id'));
+
+    $this->artisan('audit:check')->expectsOutput('Audit configuration and table are ready.')->assertExitCode(0);
+});
 
 it('fails when public_id is indexed but not unique', function (): void {
     adoptedActivityLog(fn (Blueprint $table) => $table->dropUnique('activity_log_public_id_unique'));
@@ -125,12 +139,41 @@ it('fails when public_id is indexed but not unique', function (): void {
         ->assertExitCode(1);
 });
 
-it('fails when a hash column is narrower than the tagged hashes', function (): void {
-    adoptedActivityLog(fn (Blueprint $table) => $table->char('content_hash', 64)->nullable()->change());
+/**
+ * Re-declares an adopted column with a raw type, which SQLite keeps verbatim
+ * (Blueprint declares no length there), and restores its indexes.
+ */
+function retypeActivityColumn(string $column, string $type): void
+{
+    $indexes = array_filter(Schema::getIndexes('activity_log'), fn (array $index): bool => in_array($column, $index['columns'], true));
+    adoptedActivityLog(function (Blueprint $table) use ($indexes): void {
+        foreach ($indexes as $index) {
+            $table->dropIndex($index['name']);
+        }
+    });
+    adoptedActivityLog(fn (Blueprint $table) => $table->dropColumn($column));
+    DB::statement("ALTER TABLE activity_log ADD {$column} {$type} NULL");
+    adoptedActivityLog(function (Blueprint $table) use ($indexes): void {
+        foreach ($indexes as $index) {
+            $table->index($index['columns'], $index['name']);
+        }
+    });
+}
 
+it('fails only when a column is narrower than the values the package writes', function (string $column, int $width): void {
+    retypeActivityColumn($column, "varchar({$width})");
+    $this->artisan('audit:check')->expectsOutput('Audit configuration and table are ready.')->assertExitCode(0);
+
+    $narrower = $width - 1;
+    retypeActivityColumn($column, "varchar({$narrower})");
     $this->artisan('audit:check')->assertExitCode(1)
-        ->expectsOutputToContain('stores content_hash in');
-})->skip(fn (): bool => DB::getDriverName() === 'sqlite', 'SQLite has no varchar length');
+        // The type reads as each driver names it (PostgreSQL: character varying).
+        ->expectsOutputToContain("The activity_log table stores {$column} in ")
+        ->expectsOutputToContain("({$narrower}), narrower than the {$width} characters the package writes.");
+})->with([
+    ['subject_id', 64], ['causer_id', 64], ['request_id', 128], ['trace_id', 32], ['content_hash', 160],
+    ['previous_hash', 160], ['personal_digest', 160], ['chain_key', 64], ['personal_salt', 32],
+]);
 
 it('fails when a stored hash has a format this release does not know', function (string $column): void {
     DB::table('activity_log')->insert([
