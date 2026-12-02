@@ -14,7 +14,7 @@ Public means the name, the public methods and constructor, public constants
 and the public properties of readonly value objects. Internal on purpose:
 `AuditBootChecks`, `PruneActivityLogCommand` (the command name is public, not
 the class), `StringKeyedMorphMany`, `ActivityAttributionService`,
-`ActivityLoggerService`, `RetentionPurgeService` and
+`ActivityLoggerService`, `RetentionPurgeService`, `SettingsChangeLogService` (bound for laravel-settings, see the README) and
 `SecretAttributeFloorService`. `AuditContext::rememberHttpRequest()`
 and `AuditContext::httpRequest()` are `@internal` methods of a public class.
 

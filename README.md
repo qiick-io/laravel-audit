@@ -217,6 +217,27 @@ the product's `OrganisationResolverContract` binding (default: none). `request_i
 comes from the `request_id` key of Laravel's context, which
 `qiick/laravel-http-basics` sets.
 
+## Settings history
+
+With `qiick/laravel-settings` installed, the provider binds
+`SettingsChangeRecorderContract` (with `bind`, so it replaces the settings
+no-op in either provider order; a product binding registered later still
+wins). Every settings write then adds one row per key, inside the settings
+transaction, so the row commits or rolls back with the setting:
+
+| Field | Value |
+| --- | --- |
+| `log_name` | `settings` |
+| `event` | `created`, `updated` or `cleared` |
+| `description` | `settings.<event>` |
+| `attribute_changes` | `{"attributes": {"<key>": new}, "old": {"<key>": old}}`; a secret is `[redacted]` (settings masks it, and the secret floor applies too) |
+| `properties.setting` | `scope`, `scope_id` (null for a user scope), `organisation_id`, `group`, `key`, `revision`, `is_secret` |
+| `organisation_id` | the setting's organisation, through `Audit::inOrganisation()` |
+| `subject` | for a user's setting, that user (resolved through the default guard's provider), so erasure scrubs the row as theirs |
+
+The causer and actor come from the usual attribution. Query a setting's
+history with `Activity::inLog('settings')` and `properties->setting->key`.
+
 ## Transactions
 
 - **A logged row joins the ambient transaction**, as Spatie's does: the row is
