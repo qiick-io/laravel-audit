@@ -6,6 +6,7 @@ use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
@@ -166,10 +167,9 @@ it('fails only when a column is narrower than the values the package writes', fu
 
     $narrower = $width - 1;
     retypeActivityColumn($column, "varchar({$narrower})");
-    $this->artisan('audit:check')->assertExitCode(1)
-        // The type reads as each driver names it (PostgreSQL: character varying).
-        ->expectsOutputToContain("The activity_log table stores {$column} in ")
-        ->expectsOutputToContain("({$narrower}), narrower than the {$width} characters the package writes.");
+    // The type reads as each driver names it (PostgreSQL: character varying).
+    expect(Artisan::call('audit:check'))->toBe(1)
+        ->and(Artisan::output())->toMatch("/The activity_log table stores {$column} in [a-z ]+\\({$narrower}\\), narrower than the {$width} characters the package writes\\./");
 })->with([
     ['subject_id', 64], ['causer_id', 64], ['request_id', 128], ['trace_id', 32], ['content_hash', 160],
     ['previous_hash', 160], ['personal_digest', 160], ['chain_key', 64], ['personal_salt', 32],
