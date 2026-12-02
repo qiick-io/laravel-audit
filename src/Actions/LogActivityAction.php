@@ -26,8 +26,10 @@ use Spatie\Activitylog\Actions\LogActivityAction as SpatieLogActivityAction;
  * beforeLogging callback (ActivityAttributionService), so the server always wins. It
  * redacts secret values in attribute_changes, resolves description
  * placeholders through the secret floor, and replaces any public_id a
- * caller set, and clears the reserved columns (trace_id, content_hash,
- * previous_hash, batch_uuid) a caller set through tap().
+ * caller set, clears the reserved and chain columns (trace_id, content_hash,
+ * previous_hash, personal_digest, personal_salt, batch_uuid) and the legal
+ * hold (retain_until) a caller set through tap(), and stamps chain_key with
+ * the organisation: audit:seal links the row later.
  *
  * It also writes `schema_version` itself rather than relying on the column
  * default: externa's adopted table defaults to `0` (legacy rows), and every
@@ -55,6 +57,14 @@ class LogActivityAction extends SpatieLogActivityAction
         foreach (Activity::reservedColumns() as $reservedColumn) {
             $activity->setAttribute($reservedColumn, null);
         }
+
+        // One chain per organisation (null = the instance), so tenants never
+        // wait on each other's chain; audit:seal links the row later.
+        $activity->setAttribute('chain_key', $activity->getAttribute('organisation_id'));
+
+        // A hold keeps a row from erasure, so only the product's legal-hold
+        // process sets it, on stored rows; a row is never born held.
+        $activity->setAttribute('retain_until', null);
 
         // One spelling per log, so the retention floors match on every engine.
         $logName = $activity->getAttribute('log_name');

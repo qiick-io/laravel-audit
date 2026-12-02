@@ -17,6 +17,8 @@ use Qiick\Audit\Anonymisation\ActivityAnonymiser;
 use Qiick\Audit\AuditContext;
 use Qiick\Audit\Console\Commands\CheckAuditCommand;
 use Qiick\Audit\Console\Commands\PruneActivityLogCommand;
+use Qiick\Audit\Console\Commands\SealActivityChainCommand;
+use Qiick\Audit\Console\Commands\VerifyActivityChainCommand;
 use Qiick\Audit\Contracts\AuditActorResolverContract;
 use Qiick\Audit\Contracts\AuditAnonymiserContract;
 use Qiick\Audit\Contracts\OrganisationResolverContract;
@@ -105,8 +107,9 @@ final class AuditServiceProvider extends ServiceProvider
         $config = $this->app->make('config');
         $packageDefaults = require __DIR__.'/../../config/audit.php';
 
-        foreach (['prune', 'migrations', 'columns'] as $block) {
-            $configuredBlock = $config->get("audit.{$block}");
+        foreach (['chain', 'prune', 'migrations', 'columns'] as $block) {
+            // A block an older published file does not have takes the defaults.
+            $configuredBlock = $config->has("audit.{$block}") ? $config->get("audit.{$block}") : [];
 
             if (! is_array($configuredBlock)) {
                 throw new InvalidArgumentException("audit.{$block} must be an array.");
@@ -123,7 +126,7 @@ final class AuditServiceProvider extends ServiceProvider
 
         // A string 'true' would leave the purge unscheduled or the table
         // missing without a word: the switches take booleans only.
-        foreach (['audit.prune.schedule', 'audit.migrations.load'] as $switch) {
+        foreach (['audit.chain.schedule', 'audit.prune.schedule', 'audit.migrations.load'] as $switch) {
             if (! is_bool($config->get($switch))) {
                 throw new InvalidArgumentException("{$switch} must be true or false.");
             }
@@ -168,9 +171,13 @@ final class AuditServiceProvider extends ServiceProvider
         $config = $this->app->make('config');
         $config->set('activitylog.clean_after_days', $config->get('audit.retention_days'));
 
-        $this->commands([PruneActivityLogCommand::class, CheckAuditCommand::class]);
+        $this->commands([PruneActivityLogCommand::class, CheckAuditCommand::class, SealActivityChainCommand::class, VerifyActivityChainCommand::class]);
 
         $this->callAfterResolving(Schedule::class, function (Schedule $schedule) use ($config): void {
+            if ($config->get('audit.chain.schedule') === true) {
+                $schedule->command(SealActivityChainCommand::class)->hourly()->withoutOverlapping()->onOneServer();
+            }
+
             if ($config->get('audit.prune.schedule') !== true) {
                 return;
             }

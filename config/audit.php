@@ -61,6 +61,15 @@ return [
     'security_log_names' => ['auth', 'security', 'access', 'api-keys'],
     'security_retention_days' => 730,
 
+    'chain' => [
+        /*
+         * The hourly `audit:seal` links new rows into their tamper-evident
+         * hash chain (one per organisation). Turn it off only to schedule
+         * `audit:seal` yourself; `audit:verify` checks the chains.
+         */
+        'schedule' => true,
+    ],
+
     'prune' => [
         /*
          * Retention is a privacy obligation, so the provider schedules the

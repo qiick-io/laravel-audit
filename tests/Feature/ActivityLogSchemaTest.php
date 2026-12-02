@@ -44,6 +44,8 @@ it('has exactly the package columns', function (): void {
         'subject_id',
         'causer_type',
         'causer_id',
+        'actor_principal_public_id',
+        'owner_principal_public_id',
         'organisation_id',
         'attribute_changes',
         'properties',
@@ -52,7 +54,11 @@ it('has exactly the package columns', function (): void {
         'trace_id',
         'content_hash',
         'previous_hash',
+        'chain_key',
+        'personal_digest',
+        'personal_salt',
         'batch_uuid',
+        'retain_until',
         'anonymised_at',
         'created_at',
         'updated_at',
@@ -80,10 +86,12 @@ it('stores morph ids as strings of 64 characters for bigint, uuid and ulid keys'
     expect($columns['request_id']['type'])->toContain('128');
 
     // W3C Trace Context trace id, as http-basics idempotency_records.trace_id;
-    // SHA-256 hex for the reserved hash chain (issue #34).
+    // Tagged hashes (`sha256:v1:<hex>`) for the reserved hash chain (issue #34),
+    // and an organisation-sized chain key.
     expect($columns['trace_id']['type'])->toContain('32')
-        ->and($columns['content_hash']['type'])->toContain('64')
-        ->and($columns['previous_hash']['type'])->toContain('64');
+        ->and($columns['content_hash']['type'])->toContain('160')
+        ->and($columns['previous_hash']['type'])->toContain('160')
+        ->and($columns['chain_key']['type'])->toContain('64');
 })->skip(fn (): bool => DB::getDriverName() === 'sqlite', 'SQLite has no varchar length');
 
 it('compares case-exact identifiers byte for byte on every engine', function (): void {
@@ -93,7 +101,7 @@ it('compares case-exact identifiers byte for byte on every engine', function ():
     if ($connection instanceof MySqlConnection) {
         $binaryCollation = $connection->isMaria() ? 'utf8mb4_nopad_bin' : 'utf8mb4_0900_bin';
 
-        foreach (['subject_type', 'subject_id', 'causer_type', 'causer_id', 'request_id', 'trace_id', 'content_hash', 'previous_hash'] as $columnName) {
+        foreach (['subject_type', 'subject_id', 'causer_type', 'causer_id', 'request_id', 'trace_id', 'content_hash', 'previous_hash', 'chain_key'] as $columnName) {
             expect($columns[$columnName]['collation'])->toBe($binaryCollation);
         }
     }
@@ -129,7 +137,9 @@ it('types organisation_id and public_id as uuid so they join a uuid organisation
     $columns = activityLogColumns();
 
     expect($columns['organisation_id']['type_name'])->toBe('uuid')
-        ->and($columns['public_id']['type_name'])->toBe('uuid');
+        ->and($columns['public_id']['type_name'])->toBe('uuid')
+        ->and($columns['actor_principal_public_id']['type_name'])->toBe('uuid')
+        ->and($columns['owner_principal_public_id']['type_name'])->toBe('uuid');
 
     Schema::create('organisations', function (Blueprint $table): void {
         $table->uuid('id')->primary();
@@ -173,7 +183,11 @@ it('has the package indexes', function (): void {
         ['trace_id'],
         ['content_hash'],
         ['previous_hash'],
+        ['chain_key', 'id'],
         ['batch_uuid'],
+        ['actor_principal_public_id'],
+        ['owner_principal_public_id'],
+        ['retain_until'],
         ['created_at'],
     ]);
 
@@ -188,12 +202,17 @@ it('has the package indexes', function (): void {
         'activity_log_content_hash_index',
         'activity_log_previous_hash_index',
         'activity_log_batch_uuid_index',
+        'activity_log_chain_key_id',
+        'activity_log_actor_principal_public_id_index',
+        'activity_log_owner_principal_public_id_index',
+        'activity_log_retain_until_index',
     ])
         ->and($indexes['activity_log_organisation_created_at']['columns'])->toBe(['organisation_id', 'created_at'])
         ->and($indexes['activity_log_log_name_created_at']['columns'])->toBe(['log_name', 'created_at'])
         ->and($indexes['activity_log_content_hash_index']['columns'])->toBe(['content_hash'])
         ->and($indexes['activity_log_previous_hash_index']['columns'])->toBe(['previous_hash'])
-        ->and($indexes['activity_log_batch_uuid_index']['columns'])->toBe(['batch_uuid']);
+        ->and($indexes['activity_log_batch_uuid_index']['columns'])->toBe(['batch_uuid'])
+        ->and($indexes['activity_log_chain_key_id']['columns'])->toBe(['chain_key', 'id']);
 
     $uniqueIndexes = collect($indexes)
         ->filter(fn (array $index): bool => $index['unique'] && ! $index['primary'])
@@ -218,9 +237,24 @@ it('stores a request id of 128 characters', function (): void {
 it('leaves the reserved hash-chain and batch columns null on a logged row (issue #34)', function (): void {
     activity()->log('reserved columns stay empty in 0.x');
 
-    expect((array) DB::table('activity_log')->first(['trace_id', 'content_hash', 'previous_hash', 'batch_uuid']))
-        ->toBe(['trace_id' => null, 'content_hash' => null, 'previous_hash' => null, 'batch_uuid' => null]);
+    expect((array) DB::table('activity_log')->first(['trace_id', 'content_hash', 'previous_hash', 'chain_key', 'batch_uuid', 'retain_until']))
+        ->toBe(['trace_id' => null, 'content_hash' => null, 'previous_hash' => null, 'chain_key' => null, 'batch_uuid' => null, 'retain_until' => null]);
 });
+
+it('stores a tagged hash of 160 characters and a chain key of 64', function (): void {
+    $taggedHash = 'sha256:v1:'.str_repeat('a', 150);
+    DB::table('activity_log')->insert([
+        'public_id' => (string) Str::uuid7(),
+        'description' => 'long hash',
+        'content_hash' => $taggedHash,
+        'previous_hash' => $taggedHash,
+        'chain_key' => str_repeat('k', 64),
+        'created_at' => now('UTC'),
+    ]);
+
+    expect((array) DB::table('activity_log')->first(['content_hash', 'previous_hash', 'chain_key']))
+        ->toBe(['content_hash' => $taggedHash, 'previous_hash' => $taggedHash, 'chain_key' => str_repeat('k', 64)]);
+})->skip(fn (): bool => DB::getDriverName() === 'sqlite', 'SQLite has no varchar length');
 
 it('refuses a duplicate public_id', function (): void {
     $publicId = (string) Str::uuid7();

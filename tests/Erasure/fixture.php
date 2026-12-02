@@ -45,6 +45,9 @@ return new class implements ErasureFixture
                 'subject_id' => 'retained',
                 'causer_type' => 'other',
                 'causer_id' => 'retained',
+                // Principal public UUIDs, kept like the morph ids as evidence.
+                'actor_principal_public_id' => 'retained',
+                'owner_principal_public_id' => 'retained',
                 'organisation_id' => 'other',
                 'attribute_changes' => 'personal',
                 'properties' => 'personal',
@@ -56,7 +59,12 @@ return new class implements ErasureFixture
                 // so erasure never needs to touch it or break the chain.
                 'content_hash' => 'other',
                 'previous_hash' => 'other',
+                'chain_key' => 'other',
+                // A salted digest; erasure deletes the salt, so it confirms nothing after.
+                'personal_digest' => 'other',
+                'personal_salt' => 'other',
                 'batch_uuid' => 'other',
+                'retain_until' => 'other',
                 'anonymised_at' => 'other',
                 'created_at' => 'other',
                 'updated_at' => 'other',
@@ -69,6 +77,8 @@ return new class implements ErasureFixture
         return [
             'activity_log.subject_id' => 'legal_obligation',
             'activity_log.causer_id' => 'legal_obligation',
+            'activity_log.actor_principal_public_id' => 'legal_obligation',
+            'activity_log.owner_principal_public_id' => 'legal_obligation',
         ];
     }
 
@@ -99,6 +109,8 @@ return new class implements ErasureFixture
             'created_at' => '2026-11-25 12:00:00',
             'log_name' => 'auth',
             'event' => 'updated',
+            'actor_principal_public_id' => null,
+            'owner_principal_public_id' => null,
         ];
 
         DB::table('activity_log')->insert([
@@ -150,6 +162,20 @@ return new class implements ErasureFixture
                     'user_agent' => $userAgent,
                 ], JSON_THROW_ON_ERROR),
                 'attribute_changes' => json_encode(['old' => ['contact' => ['first_name' => $name]]], JSON_THROW_ON_ERROR),
+            ],
+            [
+                // The person's agent acted for them; found only by the principal columns.
+                ...$attributes,
+                'public_id' => (string) Str::uuid7(),
+                'subject_type' => null,
+                'subject_id' => null,
+                'causer_type' => null,
+                'causer_id' => null,
+                'actor_principal_public_id' => strtolower($principalId),
+                'owner_principal_public_id' => strtolower($person->userPublicId),
+                'description' => "Agent drafted a reply for {$name}",
+                'properties' => json_encode(['ip' => $ipAddress], JSON_THROW_ON_ERROR),
+                'attribute_changes' => json_encode(['attributes' => ['email' => $email]], JSON_THROW_ON_ERROR),
             ],
         ]);
     }

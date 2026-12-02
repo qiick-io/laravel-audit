@@ -46,7 +46,13 @@ it('does not mass-assign the package columns', function (): void {
         'trace_id' => str_repeat('f', 32),
         'content_hash' => str_repeat('a', 64),
         'previous_hash' => str_repeat('b', 64),
+        'chain_key' => '0193a3b0-7c1d-7000-8000-00000000cafe',
+        'personal_digest' => 'sha256:v1:'.str_repeat('c', 64),
+        'personal_salt' => str_repeat('d', 32),
         'batch_uuid' => '0193a3b0-7c1d-7000-8000-00000000babe',
+        'actor_principal_public_id' => '0193a3b0-7c1d-7000-8000-00000000a6e7',
+        'owner_principal_public_id' => '0193a3b0-7c1d-7000-8000-00000000013e',
+        'retain_until' => '2099-01-01 00:00:00',
         'anonymised_at' => '2026-11-24 10:00:00',
     ]);
 

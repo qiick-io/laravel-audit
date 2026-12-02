@@ -1,0 +1,410 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Foundation\Testing\DatabaseMigrations;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Str;
+use Qiick\Audit\Audit;
+use Qiick\Audit\Contracts\AuditAnonymiserContract;
+use Qiick\Audit\Data\AnonymisationReportData;
+use Qiick\Audit\Data\ErasureSubjectData;
+use Qiick\Audit\Data\MorphReferenceData;
+use Qiick\Audit\Enums\ActivityHashFormatEnum;
+use Qiick\Audit\Erasure\AuditEraser;
+use Qiick\Audit\Erasure\ErasureReport;
+use Qiick\Audit\Models\Activity;
+use Qiick\Audit\Services\ActivityChainService;
+use Qiick\Audit\Services\RetentionPurgeService;
+use Qiick\Audit\Tests\Support\CreatesKeyedRecordTables;
+use Qiick\Audit\Tests\Support\Models\AuthenticatableRecord;
+
+/*
+ * The hash chain (issue #34, decision 2026-12-01-schema-headroom): audit:seal
+ * links rows per organisation, audit:verify walks every chain end to end and
+ * reports the first break; erasure, legal holds and the retention prune keep
+ * every chain verifiable.
+ */
+
+uses(DatabaseMigrations::class);
+
+const ORGANISATION_A = '0193a3b0-7c1d-7000-8000-0000000000aa';
+const ORGANISATION_B = '0193a3b0-7c1d-7000-8000-0000000000bb';
+
+beforeEach(function (): void {
+    $this->travelTo(now('UTC')->setDate(2026, 12, 1)->setTime(12, 0));
+    config()->set('auth.providers.users.model', AuthenticatableRecord::class);
+    CreatesKeyedRecordTables::create();
+});
+
+function chainRow(?string $organisationId, string $description = 'Ada Lovelace signed in', int $minutesAgo = 10, array $attributes = []): int
+{
+    return (int) DB::table('activity_log')->insertGetId([
+        'public_id' => (string) Str::uuid7(),
+        'log_name' => 'auth',
+        'event' => 'signed-in',
+        'description' => $description,
+        'organisation_id' => $organisationId,
+        'chain_key' => $organisationId,
+        'properties' => json_encode(['email' => 'ada@example.com'], JSON_THROW_ON_ERROR),
+        'created_at' => now('UTC')->subMinutes($minutesAgo),
+        ...$attributes,
+    ]);
+}
+
+/** @return array{exit: int, output: string} */
+function verifyChains(): array
+{
+    $exitCode = Artisan::call('audit:verify');
+
+    return ['exit' => $exitCode, 'output' => Artisan::output()];
+}
+
+function sealChains(): int
+{
+    return app(ActivityChainService::class)->seal();
+}
+
+it('stamps the organisation as chain key on every logged row', function (): void {
+    activity()->tap(Audit::inOrganisation(ORGANISATION_A))->log('tenant row');
+    activity()->log('instance row');
+
+    expect(DB::table('activity_log')->orderBy('id')->pluck('chain_key')->all())->toBe([ORGANISATION_A, null]);
+});
+
+it('links each organisation and the instance into separate chains, in id order', function (): void {
+    $firstOfA = chainRow(ORGANISATION_A);
+    $instance = chainRow(null);
+    $secondOfA = chainRow(ORGANISATION_A);
+    $firstOfB = chainRow(ORGANISATION_B);
+
+    $this->artisan('audit:seal')->expectsOutput('Sealed 4 rows.')->assertSuccessful();
+
+    $rows = DB::table('activity_log')->get()->keyBy('id');
+
+    expect($rows[$firstOfA]->previous_hash)->toBeNull()
+        ->and($rows[$secondOfA]->previous_hash)->toBe($rows[$firstOfA]->content_hash)
+        ->and($rows[$instance]->previous_hash)->toBeNull()
+        ->and($rows[$firstOfB]->previous_hash)->toBeNull()
+        ->and($rows[$firstOfA]->content_hash)->toStartWith('sha256:v1:')
+        ->and($rows[$firstOfA]->personal_digest)->toStartWith('sha256:v1:')
+        ->and(strlen((string) $rows[$firstOfA]->personal_salt))->toBe(32)
+        ->and(verifyChains())->toMatchArray(['exit' => 0]);
+
+    $thirdOfA = chainRow(ORGANISATION_A);
+    sealChains();
+
+    expect(DB::table('activity_log')->where('id', $thirdOfA)->value('previous_hash'))->toBe($rows[$secondOfA]->content_hash)
+        ->and(verifyChains()['output'])->toContain('Verified 5 rows; 0 gaps');
+});
+
+it('leaves rows younger than the seal delay, and every row after them, for the next run', function (): void {
+    $old = chainRow(ORGANISATION_A, minutesAgo: 10);
+    $young = chainRow(ORGANISATION_A, minutesAgo: 4);
+    $oldAfterYoung = chainRow(ORGANISATION_A, minutesAgo: 6);
+
+    expect(sealChains())->toBe(1)
+        ->and(DB::table('activity_log')->whereNotNull('content_hash')->pluck('id')->map(fn (mixed $id): int => (int) $id)->all())->toBe([$old]);
+
+    $this->travel(1)->minutes();
+
+    expect(sealChains())->toBe(2)
+        ->and(DB::table('activity_log')->where('id', $oldAfterYoung)->value('previous_hash'))
+        ->toBe(DB::table('activity_log')->where('id', $young)->value('content_hash'));
+});
+
+it('reports the first break of a chain when a sealed row is changed', function (string $column, mixed $value, string $reason): void {
+    chainRow(ORGANISATION_A);
+    $tampered = chainRow(ORGANISATION_A);
+    chainRow(ORGANISATION_A);
+    chainRow(ORGANISATION_B);
+    sealChains();
+    $publicId = DB::table('activity_log')->where('id', $tampered)->value('public_id');
+
+    DB::table('activity_log')->where('id', $tampered)->update([$column => $value]);
+    $result = verifyChains();
+
+    expect($result['exit'])->toBe(1)
+        ->and($result['output'])->toContain('chain '.ORGANISATION_A.": row {$publicId}: {$reason}")
+        ->and($result['output'])->not->toContain('chain '.ORGANISATION_B.':');
+})->with([
+    'the event' => ['event', 'signed-out', 'content_hash does not match the row'],
+    'the time' => ['created_at', '2026-12-01 11:00:00', 'content_hash does not match the row'],
+    'the organisation' => ['organisation_id', ORGANISATION_B, 'content_hash does not match the row'],
+    'the description' => ['description', 'Grace Hopper signed in', 'personal data changed after the row was sealed'],
+    'the properties' => ['properties', '{"email":"grace@example.com"}', 'personal data changed after the row was sealed'],
+    'the stored hash' => ['content_hash', 'sha256:v1:'.str_repeat('0', 64), 'content_hash does not match the row'],
+    'an unknown hash format' => ['content_hash', 'sha512:v1:'.str_repeat('0', 128), 'content_hash does not match the row'],
+    'the salt, without an erasure' => ['personal_salt', null, 'personal_salt was removed without a recorded erasure'],
+]);
+
+it('reports a deleted or unlinked row that the prune could not have deleted', function (string $tampering): void {
+    $first = chainRow(ORGANISATION_A);
+    $middle = chainRow(ORGANISATION_A);
+    $last = chainRow(ORGANISATION_A);
+    sealChains();
+    $firstPublicId = DB::table('activity_log')->where('id', $first)->value('public_id');
+    $lastPublicId = DB::table('activity_log')->where('id', $last)->value('public_id');
+
+    match ($tampering) {
+        'deleted' => DB::table('activity_log')->where('id', $middle)->delete(),
+        'hash removed' => DB::table('activity_log')->where('id', $middle)->update(['content_hash' => null]),
+    };
+
+    expect(verifyChains()['output'])->toContain("row {$lastPublicId}: previous_hash does not link to row {$firstPublicId}");
+})->with(['deleted', 'hash removed']);
+
+it('accepts the gaps the retention prune leaves, at the start and inside a chain', function (): void {
+    $prunedFirst = chainRow(ORGANISATION_A, minutesAgo: 60 * 24 * 400);
+    $heldOld = chainRow(ORGANISATION_A, minutesAgo: 60 * 24 * 399, attributes: ['retain_until' => '2027-01-01 00:00:00']);
+    $prunedMiddle = chainRow(ORGANISATION_A, minutesAgo: 60 * 24 * 398);
+    chainRow(ORGANISATION_A, minutesAgo: 60 * 24 * 10);
+    sealChains();
+
+    $purge = RetentionPurgeService::fromConfig(config())->purge(365);
+
+    expect($purge['general'])->toBe(0)
+        ->and(DB::table('activity_log')->whereIn('id', [$prunedFirst, $prunedMiddle])->exists())->toBeTrue();
+
+    // The rows are general-log rows past the floor once moved out of `auth`.
+    DB::table('activity_log')->whereIn('id', [$prunedFirst, $prunedMiddle])->delete();
+    $result = verifyChains();
+
+    expect($result['exit'])->toBe(0)
+        ->and($result['output'])->toContain('Verified 2 rows; 2 gaps')
+        ->and(DB::table('activity_log')->where('id', $heldOld)->exists())->toBeTrue();
+});
+
+it('reports a hash removed inside an old stretch the prune could have deleted', function (): void {
+    $old = chainRow(ORGANISATION_A, minutesAgo: 60 * 24 * 400);
+    $unlinked = chainRow(ORGANISATION_A, minutesAgo: 60 * 24 * 399);
+    $last = chainRow(ORGANISATION_A, minutesAgo: 60 * 24 * 398);
+    sealChains();
+    DB::table('activity_log')->where('id', $unlinked)->update(['content_hash' => null]);
+
+    expect(verifyChains())->toMatchArray(['exit' => 1])
+        ->and(verifyChains()['output'])->toContain(DB::table('activity_log')->where('id', $last)->value('public_id').': previous_hash does not link to row '.DB::table('activity_log')->where('id', $old)->value('public_id'));
+});
+
+it('keeps every link verifiable after erasure, and records the erasure in the instance chain', function (): void {
+    $person = AuthenticatableRecord::query()->create(['name' => 'Ada Lovelace']);
+    $personal = chainRow(ORGANISATION_A, attributes: ['causer_type' => $person->getMorphClass(), 'causer_id' => (string) $person->getKey()]);
+    $held = chainRow(ORGANISATION_A, attributes: ['causer_type' => $person->getMorphClass(), 'causer_id' => (string) $person->getKey(), 'retain_until' => '2027-01-01 00:00:00']);
+    chainRow(ORGANISATION_A);
+    sealChains();
+
+    app(AuditEraser::class)->erase((string) $person->getKey(), (string) Str::uuid(), AuditEraser::ANONYMISE, identifiers: ['Ada Lovelace']);
+
+    $erasureRecord = DB::table('activity_log')->where('log_name', 'audit')->where('event', 'anonymised')->sole();
+
+    expect(DB::table('activity_log')->where('id', $personal)->first(['description', 'personal_salt']))
+        ->toEqual((object) ['description' => 'erased signed in', 'personal_salt' => null])
+        ->and(DB::table('activity_log')->where('id', $held)->value('personal_salt'))->not->toBeNull()
+        ->and(json_decode((string) $erasureRecord->properties, true))
+        ->toBe(['anonymised_public_ids' => [DB::table('activity_log')->where('id', $personal)->value('public_id')]])
+        ->and($erasureRecord->chain_key)->toBeNull()
+        ->and((string) $erasureRecord->retain_until)->toStartWith('2028-11-30')
+        ->and(verifyChains())->toMatchArray(['exit' => 0]);
+
+    $this->travel(10)->minutes();
+    sealChains();
+
+    expect(DB::table('activity_log')->where('id', $erasureRecord->id)->value('content_hash'))->not->toBeNull()
+        ->and(verifyChains()['output'])->toContain('Verified 4 rows; 0 gaps');
+});
+
+it('verifies a row erased before it was sealed like any other', function (): void {
+    $person = AuthenticatableRecord::query()->create(['name' => 'Ada Lovelace']);
+    chainRow(null, attributes: ['causer_type' => $person->getMorphClass(), 'causer_id' => (string) $person->getKey()]);
+
+    app(AuditAnonymiserContract::class)->anonymise(new ErasureSubjectData([MorphReferenceData::of($person)], 'erased', ['Ada Lovelace']));
+    sealChains();
+
+    expect(verifyChains())->toMatchArray(['exit' => 0]);
+});
+
+it('warns about unsealed rows older than the seal interval without failing', function (): void {
+    chainRow(ORGANISATION_A, minutesAgo: 70);
+    $sealed = chainRow(ORGANISATION_A, minutesAgo: 10);
+    sealChains();
+    // A row that committed after a later id was sealed stays outside the chain.
+    DB::table('activity_log')->where('id', '<', $sealed)->update(['content_hash' => null, 'previous_hash' => null]);
+    DB::table('activity_log')->where('id', $sealed)->update(['previous_hash' => null, 'content_hash' => ActivityHashFormatEnum::Sha256V1->hash('')]);
+    chainRow(ORGANISATION_B, minutesAgo: 66);
+
+    $result = verifyChains();
+
+    expect($result['output'])->toContain('chain '.ORGANISATION_B.': 1 unsealed rows older than 65 minutes')
+        ->and($result['output'])->toContain('chain '.ORGANISATION_A.': 1 unsealed rows older than 65 minutes');
+});
+
+it('stops a chain without forking it when another seal links the rows first', function (): void {
+    $first = chainRow(ORGANISATION_A);
+    $second = chainRow(ORGANISATION_A);
+    $hasInterleaved = false;
+
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$hasInterleaved, $first): void {
+        // The unlocked candidate read selects (id, created_at); quoting differs per engine.
+        if ($hasInterleaved || preg_match('/created_at\W{0,2} from/', $query->sql) !== 1) {
+            return;
+        }
+
+        // The other seal links only the first row: sealing the second from the old head would fork the chain.
+        $hasInterleaved = true;
+        DB::table('activity_log')->where('id', $first)->update(['content_hash' => 'sha256:v1:'.str_repeat('a', 64)]);
+    });
+
+    expect(sealChains())->toBe(0)
+        ->and(DB::table('activity_log')->where('id', $first)->value('content_hash'))->toBe('sha256:v1:'.str_repeat('a', 64))
+        ->and(DB::table('activity_log')->where('id', $second)->value('content_hash'))->toBeNull();
+});
+
+it('seals a chain longer than one chunk in one run', function (): void {
+    foreach (range(1, 501) as $rowNumber) {
+        chainRow(ORGANISATION_A);
+    }
+
+    expect(sealChains())->toBe(501)
+        ->and(DB::table('activity_log')->whereNull('content_hash')->exists())->toBeFalse()
+        ->and(verifyChains())->toMatchArray(['exit' => 0]);
+});
+
+/** One payload line as docs/reference-schema.md specifies it: `name=N` or `name=S<bytes>:<value>`. */
+function expectedPayloadLine(string $column, ?string $value): string
+{
+    return $column.'='.($value === null ? 'N' : 'S'.strlen($value).':'.$value);
+}
+
+it('hashes the documented payload, so another release or tool can recompute every link', function (): void {
+    $rowValues = fn (string $publicId, string $description): array => [
+        'public_id' => $publicId, 'log_name' => 'auth', 'event' => 'signed-in', 'subject_type' => 'user',
+        'causer_type' => 'user', 'organisation_id' => ORGANISATION_A, 'schema_version' => 3, 'chain_key' => ORGANISATION_A,
+        'batch_uuid' => '0193a3b0-7c1d-7000-8000-00000000babe', 'created_at' => '2026-12-01 11:50:00',
+        'description' => $description, 'subject_id' => '42', 'causer_id' => '43',
+        'actor_principal_public_id' => '0193a3b0-7c1d-7000-8000-00000000a6e7',
+        'owner_principal_public_id' => '0193a3b0-7c1d-7000-8000-00000000013e',
+        'attribute_changes' => '{"attributes":{"name":"Ada"}}', 'properties' => '{"ip":"192.0.2.1"}',
+        'request_id' => 'request-1', 'trace_id' => str_repeat('f', 32),
+    ];
+    $rowsToSeal = [
+        $rowValues('0193a3b0-7c1d-7000-8000-000000000001', 'Ada Lovelace signed in'),
+        $rowValues('0193a3b0-7c1d-7000-8000-000000000002', 'Ada Lovelace signed out'),
+    ];
+    DB::table('activity_log')->insert($rowsToSeal);
+
+    sealChains();
+
+    $sealedRows = DB::table('activity_log')->orderBy('id')->get()->all();
+    $previousHash = null;
+
+    foreach ($rowsToSeal as $position => $values) {
+        $sealedRow = $sealedRows[$position];
+        $personalPayload = $sealedRow->personal_salt."\n".implode("\n", array_map(
+            // As stored: MySQL rewrites JSON with its own spacing, and the seal hashes what the row holds.
+            fn (string $column): string => expectedPayloadLine($column, (string) $sealedRow->{$column}),
+            ['description', 'subject_id', 'causer_id', 'actor_principal_public_id', 'owner_principal_public_id', 'attribute_changes', 'properties', 'request_id', 'trace_id'],
+        ));
+        $contentPayload = ($previousHash ?? '')."\n".implode("\n", [
+            ...array_map(
+                fn (string $column): string => expectedPayloadLine($column, (string) $values[$column]),
+                ['public_id', 'log_name', 'event', 'subject_type', 'causer_type', 'organisation_id', 'schema_version', 'chain_key', 'batch_uuid', 'created_at'],
+            ),
+            expectedPayloadLine('personal_digest', $sealedRow->personal_digest),
+        ]);
+
+        expect($sealedRow->personal_digest)->toBe('sha256:v1:'.hash('sha256', $personalPayload))
+            ->and($sealedRow->previous_hash)->toBe($previousHash)
+            ->and($sealedRow->content_hash)->toBe('sha256:v1:'.hash('sha256', $contentPayload));
+
+        $previousHash = $sealedRow->content_hash;
+    }
+});
+
+it('writes the erasure record as a current, held row of the instance chain', function (): void {
+    $insertStatements = [];
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$insertStatements): void {
+        $insertStatements[] = $query->sql;
+    });
+
+    ActivityChainService::recordErasure(DB::connection(), 'activity_log', config(), ['0193a3b0-7c1d-7000-8000-000000000001']);
+
+    $record = DB::table('activity_log')->sole();
+
+    expect($record->schema_version)->toEqual(Activity::currentSchemaVersion())
+        ->and($record->updated_at)->toBe(Activity::newConfiguredModel()->fromDateTime(now('UTC')))
+        ->and($record->chain_key)->toBeNull()
+        ->and(Str::isUuid($record->public_id))->toBeTrue()
+        // The row states its format itself: the frozen column default would not follow a format bump.
+        ->and($insertStatements[0])->toContain('schema_version');
+});
+
+it('schedules the seal hourly on one server unless the product turns it off', function (bool $isScheduled): void {
+    config()->set('audit.chain.schedule', $isScheduled);
+    $this->app->forgetInstance(Schedule::class);
+
+    $sealEvents = collect(app(Schedule::class)->events())
+        ->filter(fn ($event): bool => str_contains((string) $event->command, 'audit:seal'))
+        ->values();
+
+    expect($sealEvents)->toHaveCount($isScheduled ? 1 : 0);
+
+    if ($isScheduled) {
+        expect($sealEvents[0]->expression)->toBe('0 * * * *')
+            ->and($sealEvents[0]->onOneServer)->toBeTrue()
+            ->and($sealEvents[0]->withoutOverlapping)->toBeTrue();
+    }
+})->with([true, false]);
+
+/** A product anonymiser that knows nothing about holds or the chain: it scrubs every row in scope. */
+function bindCarelessAnonymiser(): void
+{
+    app()->instance(AuditAnonymiserContract::class, new class implements AuditAnonymiserContract
+    {
+        public function anonymise(ErasureSubjectData $subject): AnonymisationReportData
+        {
+            return new AnonymisationReportData(0);
+        }
+
+        public function anonymiseForErasure(Activity $activityModel, ErasureSubjectData $subject, array $publicIds, ?string $organisationId, string $mode, bool $isDryRun): ErasureReport
+        {
+            if (! $isDryRun) {
+                DB::table('activity_log')->update(['description' => 'scrubbed', 'anonymised_at' => now('UTC')]);
+            }
+
+            return new ErasureReport('qiick/laravel-audit', $mode, $isDryRun, []);
+        }
+
+        public function ownedRowsForExport(Activity $activityModel, ErasureSubjectData $subject, array $publicIds, ?string $organisationId): array
+        {
+            return [];
+        }
+    });
+    app()->forgetInstance(AuditEraser::class);
+}
+
+it('rolls back a product anonymiser that changes a row under legal hold', function (): void {
+    $held = chainRow(ORGANISATION_A, attributes: ['retain_until' => '2027-01-01 00:00:00']);
+    $free = chainRow(ORGANISATION_A);
+    bindCarelessAnonymiser();
+
+    expect(fn () => app(AuditEraser::class)->erase('420000', (string) Str::uuid(), AuditEraser::ANONYMISE))
+        ->toThrow(LogicException::class, 'The audit anonymiser changed or deleted a row under legal hold: the erasure was rolled back.')
+        ->and(DB::table('activity_log')->whereIn('id', [$held, $free])->pluck('description')->unique()->all())->toBe(['Ada Lovelace signed in']);
+});
+
+it('deletes the salt and records the erasure of rows a product anonymiser scrubbed', function (): void {
+    chainRow(ORGANISATION_A);
+    chainRow(null);
+    sealChains();
+    bindCarelessAnonymiser();
+
+    app(AuditEraser::class)->erase('420000', (string) Str::uuid(), AuditEraser::ANONYMISE);
+
+    expect(DB::table('activity_log')->where('description', 'scrubbed')->whereNotNull('personal_salt')->exists())->toBeFalse()
+        ->and(DB::table('activity_log')->where('log_name', 'audit')->where('event', 'anonymised')->count())->toBe(1)
+        ->and(verifyChains())->toMatchArray(['exit' => 0]);
+});

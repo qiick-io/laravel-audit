@@ -17,10 +17,12 @@ use Spatie\Activitylog\Actions\CleanActivityLogAction as SpatieCleanActivityLogA
  * log it applies to.
  *
  * @api A product may extend it; boot fails unless the configured action does.
+ *       execute() is final: a subclass cannot route around the floors or the
+ *       legal hold.
  */
 class CleanActivityLogAction extends SpatieCleanActivityLogAction
 {
-    public function execute(int $maxAgeInDays, ?string $logName = null): int
+    final public function execute(int $maxAgeInDays, ?string $logName = null): int
     {
         $deletedRows = RetentionPurgeService::fromConfig(app(ConfigRepository::class))->purge($maxAgeInDays, $logName);
 

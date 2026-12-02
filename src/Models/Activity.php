@@ -35,8 +35,14 @@ use Spatie\Activitylog\Models\Activity as SpatieActivity;
  * @property int $schema_version
  * @property string|null $request_id
  * @property string|null $trace_id
- * @property string|null $content_hash Reserved for the hash chain; null in 0.x.
- * @property string|null $previous_hash Reserved for the hash chain; null in 0.x.
+ * @property string|null $content_hash Hash chain link, written by audit:seal.
+ * @property string|null $previous_hash Hash chain link, written by audit:seal.
+ * @property string|null $chain_key The chain the row belongs to: its organisation, null = the instance.
+ * @property string|null $personal_digest Digest of the personal columns, written by audit:seal.
+ * @property string|null $personal_salt Salt of personal_digest; erasure deletes it.
+ * @property string|null $actor_principal_public_id The principal that acted, from the actor resolver.
+ * @property string|null $owner_principal_public_id The principal the actor acts for, from the actor resolver.
+ * @property string|null $retain_until Legal hold (UTC): prune and erasure leave the row alone until then.
  * @property string|null $batch_uuid Reserved for batches; null in 0.x.
  * @property CarbonImmutable|null $anonymised_at
  *
@@ -112,12 +118,18 @@ class Activity extends SpatieActivity
      */
     private static function packageColumns(): array
     {
-        return ['id', 'public_id', 'organisation_id', 'schema_version', 'request_id', 'anonymised_at', ...self::reservedColumns()];
+        return [
+            'id', 'public_id', 'organisation_id', 'schema_version', 'request_id', 'anonymised_at',
+            'actor_principal_public_id', 'owner_principal_public_id', 'retain_until',
+            ...self::reservedColumns(),
+        ];
     }
 
     /**
-     * Columns reserved for features after 1.0 (issue #34): null on every row
-     * the package writes until the feature that fills them lands.
+     * Columns no caller writes: trace_id and batch_uuid are reserved for
+     * features after 1.0 (issue #34), and the chain columns are filled by
+     * audit:seal, never at write time. LogActivityAction clears them all
+     * (and then stamps chain_key from the organisation).
      *
      * @internal
      *
@@ -125,7 +137,7 @@ class Activity extends SpatieActivity
      */
     public static function reservedColumns(): array
     {
-        return ['trace_id', 'content_hash', 'previous_hash', 'batch_uuid'];
+        return ['trace_id', 'content_hash', 'previous_hash', 'chain_key', 'personal_digest', 'personal_salt', 'batch_uuid'];
     }
 
     /**

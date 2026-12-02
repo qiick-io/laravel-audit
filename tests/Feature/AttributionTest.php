@@ -129,6 +129,31 @@ it('attributes a bound API key to its owner principal and the key (causer rule)'
         ]);
 });
 
+it('records the acting and owning principals in their indexed columns, never from the caller', function (): void {
+    $agentPrincipal = '0193a3b0-7c1d-7000-8000-00000000a6e7';
+    $ownerPrincipal = '0193a3b0-7c1d-7000-8000-00000000013e';
+    $agent = IntegerKeyedRecord::query()->create(['name' => 'agent principal']);
+    AuditContext::bindCredential(new AuditActorData($agent, 'oauth_grant', oauthClientId: OAUTH_CLIENT_UUID, actorPrincipalPublicId: $agentPrincipal, ownerPrincipalPublicId: $ownerPrincipal));
+
+    activity()->tap(function (Activity $activity): void {
+        $activity->actor_principal_public_id = OAUTH_CLIENT_UUID;
+        $activity->owner_principal_public_id = OAUTH_CLIENT_UUID;
+    })->log('agent drafted a reply');
+
+    expect(Activity::query()->sole()->only(['actor_principal_public_id', 'owner_principal_public_id']))
+        ->toBe(['actor_principal_public_id' => $agentPrincipal, 'owner_principal_public_id' => $ownerPrincipal]);
+});
+
+it('clears forged principal columns when the actor has none', function (): void {
+    activity()->tap(function (Activity $activity): void {
+        $activity->actor_principal_public_id = OAUTH_CLIENT_UUID;
+        $activity->owner_principal_public_id = OAUTH_CLIENT_UUID;
+    })->log('unattended');
+
+    expect(Activity::query()->sole()->only(['actor_principal_public_id', 'owner_principal_public_id']))
+        ->toBe(['actor_principal_public_id' => null, 'owner_principal_public_id' => null]);
+});
+
 it('records the OAuth client of a bound grant', function (): void {
     $owner = UuidKeyedRecord::query()->create(['name' => 'grant owner']);
     AuditContext::bindCredential(new AuditActorData($owner, 'oauth_grant', oauthClientId: OAUTH_CLIENT_UUID));

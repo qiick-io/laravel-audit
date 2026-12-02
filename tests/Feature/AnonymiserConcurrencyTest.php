@@ -100,5 +100,6 @@ it('never restores a name another erasure scrubbed while both run in separate se
     // Grace's erasure is retried after Ada's committed, as a failed job is.
     $eraseGrace();
 
-    expect(DB::table('activity_log')->value('description'))->toBe('erased-ada reset the password of erased-grace');
+    // The first row: the erasures added their records after it.
+    expect(DB::table('activity_log')->orderBy('id')->value('description'))->toBe('erased-ada reset the password of erased-grace');
 });

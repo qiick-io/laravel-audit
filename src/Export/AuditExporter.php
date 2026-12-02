@@ -36,7 +36,8 @@ use stdClass;
  * reference: its type, public id, event and time, never the other person's
  * description or values. On a full row somebody else caused, that actor's
  * request context (IP address, user agent, credential and impersonator
- * links) and causer id are removed: they are the actor's data. A secret
+ * links), causer id and acting and owning principals are removed: they are
+ * the actor's data. A secret
  * the person set is exported as `{"value":null,"secret":true}`: its existence
  * is visible, its value never is. Internal security material — token and key
  * hashes, replay keys and signing material — is omitted entirely. Internal
@@ -70,6 +71,8 @@ final class AuditExporter
             'subject_id',
             'causer_type',
             'causer_id',
+            'actor_principal_public_id',
+            'owner_principal_public_id',
             'organisation_id',
             'attribute_changes',
             'properties',
@@ -78,7 +81,9 @@ final class AuditExporter
             'trace_id',
             'content_hash',
             'previous_hash',
+            'chain_key',
             'batch_uuid',
+            'retain_until',
             'anonymised_at',
             'created_at',
             'updated_at',
@@ -192,6 +197,8 @@ final class AuditExporter
             $subjectIdColumn => $row[$subjectIdColumn] ?? null,
             'causer_type' => $row['causer_type'] ?? null,
             $causerIdColumn => $row[$causerIdColumn] ?? null,
+            'actor_principal_public_id' => $row['actor_principal_public_id'] ?? null,
+            'owner_principal_public_id' => $row['owner_principal_public_id'] ?? null,
             'properties' => match (true) {
                 is_string($properties) => $properties,
                 is_array($properties) => json_encode($properties) ?: null,
@@ -202,7 +209,7 @@ final class AuditExporter
 
     /**
      * @param  array<array-key, mixed>  $row
-     * @param  array{hasSubjectRef: bool, hasCauserRef: bool, hasCredential: bool, hasCreator: bool, isOwnActivity: bool, isCauserOnly: bool}|null  $ownership
+     * @param  array{hasSubjectRef: bool, hasCauserRef: bool, hasCredential: bool, hasActingPrincipal: bool, hasCreator: bool, isOwnActivity: bool, isCauserOnly: bool}|null  $ownership
      * @return array<string, mixed>
      */
     private static function exportRow(array $row, ?array $ownership): array
@@ -210,7 +217,7 @@ final class AuditExporter
         // A row the shared rule does not attribute to the person (a product
         // anonymiser selected more widely) fails closed as a reference.
         $isOwnRow = $ownership !== null && $ownership['isOwnActivity'] && ! $ownership['isCauserOnly'];
-        $isProvidedBySubject = $ownership !== null && ($ownership['hasCauserRef'] || $ownership['hasCreator']);
+        $isProvidedBySubject = $ownership !== null && ($ownership['hasCauserRef'] || $ownership['hasActingPrincipal'] || $ownership['hasCreator']);
         // The request context is the person's only when they made the
         // request: as causer or through their own credential.
         $isForeignActor = $ownership === null || ! ($ownership['hasCauserRef'] || $ownership['hasCredential']);
@@ -224,9 +231,9 @@ final class AuditExporter
             $exported[$columnName] = match ($columnName) {
                 'attribute_changes' => self::redactJsonColumn($row[$columnName] ?? null),
                 'properties' => self::redactJsonColumn($row[$columnName] ?? null, $isForeignActor ? self::actorContextKeys() : []),
-                'causer_id' => $isForeignActor ? null : ($row[$columnName] ?? null),
+                'causer_id', 'actor_principal_public_id', 'owner_principal_public_id' => $isForeignActor ? null : ($row[$columnName] ?? null),
                 'schema_version' => self::integerValue($row[$columnName] ?? null),
-                'created_at', 'updated_at', 'anonymised_at' => self::utcTimestamp($row[$columnName] ?? null),
+                'created_at', 'updated_at', 'anonymised_at', 'retain_until' => self::utcTimestamp($row[$columnName] ?? null),
                 default => $row[$columnName] ?? null,
             };
         }

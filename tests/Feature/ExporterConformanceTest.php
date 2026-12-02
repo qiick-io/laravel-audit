@@ -53,6 +53,8 @@ const EXPORTED_COLUMNS = [
     'subject_id',
     'causer_type',
     'causer_id',
+    'actor_principal_public_id',
+    'owner_principal_public_id',
     'organisation_id',
     'attribute_changes',
     'properties',
@@ -61,7 +63,9 @@ const EXPORTED_COLUMNS = [
     'trace_id',
     'content_hash',
     'previous_hash',
+    'chain_key',
     'batch_uuid',
+    'retain_until',
     'anonymised_at',
     'created_at',
     'updated_at',
@@ -640,4 +644,67 @@ it('X19: applies the shared ownership rule to rows a product anonymiser returns'
         ->and($unrelatedRow['scope'])->toBe('reference')
         ->and($unrelatedRow['basis'])->toBe('observed')
         ->and(array_keys($unrelatedRow))->toEqualCanonicalizing(REFERENCED_COLUMNS);
+});
+
+it('X20: finds rows by the person’s acting or owning principal and shows those columns only when the person acted', function (): void {
+    $agentPrincipal = '0193a3b0-7c1d-7000-8000-00000000a6e7';
+    $otherAgent = '0193a3b0-7c1d-7000-8000-0000000000b0';
+    $otherOwner = '0193a3b0-7c1d-7000-8000-0000000000b1';
+    $actedThroughAgent = seedExporterRow([
+        'subject_type' => null, 'subject_id' => null, 'causer_type' => null, 'causer_id' => null,
+        'actor_principal_public_id' => $agentPrincipal,
+        'retain_until' => '2027-01-01 00:00:00',
+    ]);
+    $actedForThePerson = seedExporterRow([
+        'subject_type' => null, 'subject_id' => null, 'causer_type' => null, 'causer_id' => null,
+        'actor_principal_public_id' => $otherAgent, 'owner_principal_public_id' => EXPORT_PUBLIC_ID,
+    ]);
+    $actedForThePersonOnSomebodyElse = seedExporterRow([
+        'subject_type' => 'user', 'subject_id' => '990000', 'causer_type' => null, 'causer_id' => null,
+        'actor_principal_public_id' => $otherAgent, 'owner_principal_public_id' => EXPORT_PUBLIC_ID,
+    ]);
+    $aboutThePersonByAnotherAgent = seedExporterRow([
+        'causer_type' => null, 'causer_id' => null,
+        'actor_principal_public_id' => $otherAgent, 'owner_principal_public_id' => $otherOwner,
+    ]);
+
+    $rows = collect(app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID, [$agentPrincipal])['activity_log']['rows'])
+        ->keyBy('public_id');
+
+    expect($rows)->toHaveCount(4)
+        ->and($rows[$actedThroughAgent['public_id']])->toMatchArray([
+            'scope' => 'own',
+            'basis' => 'provided',
+            'actor_principal_public_id' => $agentPrincipal,
+            'owner_principal_public_id' => null,
+            'retain_until' => '2027-01-01T00:00:00Z',
+        ])
+        ->and($rows[$actedForThePerson['public_id']])->toMatchArray([
+            'scope' => 'own',
+            'basis' => 'provided',
+            'actor_principal_public_id' => $otherAgent,
+            'owner_principal_public_id' => EXPORT_PUBLIC_ID,
+        ])
+        ->and($rows[$actedForThePersonOnSomebodyElse['public_id']]['scope'])->toBe('reference')
+        ->and($rows[$actedForThePersonOnSomebodyElse['public_id']]['basis'])->toBe('provided')
+        ->and(array_keys($rows[$actedForThePersonOnSomebodyElse['public_id']]))->toEqualCanonicalizing(REFERENCED_COLUMNS)
+        ->and($rows[$aboutThePersonByAnotherAgent['public_id']])->toMatchArray([
+            'scope' => 'own',
+            'basis' => 'observed',
+            'actor_principal_public_id' => null,
+            'owner_principal_public_id' => null,
+        ]);
+});
+
+it('X21: never gives one owner the rows a shared agent did for another owner', function (): void {
+    $sharedAgent = '0193a3b0-7c1d-7000-8000-00000000a6e7';
+    $otherOwner = '0193a3b0-7c1d-7000-8000-0000000000b1';
+    seedExporterRow([
+        'subject_type' => null, 'subject_id' => null, 'causer_type' => 'user', 'causer_id' => '990000',
+        'actor_principal_public_id' => $sharedAgent, 'owner_principal_public_id' => $otherOwner,
+        'description' => 'Bob asked the agent',
+        'properties' => json_encode(['email' => 'bob@example.com'], JSON_THROW_ON_ERROR),
+    ]);
+
+    expect(app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID, [$sharedAgent])['activity_log']['rows'])->toBe([]);
 });

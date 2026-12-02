@@ -10,6 +10,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Pre-1.0 schema headroom on `activity_log` (decision
+  `docs/decisions/2026-12-01-schema-headroom.md`), so these features need no
+  ALTER on the table frozen at 1.0:
+  - `retain_until`, a per-row legal hold (nullable UTC dateTime, indexed):
+    `audit:prune` and Spatie's clean action skip a held row until the hold
+    has passed, and erasure counts it as kept and leaves it unchanged. A
+    value set at write time is cleared.
+  - `actor_principal_public_id` and `owner_principal_public_id` (nullable
+    uuid, indexed), written from the new `AuditActorData`
+    `actorPrincipalPublicId` / `ownerPrincipalPublicId` for "agent acting on
+    behalf of" and ownership. Export and erasure select a person's rows
+    through these indexes; the erasure report counts the UUIDs kept.
+  - A tamper-evident hash chain per organisation (`chain_key`, null = the
+    instance, index (`chain_key`, `id`)): the hourly `audit:seal` links rows
+    older than five minutes with tagged hashes (`sha256:v1:<hex>`,
+    `ActivityHashFormatEnum`), and `audit:verify` walks every chain end to
+    end, exits non-zero on the first break and warns about unsealed rows
+    older than 65 minutes. Personal columns enter through a salted
+    `personal_digest`; erasure deletes the salt and records itself in the
+    chain, so every link stays verifiable after erasure. New config key
+    `audit.chain.schedule`.
 - Settings history: when `qiick/laravel-settings` is installed, its `SettingsChangeRecorderContract` is bound to `SettingsChangeLogService`, which logs every settings write in the `settings` log inside the write transaction (operation, old and new value with secrets masked, natural key, organisation, and the user as subject for a user's setting).
 
 - `blank_line_before_statement` in `pint.json`, so the fleet blank-line rule
@@ -38,6 +59,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   documented as the tie-breaker for cursor pagination and hash ordering.
 
 ### Changed
+
+- **Breaking before the RC:** `content_hash` and `previous_hash` are
+  string(160) instead of char(64), for format-tagged hashes. `audit:check`
+  now verifies the real table: every column, the widths, the indexes the
+  package queries by and the stored hash tags. Recreate beta databases
+  (`UPGRADING.md`).
+- **Breaking before the RC:** `CleanActivityLogAction::execute()` is final,
+  and `AuditEraser` rolls back an erasure whose anonymiser changed a row
+  under legal hold.
+- A delegated row (`owner_principal_public_id` set) is exported to and erased
+  for its owner only; a row the person acted on through their own principal
+  exports with `basis: provided`.
 
 - **Breaking before the RC:** the retention command is renamed `audit:purge` →
   `audit:prune` (class `PurgeActivityLogCommand` → `PruneActivityLogCommand`),

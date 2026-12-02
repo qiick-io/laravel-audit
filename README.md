@@ -288,7 +288,10 @@ $report = app(AuditEraser::class)->erase(
 
 Both modes retain audit evidence and scrub the personal data. The report
 counts anonymised and kept rows, with separate counts for the subject and
-causer IDs retained in cleartext for `legal_obligation`. A repeat run reports
+causer IDs and the acting and owning principal UUIDs retained in cleartext
+for `legal_obligation`. A row under legal hold (`retain_until` in the future)
+is counted as kept and left unchanged until the hold passes; run the erasure
+again then. A repeat run reports
 `changed() === 0`. Set `dryRun: true` for a preview without writes or events.
 A report uses `legal_obligation` for the whole evidence store, including
 security logs. Log-specific retention periods still apply.
@@ -334,7 +337,10 @@ Audit erasure is one step of the product's Art. 17 erasure.
 
 - Rows where the user, one of their principals or one of their keys is the
   **causer or the subject**, or where one of their keys is the recorded
-  **API credential**. The eraser uses the alias and class name of
+  **API credential**, or that one of their principals acted on or owns
+  (`actor_principal_public_id`, `owner_principal_public_id`). A delegated row
+  belongs to its owner only, so an agent several people share never links
+  one owner's rows to another. The eraser uses the alias and class name of
   `auth.providers.users.model` for the user, and matches principal and key
   morphs by their supplied UUIDs. It honours `audit.columns` and confines a
   scoped run to the given `organisation_id`, excluding rows with no organisation.
@@ -375,6 +381,17 @@ Audit erasure is one step of the product's Art. 17 erasure.
    person is written during the erasure.
 4. Erase or anonymise the product's own tables, logs and backups.
 
+## Hash chain
+
+Every organisation's rows, and the instance's, form a tamper-evident hash
+chain. Writes never wait on it: the hourly `audit:seal` (scheduled by the
+provider on one server unless `audit.chain.schedule` is false) links rows
+older than five minutes. `php artisan audit:verify` walks every chain end to
+end and exits non-zero on the first break; run it from monitoring. Erasure
+deletes each scrubbed row's personal salt and records itself in the chain,
+so the chain stays verifiable after erasure. The window, the limits and the
+payloads are in `docs/reference-schema.md`, "Hash chain".
+
 ## Retention
 
 Every log is kept 365 days, and the security logs 730 days: `auth`,
@@ -391,6 +408,10 @@ hours, so a run still going after a day can meet the next one. A product
 that runs it itself sets `audit.prune.schedule` to `false`. Overlapping runs
 are safe anyway: the ids to delete are read from the write connection (never
 a replica that may lag) and each delete rechecks the cutoff.
+
+A row under legal hold (`retain_until`, UTC, set by the product on stored
+rows) is skipped until the hold has passed; a hold only lengthens retention.
+See "Legal hold" in `docs/reference-schema.md`.
 
 Spatie's `activitylog:clean` goes through the same two floors: the package
 sets `activitylog.actions.clean_log` to its own clean action, so
