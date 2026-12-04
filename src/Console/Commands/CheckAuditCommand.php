@@ -27,6 +27,8 @@ use Qiick\Audit\Services\RetentionPurgeService;
  */
 final class CheckAuditCommand extends Command
 {
+    private const string BETA_SCHEMA_FIX = 'For a disposable beta database, run php artisan migrate:fresh --seed. See UPGRADING.md#upgrading-from-a-beta.';
+
     protected $signature = 'audit:check';
 
     protected $description = 'Check the audit package for deployment';
@@ -65,6 +67,7 @@ final class CheckAuditCommand extends Command
         // An unreachable database throws, which also fails the deploy.
         if (! $schema->hasColumns($table, $requiredColumns)) {
             $this->error("The {$table} table is missing or lacks the columns ".implode(', ', $requiredColumns).'.');
+            $this->error(self::BETA_SCHEMA_FIX);
 
             return self::FAILURE;
         }
@@ -80,6 +83,8 @@ final class CheckAuditCommand extends Command
         }
 
         if ($problems !== []) {
+            $this->error(self::BETA_SCHEMA_FIX);
+
             return self::FAILURE;
         }
 

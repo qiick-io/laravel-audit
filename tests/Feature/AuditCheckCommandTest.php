@@ -108,6 +108,7 @@ it('fails when an index the package queries by is missing', function (string $in
 
     $this->artisan('audit:check')
         ->expectsOutput("The activity_log table has no index on ({$message}).")
+        ->expectsOutputToContain('UPGRADING.md#upgrading-from-a-beta')
         ->assertExitCode(1);
 })->with([
     ['activity_log_chain_key_id', 'chain_key, id'],
@@ -122,7 +123,7 @@ it('fails when an index the package queries by is missing', function (string $in
     ['activity_log_request_id_index', 'request_id'],
     ['activity_log_content_hash_index', 'content_hash'],
     ['activity_log_previous_hash_index', 'previous_hash'],
-]);
+])->group('schema-validation');
 
 it('accepts an index that leads with the required columns and adds more', function (): void {
     adoptedActivityLog(fn (Blueprint $table) => $table->dropIndex('activity_log_request_id_index'));

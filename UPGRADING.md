@@ -4,12 +4,22 @@ This package is **pre-release** (`0.x`). Breaking changes are allowed between
 minor versions while the major is `0`, and each break is recorded here before a
 tagged release.
 
-## From 0.1.0-beta.2 to the release candidate
+## Upgrading from a beta
 
-This is a pre-1.0 break. Recreate every database that ran beta.2, update the
-names below, then run the deploy check.
+Published betas used disposable databases. Laravel records migration file
+names, so `php artisan migrate` will not replay a create migration that ran
+on a beta.
 
-### Schema: recreate the table
+1. Select the disposable beta database in the application's configuration.
+   `php artisan migrate:fresh --seed` drops **every** table on that connection.
+2. Run `php artisan migrate:fresh --seed` with the new package installed.
+3. Run `php artisan audit:check` before serving traffic. It checks the live
+   columns, widths and indexes and verifies the format of stored hashes.
+
+If the product owns a populated audit table, keep the data and follow the
+[adopted table instructions](#adopted-tables-externa-1x).
+
+### Schema changes in the release candidate
 
 The `create_` migration changed in place: `content_hash`, `previous_hash` and
 `batch_uuid` are now indexed, and every case-exact identifier uses a NO PAD
@@ -20,11 +30,7 @@ string(160) for format-tagged hashes (`sha256:v1:<hex>`), `chain_key`
 (string(160)) and `personal_salt` (char(32)) keep it verifiable after erasure,
 `actor_principal_public_id` and `owner_principal_public_id` (uuid, indexed)
 record "agent acting on behalf of", and `retain_until` (dateTime, indexed) is
-a per-row legal hold that `audit:prune` and erasure honour. `migrate` alone does nothing, because
-the migration is already recorded. In any beta environment, recreate the
-database and run `migrate` (and the seeders), or drop `activity_log`, delete
-the migration record and run `migrate`. Do not add an `alter_` migration: the
-RC must ship one `create_` migration with the frozen 1.0 shape. Dates remain
+a per-row legal hold that `audit:prune` and erasure honour. Dates remain
 DATETIME (never MySQL `TIMESTAMP`), and `created_at` still has no database
 default because the package writes it from PHP in UTC.
 
@@ -206,12 +212,6 @@ refresh is needed.
     `docs/reference-schema.md`.
 - `impersonator_id` is a reserved property key: a value a caller puts there
   is now removed.
-
-## Migrations before 1.0.0
-
-Migrations freeze at the first stable release (`1.0.0`). Until then, schema
-changes are made directly in the package's `create_` migration: an app that
-ran an earlier pre-release schema recreates the table (`migrate:fresh`).
 
 ## Adopting the package in a product (pre-release products)
 
