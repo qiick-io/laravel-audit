@@ -213,12 +213,6 @@ refresh is needed.
 - `impersonator_id` is a reserved property key: a value a caller puts there
   is now removed.
 
-## Migrations before 1.0.0
-
-Migrations freeze at the first stable release (`1.0.0`). Until then, schema
-changes are made directly in the package's `create_` migration: an app that
-ran an earlier pre-release schema recreates the table (`migrate:fresh`).
-
 ## Adopting the package in a product (pre-release products)
 
 For excubia-app, signaculum-core and instituta-core (design §6.1). externa
