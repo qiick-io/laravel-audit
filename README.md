@@ -514,6 +514,11 @@ This package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) 
   each tagged release. The first release candidate or stable tag freezes published migrations.
   Once `1.0.0` ships, public contracts follow strict SemVer forward compatibility.
 
+## Documentation
+
+- [Dependency register](./docs/dependencies.md)
+- [Security checklist](./docs/security-checklist.md)
+
 ## Security
 
 Private vulnerability reporting: see [SECURITY.md](./SECURITY.md).
