@@ -511,8 +511,8 @@ This package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) 
   version (`0.x` or `1.x`). Breaking removals occur exclusively at the next major release
   boundary (e.g. `2.0.0`).
 - **Pre-1.0 stability:** In `0.x`, breaking changes are documented in `UPGRADING.md` before
-  each tagged release. Once `1.0.0` ships, public contracts and migrations are frozen and
-  follow strict SemVer forward compatibility.
+  each tagged release. The first release candidate or stable tag freezes published migrations.
+  Once `1.0.0` ships, public contracts follow strict SemVer forward compatibility.
 
 ## Security
 
