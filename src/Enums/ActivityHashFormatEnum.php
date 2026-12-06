@@ -4,46 +4,31 @@ declare(strict_types=1);
 
 namespace Qiick\Audit\Enums;
 
+use LogicException;
+use SensitiveParameter;
+
 /**
- * The format tags of `content_hash` and `previous_hash` (stored as
- * `<algorithm>:<version>[:<key id>]:<lowercase hex>`, string(255)).
+ * The stored digest formats. Their tags allow a verifier to identify the
+ * algorithm, canonical payload version and, for HMAC, the signing key.
  *
- * Every stored hash names its format, so a chain can move to a new algorithm
- * or key without rewriting history: rows of each format are verified side by
- * side, each with its own algorithm. A tag this release does not know, an
- * untagged digest or a malformed one never verifies (fail closed): a reader
- * must not accept evidence it cannot recompute.
- *
- * @internal audit:seal writes the current format.
+ * @internal
  */
 enum ActivityHashFormatEnum: string
 {
     case Sha256V1 = 'sha256:v1';
+    case HmacSha256V1 = 'hmac-sha256:v1';
 
-    /** The tagged hash of a canonical payload, as stored. */
-    public function hash(string $canonicalPayload): string
+    /** The tag and digest together are compared when verifying a row. */
+    public function hash(string $canonicalPayload, #[SensitiveParameter] ?string $key = null, ?string $keyId = null): string
     {
-        return $this->value.':'.hash('sha256', $canonicalPayload);
-    }
-
-    /**
-     * Whether a stored hash is the hash of this payload in the format its own
-     * tag names. Comparison is constant-time on the whole tagged value.
-     */
-    public static function verify(string $storedHash, string $canonicalPayload): bool
-    {
-        $tagLength = strrpos($storedHash, ':');
-
-        if ($tagLength === false) {
-            return false;
+        if ($this === self::Sha256V1) {
+            return $this->value.':'.hash('sha256', $canonicalPayload);
         }
 
-        $format = self::tryFrom(substr($storedHash, 0, $tagLength));
-
-        if ($format === null) {
-            return false;
+        if ($key === null || $keyId === null) {
+            throw new LogicException('A keyed audit hash requires a key and key id.');
         }
 
-        return hash_equals($format->hash($canonicalPayload), $storedHash);
+        return $this->value.':'.$keyId.':'.hash_hmac('sha256', $canonicalPayload, $key);
     }
 }

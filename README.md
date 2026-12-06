@@ -154,11 +154,10 @@ use, and the model cannot stop them. Never write to `activity_log` that way.
 
 ### Trust boundary
 
-The model guards normal writes, and the unkeyed hash chain helps detect
-accidental or partial changes. Give the web and queue processes a database
+The model guards normal writes. By default, the hash chain authenticates
+sealed evidence with an HMAC key kept outside the audit database. Give the web and queue processes a database
 role with `INSERT` and `SELECT` on `activity_log`. Run sealing, pruning and
-erasure with the privileges each operation needs. Independent checkpoints
-are required to verify evidence against a party with database write access.
+erasure with the privileges each operation needs. Independent checkpoints are required to establish completeness.
 
 For models that cause activity, use `Qiick\Audit\Concerns\CausesActivityTrait`
 (or `HasActivityTrait` for both): their `activitiesAsCauser()` / `activities()`
@@ -398,6 +397,20 @@ schema](docs/reference-schema.md#hash-chain) for the hash payload and trust
 limits, and the [verification runbook](docs/runbooks/audit-verification.md)
 for handling alerts.
 
+The chain derives a signing key from Laravel’s `APP_KEY` using HKDF-SHA-256
+and the fixed context `qiick/laravel-audit/chain/v1`. Set `AUDIT_CHAIN_KEY`
+to isolate audit signing with 32 bytes from a cryptographically secure random
+source. Both sources accept
+Laravel’s `base64:` representation. During rotation, retain previous
+application keys in `APP_PREVIOUS_KEYS` or previous dedicated keys in
+`AUDIT_CHAIN_PREVIOUS_KEYS`, respectively. Keep them available as long as
+any retained row or erasure proof uses them. See the [verification
+runbook](docs/runbooks/audit-verification.md#key-rotation) for the rotation order.
+
+`audit.chain.keyed = false` explicitly selects the weaker unkeyed format.
+A database writer can recompute unkeyed digests. Plan a beta reset before
+changing the mode on a table with sealed evidence.
+
 ## Retention
 
 Every log is kept 365 days, and the security logs 730 days: `auth`,
@@ -494,12 +507,10 @@ trusted. The application's database credentials are trusted with the table.
 
 **Out of scope, owned by the product.**
 
-- **Tamper evidence.** Anyone holding the application's database credentials
-  can alter evidence in the database. The unkeyed chain detects accidental
-  and partial changes. Products that need protected security logs
-  (ASVS 5.0 V16.4) export
-  `audit.security_log_names` rows to a separate system the application cannot
-  modify (#24).
+- **Completeness of audit evidence.** Independent checkpoints or an external
+  log store can establish that a database writer did not delete the tail or
+  the entire chain. Products that need protected security logs (ASVS 5.0
+  V16.4) export `audit.security_log_names` to separate storage (#24).
 - Free text the anonymiser cannot recognise, rows written after an erasure
   run, application logs, queues, replicas and backups ("Erasure perimeter").
 - Authorization of who may read the log, and escaping when it is rendered.

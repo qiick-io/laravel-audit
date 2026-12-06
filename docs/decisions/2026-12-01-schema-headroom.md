@@ -17,10 +17,11 @@ See the [current reference schema](../reference-schema.md).
    counts it as kept (GDPR Art. 17(3)(e)). The package never sets it and
    clears a value set at write time; the product's hold process sets it on
    stored rows.
-2. **Hashes** are string(160) and tagged `<algorithm>:<version>:<hex>`
-   (`sha256:v1`). A verifier recomputes each row in the format its own tag
-   names, so formats coexist in one chain; an unknown, untagged or malformed
-   hash fails closed. Same shape as mcp-oauth #104.
+2. **Hashes** are string(255) and tagged
+   `<algorithm>:<version>[:<key id>]:<hex>`. The RC defaults to
+   `hmac-sha256:v1` with a key ID. The `sha256:v1` format requires explicit
+   unkeyed mode. Unknown formats and unavailable verification keys fail
+   closed.
 3. **`chain_key`** (nullable string(64)) partitions the chain by
    organisation; null is the instance chain. A global chain would serialise
    every tenant's writes, and the nullable column keeps the global choice
@@ -35,14 +36,14 @@ See the [current reference schema](../reference-schema.md).
 RC with its writer and verifier, not as reserved columns:
 
 5. Rows are written unsealed; the hourly `audit:seal` links rows older than
-   five minutes in id order, with an optimistic `content_hash IS NULL`
+   five minutes in seal order, with an optimistic `content_hash IS NULL`
    update after a primary-key lock, so writes never wait on a chain lock and
    a concurrent seal never forks a chain.
 6. Personal columns enter the chain only through `personal_digest`, a
    digest under a per-row random `personal_salt`. Erasure deletes the salt
    (the digest then confirms nothing) and records the scrubbed rows in an
-   `audit` / `anonymised` row, so every link stays verifiable after erasure
-   and the erasure is itself evidence.
+   `audit` / `anonymised` row that the erasure transaction authenticates.
+   This proof is available to verification before the next hourly seal.
 7. `audit:verify` reports the first break per chain, accepts only the gaps
    the prune could have left, and warns about unsealed rows older than the
    seal interval. The unsealed window and the chain tail are documented

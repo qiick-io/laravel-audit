@@ -35,14 +35,14 @@ additive migrations, with `subject_ref` / `causer_ref` named in
 | `schema_version` | unsignedSmallInteger | no | `1` | (`schema_version`, `id`) | `2` current package writes with indexed ownership; `1` historical audit row; `0` legacy externa row |
 | `request_id` | string(128) | yes | null | index | From Laravel's context `request_id` (http-basics accepts up to 128) |
 | `trace_id` | char(32) | yes | null | index | W3C Trace Context trace id (32 lowercase hex), as http-basics `idempotency_records.trace_id`; not written yet |
-| `content_hash` | string(255) | yes | null | index | Hash chain link, tagged `sha256:v1:<hex>`; written by `audit:seal`, null until then |
+| `content_hash` | string(255) | yes | null | index | Hash chain link, tagged with the algorithm and key ID in keyed mode. Written by `audit:seal` |
 | `previous_hash` | string(255) | yes | null | index | The `content_hash` of the row before in the chain; written by `audit:seal` |
 | `chain_key` | string(64) | yes | null | (`chain_key`, `id`) | The chain of the row: its `organisation_id` at write time; null = the instance chain |
 | `chain_position` | unsigned bigint | yes | null | unique with `chain_partition` | Seal order within a chain, starting at 1 |
 | `chain_partition` | generated string(64) | generates a non-null value | — | unique with `chain_position` | `coalesce(chain_key, '')` makes instance chain positions unique too |
 | `previous_created_at` | dateTime | yes | null | — | Predecessor’s UTC creation time, recorded at sealing for retention gap checks |
 | `is_erasure_record` | boolean | no | false | index | Set only by the erasure recorder. Keeps the evidence out of the prune |
-| `personal_digest` | string(255) | yes | null | — | Tagged digest of the salted personal columns; written by `audit:seal` |
+| `personal_digest` | string(255) | yes | null | — | Tagged digest of the salted personal columns. Erasure records receive a digest on insert |
 | `personal_salt` | string(64) | yes | null | — | Random salt of `personal_digest`; written by `audit:seal`, deleted by erasure |
 | `batch_uuid` | uuid | yes | null | index | Reserved for batches (Spatie v5 dropped its own); null in 0.x |
 | `retain_until` | dateTime | yes | null | index | Legal hold (UTC): prune and erasure leave the row alone until then; null = no hold |
@@ -96,30 +96,35 @@ One tamper-evident chain per `chain_key`: the organisation the row was
 written for, or null for the instance chain, so tenants never wait on each
 other. `Qiick\Audit\Services\ActivityChainService` implements it.
 
-- **Sealing.** A row starts unsealed. The hourly `audit:seal` links eligible
-  rows older than five minutes, reading visible candidates by internal id
-  and deferring a batch at the first younger row. A transaction that commits
-  late can still join the end of its chain. Each seal locks its candidate rows
-  and claims unique positions within the chain. A competing seal that claimed
-  the same position first leaves the losing chunk for the next run.
+- **Sealing.** A row starts unsealed. The hourly `audit:seal` reads visible
+  candidates by internal id. A regular row or an authenticated erasure record
+  less than five minutes old defers the rest of that chain to the next run.
+  A transaction that commits late can still join the end of its chain. Each
+  seal locks its candidate rows and claims unique positions within the chain.
+  A competing seal that claimed the same position first leaves the losing
+  chunk for the next run.
 - **Tagged hashes.** The stored syntax is
-  `<algorithm>:<version>[:<key id>]:<lowercase hex>`. The current unkeyed
-  format is `sha256:v1:<hex>`. Verification rejects unknown tags and malformed
-  values. `audit:check` checks the stored tags and digest lengths. The 255
-  characters leave room for longer digests and a future key ID. Future
-  checkpoint signatures and public keys belong in a separate table with
-  `TEXT` columns for larger signatures and keys.
+  `<algorithm>:<version>[:<key id>]:<lowercase hex>`. The default is
+  `hmac-sha256:v1:<key id>:<hex>`. The key ID is the lowercase SHA-256
+  digest of the 32-byte signing key. Verification requires a configured
+  matching key and compares the entire tagged HMAC. `audit:check` checks the
+  configured keys, stored tags and digest lengths. The 255-character
+  columns leave room for other formats. Explicit unkeyed mode writes and
+  verifies `sha256:v1:<hex>`, which any database writer can recompute.
 - **Canonical payload.** Each field is a line `name=N` for null or
   `name=S<bytes>:<value>` otherwise. Dates are UTC seconds, the erasure marker
   is `0` or `1`, and the numeric values use decimal text. Hash the stored JSON
-  text exactly as the database returns it.
+  text exactly as the database returns it for ordinary rows.
   - `personal_digest` hashes the lowercase hex `personal_salt` (currently 16
     random bytes) followed by a newline and these fields in order:
     `description`, the configured subject and causer id columns,
     `actor_principal_public_id`, `owner_principal_public_id`,
     `subject_morph_uuid`, `causer_morph_uuid`, `api_key_id`,
     `api_key_created_by`, `attribute_changes`, `properties`, `request_id`,
-    `trace_id`.
+    `trace_id`. On erasure records, prepend `erasure-record:v1`, a newline,
+    the record’s public UUID and another newline to the salted payload.
+    Canonicalise that record’s `properties` by decoding and re-encoding JSON
+    so database whitespace changes preserve the proof.
   - `content_hash` hashes the stored `previous_hash` (empty for the first
     row) followed by a newline and these fields in order: `public_id`,
     `log_name`, `event`, `subject_type`, `causer_type`, `organisation_id`,
@@ -133,8 +138,11 @@ other. `Qiick\Audit\Services\ActivityChainService` implements it.
 - **Erasure evidence.** The anonymiser deletes the personal salt and leaves
   the digest in the link. The instance chain records the public row UUIDs in
   `properties.anonymised_public_ids` on a marked `audit` / `anonymised` row
-  (up to 1,000 per record). Only the package recorder sets this property and
-  the marker. The prune keeps these records even when a legal hold or longer
+  (up to 1,000 per record). The recorder authenticates the record at insert,
+  so verification can trust it before the next seal. Sealing skips records
+  without valid proofs, warns, and continues linking later eligible rows.
+  Verification reports an invalid proof as a break even while it remains
+  unsealed. The prune keeps these records even when a legal hold or longer
   retention keeps the rows they cover. A replacement anonymiser bound through
   `AuditEraser` gets the same chain bookkeeping.
 - **Verification.** `audit:verify` walks seal positions and reports the first
@@ -144,12 +152,14 @@ other. `Qiick\Audit\Services\ActivityChainService` implements it.
   shortest retention floor and no surviving row in the gap lost its hash.
   Unsealed rows older than 65 minutes are warnings. See the [operator
   runbook](runbooks/audit-verification.md) for exit codes and monitoring.
-- **Limits.** The in-database, unkeyed chain detects accidental and partial
-  changes. A party with database write access can replace evidence, including
-  hashes or erasure records. Integrity checking cannot account for changes to
-  unsealed rows or for a missing chain tail. A plausible gap at the start of
-  or within a chain does not prove that the prune removed every missing row.
-  Trust against a privileged writer requires independent signed checkpoints.
+- **Limits.** With the signing keys kept outside a database writer’s reach,
+  the HMAC authenticates surviving sealed evidence and recorded erasure
+  proofs. An attacker with access to a current or retained key can produce
+  valid tags. An unanchored chain cannot establish that its newest rows,
+  its tail, or the whole chain still exist. A gap consistent with retention
+  remains a heuristic. Once erasure releases a personal digest, verification
+  authenticates the erasure proof and the surviving chain link. Independent
+  checkpoints or an external evidence store can establish completeness.
 
 ### Principal columns
 
@@ -194,7 +204,7 @@ row once both hold and floor have passed.
 
 ### Value sets
 
-- `content_hash`, `previous_hash` format tags: `sha256:v1`.
+- `content_hash`, `previous_hash` format tags: `hmac-sha256:v1` and the explicit opt-out `sha256:v1`.
 - `schema_version`: `0`, `1`; a value above `1` is a future additive format,
   and readers fail closed on values they do not know.
 - `properties.actor_kind`: `web_session`, `api_key`, `oauth_grant`,

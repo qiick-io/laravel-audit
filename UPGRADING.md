@@ -19,6 +19,21 @@ on a beta.
 If the product owns a populated audit table, keep the data and follow the
 [adopted table instructions](#adopted-tables-externa-1x).
 
+### Transition to keyed audit chains
+
+The package now signs new chains and erasure proofs with HMAC by default.
+The existing hash columns have room for the format, so this change adds no
+migration. Existing unkeyed sealed rows do not pass keyed verification.
+Reset a disposable beta database using the steps above before deploying
+keyed mode. Existing erasure records also need the beta reset because the verifier now
+requires a proof issued by the erasure transaction.
+Preserve any populated audit store that must be retained and plan its
+transition separately. Avoid re-sealing historical evidence in place.
+
+Before the first seal, configure the signing key and run `audit:check`.
+The [verification runbook](docs/runbooks/audit-verification.md#key-rotation)
+explains how to keep evidence verifiable when keys rotate.
+
 ### Schema changes in the release candidate
 
 The `create_` migration changed in place. The [reference schema](docs/reference-schema.md)
