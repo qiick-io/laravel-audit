@@ -186,7 +186,7 @@ final class ActivityChainService
      * changed row, a personal digest that no longer matches, a salt deleted
      * without a recorded erasure, or a broken link. A link may skip rows only
      * where the last missing predecessor is past the shortest retention
-     * floor and the gap contains no surviving sealed position. Unsealed rows
+     * floor. A surviving position without a hash fails verification. Unsealed rows
      * older than UNSEALED_WARNING_MINUTES are warnings: audit:seal missed them.
      *
      * @return array{verified: int, gaps: int, breaks: array<string, string>, warnings: list<string>}
@@ -210,11 +210,8 @@ final class ActivityChainService
 
             $positionedChain = self::positionedChain($connection->table($table)->useWritePdo(), $chainKey);
 
-            foreach ((clone $positionedChain)->whereNotNull('content_hash')->whereNotNull('chain_position')->lazyById(self::CHUNK_SIZE, 'chain_position') as $row) {
-                $hasUnlinkedRowsBefore = fn (?stdClass $previous): bool => (clone $positionedChain)
-                    ->whereNull('content_hash')->where('chain_position', '>', $previous->chain_position ?? 0)
-                    ->where('chain_position', '<', $row->chain_position)->exists();
-                $break = self::rowBreak($row, $previous, $pruneFloor, $erasedPublicIds, $hasUnlinkedRowsBefore, $report['gaps']);
+            foreach ((clone $positionedChain)->whereNotNull('chain_position')->lazyById(self::CHUNK_SIZE, 'chain_position') as $row) {
+                $break = self::rowBreak($row, $previous, $pruneFloor, $erasedPublicIds, $report['gaps']);
 
                 if ($break !== null) {
                     $report['breaks'][$chainName] = 'row '.self::text($row->public_id).': '.$break;
@@ -227,13 +224,10 @@ final class ActivityChainService
             }
 
             if (! isset($report['breaks'][$chainName])) {
-                $incomplete = (clone $positionedChain)->where(function (Builder $query): void {
-                    $query->where(fn (Builder $query) => $query->whereNull('content_hash')->whereNotNull('chain_position'))
-                        ->orWhere(fn (Builder $query) => $query->whereNotNull('content_hash')->whereNull('chain_position'));
-                })->value('public_id');
+                $incomplete = (clone $positionedChain)->whereNotNull('content_hash')->whereNull('chain_position')->value('public_id');
 
                 if ($incomplete !== null) {
-                    $report['breaks'][$chainName] = 'row '.self::text($incomplete).': incomplete chain position or content_hash';
+                    $report['breaks'][$chainName] = sprintf('row %s: incomplete chain position', self::text($incomplete));
                 }
             }
 
@@ -251,16 +245,15 @@ final class ActivityChainService
 
     /**
      * @param  array<string, string>  $erasedPublicIds
-     * @param  callable(?stdClass): bool  $hasUnlinkedRowsBefore  whether a positioned row inside the gap lost its hash
      */
-    private static function rowBreak(stdClass $row, ?stdClass $previous, Carbon $pruneFloor, array $erasedPublicIds, callable $hasUnlinkedRowsBefore, int &$gaps): ?string
+    private static function rowBreak(stdClass $row, ?stdClass $previous, Carbon $pruneFloor, array $erasedPublicIds, int &$gaps): ?string
     {
         $expectedPosition = (int) self::text($previous?->chain_position) + 1;
 
         if ($row->previous_hash !== $previous?->content_hash || (int) self::text($row->chain_position) !== $expectedPosition) {
             // Seal order can differ from creation order. The successor records
             // the creation date of its actual predecessor, even after pruning.
-            if ($row->previous_created_at === null || ! self::utc($row->previous_created_at)->isBefore($pruneFloor) || $hasUnlinkedRowsBefore($previous)) {
+            if ($row->previous_created_at === null || ! self::utc($row->previous_created_at)->isBefore($pruneFloor)) {
                 return $previous === null ? 'the start of the chain is missing' : 'previous_hash does not link to row '.self::text($previous->public_id);
             }
 

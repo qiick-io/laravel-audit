@@ -147,6 +147,7 @@ it('reports a deleted or unlinked row that the prune could not have deleted', fu
     $last = chainRow(ORGANISATION_A);
     sealChains();
     $firstPublicId = DB::table('activity_log')->where('id', $first)->value('public_id');
+    $middlePublicId = DB::table('activity_log')->where('id', $middle)->value('public_id');
     $lastPublicId = DB::table('activity_log')->where('id', $last)->value('public_id');
 
     match ($tampering) {
@@ -154,7 +155,11 @@ it('reports a deleted or unlinked row that the prune could not have deleted', fu
         'hash removed' => DB::table('activity_log')->where('id', $middle)->update(['content_hash' => null]),
     };
 
-    expect(verifyChains()['output'])->toContain("row {$lastPublicId}: previous_hash does not link to row {$firstPublicId}");
+    $expectedBreak = $tampering === 'deleted'
+        ? "row {$lastPublicId}: previous_hash does not link to row {$firstPublicId}"
+        : 'row '.$middlePublicId.': content_hash does not match the row';
+
+    expect(verifyChains()['output'])->toContain($expectedBreak);
 })->with(['deleted', 'hash removed']);
 
 it('accepts the gaps the retention prune leaves, at the start and inside a chain', function (): void {
@@ -179,14 +184,15 @@ it('accepts the gaps the retention prune leaves, at the start and inside a chain
 });
 
 it('reports a hash removed inside an old stretch the prune could have deleted', function (): void {
-    $old = chainRow(ORGANISATION_A, minutesAgo: 60 * 24 * 400);
+    chainRow(ORGANISATION_A, minutesAgo: 60 * 24 * 400);
     $unlinked = chainRow(ORGANISATION_A, minutesAgo: 60 * 24 * 399);
-    $last = chainRow(ORGANISATION_A, minutesAgo: 60 * 24 * 398);
+    chainRow(ORGANISATION_A, minutesAgo: 60 * 24 * 398);
     sealChains();
+    $publicId = DB::table('activity_log')->where('id', $unlinked)->value('public_id');
     DB::table('activity_log')->where('id', $unlinked)->update(['content_hash' => null]);
 
     expect(verifyChains())->toMatchArray(['exit' => 1])
-        ->and(verifyChains()['output'])->toContain(DB::table('activity_log')->where('id', $last)->value('public_id').': previous_hash does not link to row '.DB::table('activity_log')->where('id', $old)->value('public_id'));
+        ->and(verifyChains()['output'])->toContain("row {$publicId}: content_hash does not match the row");
 });
 
 it('keeps every link verifiable after erasure, and records the erasure in the instance chain', function (): void {
@@ -508,8 +514,10 @@ it('reports an incomplete seal state even if the damaged position is at the head
     expect(sealChains())->toBe(1);
     DB::table('activity_log')->where('id', $rowId)->update([$column => null]);
 
+    $publicId = DB::table('activity_log')->where('id', $rowId)->value('public_id');
+    $reason = $column === 'chain_position' ? 'incomplete chain position' : 'content_hash does not match the row';
     expect(verifyChains())->toMatchArray(['exit' => 1])
-        ->and(verifyChains()['output'])->toContain('incomplete chain position or content_hash');
+        ->and(verifyChains()['output'])->toContain("row {$publicId}: {$reason}");
 
     if ($column === 'content_hash') {
         $candidate = chainRow(null);
@@ -538,3 +546,38 @@ it('rolls back the entire seal chunk when another writer claims a position', fun
         ->and($hasInterleaved)->toBeTrue()
         ->and(DB::table('activity_log')->whereIn('id', [$first, $second])->whereNotNull('content_hash')->exists())->toBeFalse();
 });
+
+it('reports a discontinuous seal position even when the previous hash still links', function (): void {
+    $first = chainRow(null);
+    $second = chainRow(null);
+    expect(sealChains())->toBe(2);
+    $firstPublicId = DB::table('activity_log')->where('id', $first)->value('public_id');
+    $secondPublicId = DB::table('activity_log')->where('id', $second)->value('public_id');
+    DB::table('activity_log')->where('id', $second)->update(['chain_position' => 3]);
+
+    expect(verifyChains())->toMatchArray(['exit' => 1])
+        ->and(verifyChains()['output'])->toContain("row {$secondPublicId}: previous_hash does not link to row {$firstPublicId}");
+});
+
+it('bounds retries for database contention without partially sealing rows', function (int $conflicts): void {
+    $rowId = chainRow(null);
+    $failedAttempts = 0;
+
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use ($conflicts, &$failedAttempts): void {
+        if ($failedAttempts < $conflicts && preg_match('/created_at\W{0,2} from/', $query->sql) === 1) {
+            $failedAttempts++;
+
+            throw new RuntimeException('database is locked');
+        }
+    });
+
+    if ($conflicts === 2) {
+        expect(sealChains())->toBe(1)
+            ->and(DB::table('activity_log')->where('id', $rowId)->value('content_hash'))->not->toBeNull();
+    } else {
+        expect(fn () => sealChains())->toThrow(RuntimeException::class, 'database is locked')
+            ->and(DB::table('activity_log')->where('id', $rowId)->value('content_hash'))->toBeNull();
+    }
+
+    expect($failedAttempts)->toBe($conflicts);
+})->with([2, 3]);

@@ -512,6 +512,9 @@ it('looks up ownership without reading unrelated current rows or locking their h
     AuditContext::bindCredential(new AuditActorData((new AuthenticatableRecord)->forceFill(['id' => 17]), 'api_key', $credentialId, apiKeyCreatedBy: $personPublicId));
     $activity = activity()->log('credential activity');
     AuditContext::clear();
+    $stored = $activity->fresh();
+    expect($stored->getRawOriginal('api_key_id'))->toBe($credentialId)
+        ->and($stored->getRawOriginal('api_key_created_by'))->toBe($personPublicId);
 
     foreach (range(1, 25) as $rowNumber) {
         activity()->log("Unrelated activity {$rowNumber}");
@@ -554,4 +557,22 @@ it('matches current morph UUIDs in any case while retaining their exact stored k
         ->and($stored->getRawOriginal('causer_morph_uuid'))->toBe(strtolower($publicId))
         ->and($report->stores['cleartext:activity_log.subject_morph_uuid']['kept'])->toBe(1)
         ->and($report->stores['cleartext:activity_log.causer_morph_uuid']['kept'])->toBe(1);
+});
+
+it('retains the indexed credential for its owner when only the subject erases', function (): void {
+    $credentialId = (string) Str::uuid7();
+    $creatorId = (string) Str::uuid7();
+    $subject = (new AuthenticatableRecord)->forceFill(['id' => 42]);
+    $actor = (new AuthenticatableRecord)->forceFill(['id' => 17]);
+    AuditContext::bindCredential(new AuditActorData($actor, 'api_key', $credentialId, apiKeyCreatedBy: $creatorId));
+    $activity = activity()->performedOn($subject)->withProperties(['email' => 'subject@example.test'])->log('subject activity');
+    AuditContext::clear();
+
+    $report = app(AuditEraser::class)->erase('42', (string) Str::uuid7(), AuditEraser::ANONYMISE);
+    $stored = $activity->fresh();
+
+    expect($report->changed())->toBe(1)
+        ->and($stored->getProperty('email'))->toBe('erased')
+        ->and($stored->getRawOriginal('api_key_id'))->toBe($credentialId)
+        ->and($stored->getRawOriginal('api_key_created_by'))->toBe($creatorId);
 });

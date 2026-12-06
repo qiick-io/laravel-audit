@@ -48,6 +48,7 @@ it('fails when the activity_log table is missing', function (): void {
 
     $this->artisan('audit:check')
         ->expectsOutput('The activity_log table is missing or lacks the columns id, public_id, log_name, description, event, subject_type, subject_id, causer_type, causer_id, actor_principal_public_id, owner_principal_public_id, organisation_id, attribute_changes, properties, schema_version, request_id, trace_id, content_hash, previous_hash, chain_key, personal_digest, personal_salt, batch_uuid, retain_until, anonymised_at, created_at, updated_at, chain_position, chain_partition, previous_created_at, is_erasure_record, subject_morph_uuid, causer_morph_uuid, api_key_id, api_key_created_by.')
+        ->expectsOutputToContain('UPGRADING.md#upgrading-from-a-beta')
         ->assertExitCode(1);
 });
 
@@ -200,6 +201,7 @@ it('fails only when a column is narrower than the values the package writes', fu
 })->with([
     ['subject_id', 64], ['causer_id', 64], ['request_id', 128], ['trace_id', 32], ['content_hash', 255],
     ['previous_hash', 255], ['personal_digest', 255], ['chain_key', 64], ['personal_salt', 64],
+    ['subject_morph_uuid', 36], ['causer_morph_uuid', 36], ['api_key_id', 36], ['api_key_created_by', 36],
 ]);
 
 it('fails when a stored hash has a format this release does not know', function (string $column): void {
@@ -266,3 +268,18 @@ it('requires integer seal positions so position ten sorts after position two', f
 
     $this->artisan('audit:check')->expectsOutput('The activity_log table needs a 64-bit integer chain_position.')->assertFailed();
 });
+
+it('requires the full width of the generated chain partition', function (int $width, bool $isValid): void {
+    adoptedActivityLog(fn (Blueprint $table) => $table->dropUnique('activity_log_chain_position_unique'));
+    adoptedActivityLog(fn (Blueprint $table) => $table->dropColumn('chain_partition'));
+    $generation = DB::getDriverName() === 'sqlite' ? 'VIRTUAL' : 'STORED';
+    // SQLite's Blueprint discards varchar widths. Keep the adopted type as declared.
+    DB::statement("ALTER TABLE activity_log ADD chain_partition varchar({$width}) GENERATED ALWAYS AS (coalesce(chain_key, '')) {$generation}");
+    adoptedActivityLog(fn (Blueprint $table) => $table->unique(['chain_partition', 'chain_position'], 'activity_log_chain_position_unique'));
+
+    expect(Artisan::call('audit:check'))->toBe($isValid ? 0 : 1);
+
+    if (! $isValid) {
+        expect(Artisan::output())->toContain('narrower than the 64 characters');
+    }
+})->with([[64, true], [63, false]]);
