@@ -30,3 +30,28 @@ rows and hashes intact while investigating.
 
 The [reference schema](../reference-schema.md#hash-chain) describes what the
 in-database chain can verify and where independent evidence is required.
+
+
+## Key rotation
+
+The active key signs new links and erasure proofs. Verification uses the
+key ID in each stored tag to select the active or a previous key.
+
+1. Provision the next key in the application’s secret store. Add it to the
+   verification list on every host before it starts signing. Use
+   `APP_PREVIOUS_KEYS` for an APP_KEY-derived chain, or
+   `AUDIT_CHAIN_PREVIOUS_KEYS` for a dedicated chain. Rebuild cached config
+   and restart processes that retain configuration.
+2. Promote the next key to `APP_KEY` or `AUDIT_CHAIN_KEY` and move the
+   outgoing key into the respective previous list. Refresh configuration on
+   each host. Hosts can verify both generations during the rollout.
+3. Run `php artisan audit:check` and `php artisan audit:verify --json`.
+   Resolve missing verification keys before running the next seal.
+4. Keep each previous key while its tags remain in retained links, personal
+   digests, or erasure proofs. Erasure records are excluded from pruning.
+   Treat old signing keys as sensitive for the lifetime of those records.
+
+Switching from APP_KEY derivation to a dedicated key changes the key source.
+To preserve verified history, include the former **derived signing keys** as
+previous dedicated keys. Dedicated mode takes its verification keys only
+from the dedicated settings.

@@ -9,8 +9,8 @@ use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Support\Facades\Schema;
 use InvalidArgumentException;
-use Qiick\Audit\Enums\ActivityHashFormatEnum;
 use Qiick\Audit\Models\Activity;
+use Qiick\Audit\Services\ActivityHashService;
 use Qiick\Audit\Services\RetentionPurgeService;
 
 /**
@@ -37,6 +37,7 @@ final class CheckAuditCommand extends Command
     {
         try {
             RetentionPurgeService::fromConfig($config);
+            $hashes = ActivityHashService::fromConfig($config);
             // Resolving the schedule runs the provider's purge time check.
             $this->laravel->make(Schedule::class);
             $activity = Activity::newConfiguredModel();
@@ -87,7 +88,7 @@ final class CheckAuditCommand extends Command
             ...($chainPartition === null ? ['needs a generated chain_partition for unique seal positions'] : []),
             ...$this->narrowColumns($columns, $minimumWidths),
             ...$this->missingIndexes($schema->getIndexes($table), $subjectIdColumn, $causerIdColumn),
-            ...$this->unknownHashFormats($activity),
+            ...$this->unknownHashFormats($activity, $hashes),
         ];
 
         foreach ($problems as $problem) {
@@ -173,17 +174,15 @@ final class CheckAuditCommand extends Command
      *
      * @return list<string>
      */
-    private function unknownHashFormats(Activity $activity): array
+    private function unknownHashFormats(Activity $activity, ActivityHashService $hashes): array
     {
         $problems = [];
 
         foreach (['content_hash', 'previous_hash', 'personal_digest'] as $column) {
             $query = $activity->getConnection()->table($activity->getTable())->whereNotNull($column);
 
-            foreach (ActivityHashFormatEnum::cases() as $format) {
-                // A wildcard per hex character enforces the width as well as the exact tag.
-                $digestWidth = strlen($format->hash('')) - strlen($format->value) - 1;
-                $query->whereNotLike($column, $format->value.':'.str_repeat('_', $digestWidth), caseSensitive: true);
+            foreach ($hashes->storedHashPatterns() as $pattern) {
+                $query->whereNotLike($column, $pattern, caseSensitive: true);
             }
 
             if ($query->exists()) {

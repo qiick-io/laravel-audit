@@ -73,6 +73,9 @@ Every key sits in `config/audit.php`, which documents each one:
 - `audit.security_log_names`
 - `audit.security_retention_days`
 - `audit.chain.schedule`
+- `audit.chain.keyed` (default `true`, explicit `false` enables unkeyed mode)
+- `audit.chain.key` (optional dedicated key from `AUDIT_CHAIN_KEY`)
+- `audit.chain.previous_keys` (verification-only dedicated keys from `AUDIT_CHAIN_PREVIOUS_KEYS`)
 - `audit.prune.schedule`
 - `audit.prune.time`
 - `audit.prune.chunk_size`
@@ -88,6 +91,10 @@ checks `activitylog.enabled` and `activitylog.buffer.enabled` in production.
 ## Environment variables
 
 `AUDIT_MIGRATIONS_LOAD` controls the package migration and defaults to true.
+`AUDIT_CHAIN_KEY` accepts a dedicated 32-byte key, raw or with a `base64:`
+prefix. `AUDIT_CHAIN_PREVIOUS_KEYS` accepts a comma-separated list in the
+same format. Without a dedicated key, the chain derives keys from Laravel’s
+`APP_KEY` and `APP_PREVIOUS_KEYS`.
 Spatie's `ACTIVITYLOG_ENABLED` and
 `ACTIVITYLOG_BUFFER_ENABLED` must stay `true` / `false` in production, or boot
 fails.
@@ -125,7 +132,7 @@ the impersonating principal's public id, and erasure will clear it like
   the purge time of the package schedule, or the `activity_log` table, under
   the configured morph names, is wrong: every column the package reads or
   writes, the widths of the hash, chain and id columns, the indexes the
-  package queries by, and the format tag of every stored hash).
+  package queries by, and the format and key tags of every stored hash).
 - `audit:seal` (scheduled hourly by the provider unless `audit.chain.schedule`
   is false): links rows older than five minutes into the hash chain of their
   organisation (`docs/reference-schema.md`, "Hash chain").

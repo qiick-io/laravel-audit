@@ -68,6 +68,13 @@ return [
          * `audit:seal` yourself; `audit:verify` checks the chains.
          */
         'schedule' => true,
+
+        // HMAC with a dedicated key or one derived from Laravel's APP_KEY.
+        'keyed' => true,
+        'key' => env('AUDIT_CHAIN_KEY'),
+        'previous_keys' => env('AUDIT_CHAIN_PREVIOUS_KEYS') === null
+            ? []
+            : explode(',', (string) env('AUDIT_CHAIN_PREVIOUS_KEYS')),
     ],
 
     'prune' => [

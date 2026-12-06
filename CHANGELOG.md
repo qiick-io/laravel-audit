@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     through these indexes; the erasure report counts the UUIDs kept.
   - A tamper-evident hash chain per organisation (`chain_key`, null = the
     instance, index (`chain_key`, `id`)): the hourly `audit:seal` links rows
-    older than five minutes with tagged hashes (`sha256:v1:<hex>`,
+    older than five minutes with tagged hashes (`hmac-sha256:v1:<key id>:<hex>` by default,
     `ActivityHashFormatEnum`), and `audit:verify` walks every chain end to
     end, exits non-zero on the first break and warns about unsealed rows
     older than 65 minutes. Personal columns enter through a salted
@@ -60,6 +60,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Beta reset for keyed verification.** New chains use tagged HMAC-SHA-256.
+  The signer derives its key from `APP_KEY` using HKDF unless a dedicated
+  key is configured. Previous keys verify older evidence during rotation.
+  Erasure evidence is authenticated in its own transaction. Unkeyed mode
+  requires explicit configuration. Follow `UPGRADING.md` to reset disposable
+  beta databases before enabling keyed verification.
 - **Beta table reset required.** The original `activity_log` migration now
   includes seal positions, indexed ownership in schema version 2,
   255-character tagged hashes and 64-character salt storage. Reset disposable

@@ -283,3 +283,12 @@ it('requires the full width of the generated chain partition', function (int $wi
         expect(Artisan::output())->toContain('narrower than the 64 characters');
     }
 })->with([[64, true], [63, false]]);
+
+it('reports an invalid dedicated signing key without echoing its value', function (): void {
+    config()->set('audit.chain.key', 'invalid-key-material');
+
+    $this->artisan('audit:check')
+        ->expectsOutput('audit.chain.key must supply 32 key bytes.')
+        ->doesntExpectOutputToContain('invalid-key-material')
+        ->assertFailed();
+});

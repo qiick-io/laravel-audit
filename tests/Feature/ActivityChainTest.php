@@ -89,8 +89,8 @@ it('links each organisation and the instance into separate chains, in id order',
         ->and($rows[$secondOfA]->previous_hash)->toBe($rows[$firstOfA]->content_hash)
         ->and($rows[$instance]->previous_hash)->toBeNull()
         ->and($rows[$firstOfB]->previous_hash)->toBeNull()
-        ->and($rows[$firstOfA]->content_hash)->toStartWith('sha256:v1:')
-        ->and($rows[$firstOfA]->personal_digest)->toStartWith('sha256:v1:')
+        ->and($rows[$firstOfA]->content_hash)->toStartWith('hmac-sha256:v1:')
+        ->and($rows[$firstOfA]->personal_digest)->toStartWith('hmac-sha256:v1:')
         ->and(strlen((string) $rows[$firstOfA]->personal_salt))->toBe(32)
         ->and(verifyChains())->toMatchArray(['exit' => 0]);
 
@@ -284,6 +284,7 @@ function expectedPayloadLine(string $column, ?string $value): string
 }
 
 it('hashes the documented payload, so another release or tool can recompute every link', function (): void {
+    config()->set('audit.chain.keyed', false);
     $rowValues = fn (string $publicId, string $description): array => [
         'public_id' => $publicId, 'log_name' => 'auth', 'event' => 'signed-in', 'subject_type' => 'user',
         'causer_type' => 'user', 'organisation_id' => ORGANISATION_A, 'schema_version' => 3, 'chain_key' => ORGANISATION_A,
@@ -334,6 +335,8 @@ it('hashes the documented payload, so another release or tool can recompute ever
 });
 
 it('writes the erasure record as a current, held row of the instance chain', function (): void {
+    $key = str_repeat('r', 32);
+    config()->set('audit.chain.key', $key);
     $insertStatements = [];
     Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$insertStatements): void {
         $insertStatements[] = $query->sql;
@@ -343,7 +346,21 @@ it('writes the erasure record as a current, held row of the instance chain', fun
 
     $record = DB::table('activity_log')->sole();
 
-    expect($record->schema_version)->toEqual(Activity::currentSchemaVersion())
+    $personalFields = [
+        'description' => 'Activity rows anonymised',
+        'subject_id' => null, 'causer_id' => null, 'actor_principal_public_id' => null, 'owner_principal_public_id' => null,
+        'subject_morph_uuid' => null, 'causer_morph_uuid' => null, 'api_key_id' => null, 'api_key_created_by' => null,
+        'attribute_changes' => null,
+        'properties' => '{"anonymised_public_ids":["0193a3b0-7c1d-7000-8000-000000000001"]}',
+        'request_id' => null, 'trace_id' => null,
+    ];
+    $payload = implode("\n", [
+        'erasure-record:v1', $record->public_id, $record->personal_salt,
+        ...array_map(expectedPayloadLine(...), array_keys($personalFields), array_values($personalFields)),
+    ]);
+    expect($record->personal_salt)->toHaveLength(32)
+        ->and($record->personal_digest)->toBe('hmac-sha256:v1:'.hash('sha256', $key).':'.hash_hmac('sha256', $payload, $key))
+        ->and($record->schema_version)->toEqual(Activity::currentSchemaVersion())
         ->and($record->updated_at)->toBe(Activity::newConfiguredModel()->fromDateTime(now('UTC')))
         ->and($record->chain_key)->toBeNull()
         ->and(Str::isUuid($record->public_id))->toBeTrue()
@@ -581,3 +598,69 @@ it('bounds retries for database contention without partially sealing rows', func
 
     expect($failedAttempts)->toBe($conflicts);
 })->with([2, 3]);
+
+it('seals with HMAC by default and verifies after rotating the application key', function (): void {
+    $previousKey = config('app.key');
+    $oldRow = chainRow(null);
+    expect(sealChains())->toBe(1);
+    $oldHash = DB::table('activity_log')->where('id', $oldRow)->value('content_hash');
+    expect($oldHash)->toMatch('/^hmac-sha256:v1:[0-9a-f]{64}:[0-9a-f]{64}$/');
+
+    config()->set('app.key', 'base64:'.base64_encode(str_repeat('b', 32)));
+    config()->set('app.previous_keys', [$previousKey]);
+    $newRow = chainRow(null);
+    expect(sealChains())->toBe(1);
+    $linked = DB::table('activity_log')->where('id', $newRow)->sole();
+    expect($linked->previous_hash)->toBe($oldHash)
+        ->and(explode(':', $linked->content_hash)[2])->not->toBe(explode(':', $oldHash)[2])
+        ->and(verifyChains()['exit'])->toBe(0);
+    $this->artisan('audit:check')->assertSuccessful();
+
+    config()->set('app.previous_keys', []);
+    expect(verifyChains()['exit'])->toBe(1);
+    $this->artisan('audit:check')->assertFailed();
+});
+
+it('requires explicit opt-out to verify an unkeyed chain', function (): void {
+    config()->set('audit.chain.keyed', false);
+    chainRow(null);
+    expect(sealChains())->toBe(1)
+        ->and(DB::table('activity_log')->value('content_hash'))->toStartWith('sha256:v1:')
+        ->and(verifyChains()['exit'])->toBe(0);
+
+    config()->set('audit.chain.keyed', true);
+    expect(verifyChains()['exit'])->toBe(1);
+    $this->artisan('audit:check')->assertFailed();
+    chainRow(null);
+    expect(fn () => sealChains())->toThrow(RuntimeException::class, 'Cannot seal after a chain head that fails audit verification.');
+});
+
+it('requires independently authenticated evidence when a personal salt was removed', function (string $column): void {
+    $person = AuthenticatableRecord::query()->create(['name' => 'Ada Lovelace']);
+    chainRow(null, attributes: ['causer_type' => $person->getMorphClass(), 'causer_id' => (string) $person->getKey()]);
+    expect(sealChains())->toBe(1);
+    app(AuditEraser::class)->erase((string) $person->getKey(), (string) Str::uuid7(), AuditEraser::ANONYMISE);
+    expect(verifyChains()['exit'])->toBe(0);
+    $record = DB::table('activity_log')->where('is_erasure_record', true);
+    expect($record->value('content_hash'))->toBeNull()
+        ->and($record->value('personal_digest'))->toStartWith('hmac-sha256:v1:');
+
+    $record->update([$column => $column === 'public_id' ? (string) Str::uuid7() : null]);
+    expect(verifyChains()['exit'])->toBe(1);
+    $this->travel(6)->minutes();
+    expect(fn () => sealChains())->toThrow(RuntimeException::class, 'Cannot seal an unauthenticated audit erasure record.');
+})->with(['personal_digest', 'public_id']);
+
+it('continues reading authenticated erasure proofs after an unusable one', function (): void {
+    // The target of the first proof has already aged out of the audit table.
+    ActivityChainService::recordErasure(DB::connection(), 'activity_log', config(), [(string) Str::uuid7()]);
+    DB::table('activity_log')->where('is_erasure_record', true)->update(['personal_digest' => null]);
+
+    $person = AuthenticatableRecord::query()->create(['name' => 'Ada Lovelace']);
+    $rowId = chainRow(ORGANISATION_A, attributes: ['causer_type' => $person->getMorphClass(), 'causer_id' => (string) $person->getKey()]);
+    app(ActivityChainService::class)->seal();
+    app(AuditEraser::class)->erase((string) $person->getKey(), (string) Str::uuid7(), AuditEraser::ANONYMISE);
+
+    expect(DB::table('activity_log')->where('id', $rowId)->value('personal_salt'))->toBeNull()
+        ->and(verifyChains()['exit'])->toBe(0);
+});

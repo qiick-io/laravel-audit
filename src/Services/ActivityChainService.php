@@ -10,8 +10,8 @@ use Illuminate\Database\Query\Builder;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
-use Qiick\Audit\Enums\ActivityHashFormatEnum;
 use Qiick\Audit\Models\Activity;
+use RuntimeException;
 use stdClass;
 
 /**
@@ -23,12 +23,12 @@ use stdClass;
  * lock. `audit:seal` (hourly) links every row older than SEAL_DELAY_MINUTES,
  * in id order:
  *
- * - `personal_digest` = tagged SHA-256 of a fresh random `personal_salt` and
+ * - `personal_digest` = tagged HMAC-SHA-256 of a fresh random `personal_salt` and
  *   the personal columns. Erasure scrubs those columns and deletes the salt
  *   (crypto-shredding: the digest can no longer confirm a guess), and records
  *   the erased rows in an `audit` / `anonymised` row, so the link stays
  *   verifiable and the erasure is itself evidence in the chain;
- * - `content_hash` = tagged SHA-256 of `previous_hash`, the columns that never
+ * - `content_hash` = tagged HMAC-SHA-256 of `previous_hash`, the columns that never
  *   change after the write and identify no person, and the personal digest.
  *   `anonymised_at`, `retain_until` and `updated_at` stay outside: erasure
  *   and legal holds change them legitimately.
@@ -95,6 +95,7 @@ final class ActivityChainService
         $activityModel = Activity::newConfiguredModel();
         $connection = $activityModel->getConnection();
         $table = $activityModel->getTable();
+        $hashes = ActivityHashService::fromConfig(app(ConfigRepository::class));
         $cutoff = Carbon::now('UTC')->subMinutes(self::SEAL_DELAY_MINUTES);
         $sealedRows = 0;
 
@@ -106,7 +107,7 @@ final class ActivityChainService
             do {
                 try {
                     $sealedInChunk = $connection->transaction(
-                        fn (): int => $this->sealChunk($connection, $table, is_string($chainKey) ? $chainKey : null, $cutoff),
+                        fn (): int => $this->sealChunk($connection, $table, is_string($chainKey) ? $chainKey : null, $cutoff, $hashes),
                         attempts: 3,
                     );
                 } catch (UniqueConstraintViolationException) {
@@ -121,14 +122,20 @@ final class ActivityChainService
         return $sealedRows;
     }
 
-    private function sealChunk(ConnectionInterface $connection, string $table, ?string $chainKey, Carbon $cutoff): int
+    private function sealChunk(ConnectionInterface $connection, string $table, ?string $chainKey, Carbon $cutoff, ActivityHashService $hashes): int
     {
         $head = self::positionedChain($connection->table($table), $chainKey)
             ->whereNotNull('chain_position')->orderByDesc('chain_position')->lockForUpdate()
-            ->first(['created_at', 'chain_position', 'content_hash']);
+            ->first();
 
-        if ($head !== null && $head->content_hash === null) {
-            return 0;
+        if ($head !== null) {
+            if ($head->content_hash === null) {
+                return 0;
+            }
+
+            if (! $hashes->verifies(self::text($head->content_hash), self::contentPayload($head))) {
+                throw new RuntimeException('Cannot seal after a chain head that fails audit verification.');
+            }
         }
         $candidates = self::chain($connection->table($table)->useWritePdo(), $chainKey)
             ->whereNull('content_hash')->whereNull('chain_position')
@@ -158,12 +165,20 @@ final class ActivityChainService
         $chainPosition = (int) self::text($head?->chain_position);
 
         foreach ($rows as $row) {
-            $row->personal_salt = bin2hex(random_bytes(16));
-            $row->personal_digest = ActivityHashFormatEnum::Sha256V1->hash(self::personalPayload($row));
+            if ($row->is_erasure_record) {
+                // Only the erasure transaction is allowed to authenticate an erasure record.
+                if (! $hashes->verifies(self::text($row->personal_digest), self::personalPayload($row))) {
+                    throw new RuntimeException('Cannot seal an unauthenticated audit erasure record.');
+                }
+            } else {
+                $row->personal_salt = bin2hex(random_bytes(16));
+                $row->personal_digest = $hashes->hash(self::personalPayload($row));
+            }
+
             $row->previous_hash = $previousHash;
             $row->previous_created_at = $previousCreatedAt;
             $row->chain_position = ++$chainPosition;
-            $row->content_hash = ActivityHashFormatEnum::Sha256V1->hash(self::contentPayload($row));
+            $row->content_hash = $hashes->hash(self::contentPayload($row));
 
             $connection->table($table)->where('id', $row->id)->whereNull('content_hash')->update([
                 'personal_salt' => $row->personal_salt,
@@ -198,7 +213,8 @@ final class ActivityChainService
         $table = $activityModel->getTable();
         $now = Carbon::now('UTC');
         $pruneFloor = $now->copy()->subDays(RetentionPurgeService::fromConfig($config)->retentionDays);
-        $erasedPublicIds = $this->erasedPublicIds($connection, $table);
+        $hashes = ActivityHashService::fromConfig($config);
+        $erasedPublicIds = $this->erasedPublicIds($connection, $table, $hashes);
         $report = ['verified' => 0, 'gaps' => 0, 'breaks' => [], 'warnings' => []];
 
         $chainKeys = $connection->table($table)->useWritePdo()->distinct()->pluck('chain_key')->all();
@@ -211,7 +227,7 @@ final class ActivityChainService
             $positionedChain = self::positionedChain($connection->table($table)->useWritePdo(), $chainKey);
 
             foreach ((clone $positionedChain)->whereNotNull('chain_position')->lazyById(self::CHUNK_SIZE, 'chain_position') as $row) {
-                $break = self::rowBreak($row, $previous, $pruneFloor, $erasedPublicIds, $report['gaps']);
+                $break = self::rowBreak($row, $previous, $pruneFloor, $erasedPublicIds, $hashes, $report['gaps']);
 
                 if ($break !== null) {
                     $report['breaks'][$chainName] = 'row '.self::text($row->public_id).': '.$break;
@@ -246,7 +262,7 @@ final class ActivityChainService
     /**
      * @param  array<string, string>  $erasedPublicIds
      */
-    private static function rowBreak(stdClass $row, ?stdClass $previous, Carbon $pruneFloor, array $erasedPublicIds, int &$gaps): ?string
+    private static function rowBreak(stdClass $row, ?stdClass $previous, Carbon $pruneFloor, array $erasedPublicIds, ActivityHashService $hashes, int &$gaps): ?string
     {
         $expectedPosition = (int) self::text($previous?->chain_position) + 1;
 
@@ -260,7 +276,7 @@ final class ActivityChainService
             $gaps++;
         }
 
-        if (! ActivityHashFormatEnum::verify(self::text($row->content_hash), self::contentPayload($row))) {
+        if (! $hashes->verifies(self::text($row->content_hash), self::contentPayload($row))) {
             return 'content_hash does not match the row';
         }
 
@@ -268,7 +284,7 @@ final class ActivityChainService
             return isset($erasedPublicIds[self::text($row->public_id)]) ? null : 'personal_salt was removed without a recorded erasure';
         }
 
-        return ActivityHashFormatEnum::verify(self::text($row->personal_digest), self::personalPayload($row))
+        return $hashes->verifies(self::text($row->personal_digest), self::personalPayload($row))
             ? null
             : 'personal data changed after the row was sealed';
     }
@@ -288,8 +304,11 @@ final class ActivityChainService
         $now = Carbon::now('UTC');
         $retainUntil = $now->copy()->addDays(RetentionPurgeService::fromConfig($config)->securityRetentionDays);
 
+        $hashes = ActivityHashService::fromConfig($config);
+
         foreach (array_chunk($anonymisedPublicIds, self::ERASED_IDS_PER_RECORD) as $publicIds) {
-            $connection->table($table)->insert([
+            $record = [
+                'personal_salt' => bin2hex(random_bytes(16)),
                 'public_id' => Str::uuid7()->toString(),
                 'log_name' => self::ERASURE_LOG_NAME,
                 'event' => self::ERASURE_EVENT,
@@ -300,7 +319,10 @@ final class ActivityChainService
                 'retain_until' => $activityModel->fromDateTime($retainUntil),
                 'created_at' => $activityModel->fromDateTime($now),
                 'updated_at' => $activityModel->fromDateTime($now),
-            ]);
+            ];
+            // Authenticate this proof immediately, before the next hourly seal.
+            $record['personal_digest'] = $hashes->hash(self::personalPayload((object) $record));
+            $connection->table($table)->insert($record);
         }
     }
 
@@ -310,14 +332,18 @@ final class ActivityChainService
      *
      * @return array<string, string>
      */
-    private function erasedPublicIds(ConnectionInterface $connection, string $table): array
+    private function erasedPublicIds(ConnectionInterface $connection, string $table, ActivityHashService $hashes): array
     {
         $erasedPublicIds = [];
         $records = $connection->table($table)->useWritePdo()->where('is_erasure_record', true)->where('log_name', self::ERASURE_LOG_NAME)->where('event', self::ERASURE_EVENT)
-            ->whereNull('causer_type')->pluck('properties');
+            ->whereNull('causer_type')->lazyById(self::CHUNK_SIZE);
 
-        foreach ($records as $properties) {
-            $decoded = is_string($properties) ? json_decode($properties, true) : null;
+        foreach ($records as $record) {
+            if (! $hashes->verifies(self::text($record->personal_digest), self::personalPayload($record))) {
+                continue;
+            }
+
+            $decoded = json_decode(self::text($record->properties), true);
             $publicIds = is_array($decoded) ? ($decoded[self::ERASED_IDS_PROPERTY] ?? []) : [];
 
             foreach (is_array($publicIds) ? $publicIds : [] as $publicId) {
@@ -348,6 +374,20 @@ final class ActivityChainService
 
     private static function personalPayload(stdClass $row): string
     {
+        if ($row->is_erasure_record) {
+            // Separate erasure proofs from ordinary personal digests and bind them to the row UUID.
+            // Database engines can rewrite JSON whitespace between the insert and the seal.
+            $canonicalRecord = clone $row;
+            $canonicalRecord->properties = json_encode(json_decode(self::text($row->properties)), JSON_THROW_ON_ERROR);
+
+            return sprintf(
+                "erasure-record:v1\n%s\n%s\n%s",
+                self::text($row->public_id),
+                self::text($row->personal_salt),
+                self::payload($canonicalRecord, self::personalColumns()),
+            );
+        }
+
         return self::text($row->personal_salt)."\n".self::payload($row, self::personalColumns());
     }
 

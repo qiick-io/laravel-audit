@@ -40,6 +40,7 @@ CLASSES=(
   'Qiick\Audit\Services\ActivityLoggerService'
   'Qiick\Audit\Enums\ActivityHashFormatEnum'
   'Qiick\Audit\Services\ActivityChainService'
+  'Qiick\Audit\Services\ActivityHashService'
   'Qiick\Audit\Console\Commands\SealActivityChainCommand'
   'Qiick\Audit\Console\Commands\VerifyActivityChainCommand'
   'Qiick\Audit\Services\SecretAttributeFloorService'
