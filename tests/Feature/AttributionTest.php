@@ -9,15 +9,15 @@ use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
-use Qiick\Access\Contracts\ActorContext;
-use Qiick\Access\Contracts\ActorKind;
-use Qiick\Access\Contracts\ActorResolver;
+use Qiick\Access\Contracts\ActorResolverContract;
 use Qiick\Audit\Audit;
 use Qiick\Audit\AuditContext;
 use Qiick\Audit\Contracts\OrganisationResolverContract;
 use Qiick\Audit\Data\AuditActorData;
 use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Resolvers\NullOrganisationResolver;
+use Qiick\Audit\Tests\Support\AccessActorKindEnum;
+use Qiick\Audit\Tests\Support\AccessActorResolverFake;
 use Qiick\Audit\Tests\Support\CreatesKeyedRecordTables;
 use Qiick\Audit\Tests\Support\Models\AuthenticatableRecord;
 use Qiick\Audit\Tests\Support\Models\IntegerKeyedRecord;
@@ -392,15 +392,10 @@ it('keeps the caller\'s causer when the actor has none', function (): void {
 it('keeps the job\'s causer when laravel-access reports an unattended actor with a user', function (): void {
     $accessUser = AuthenticatableRecord::query()->create(['name' => 'access user']);
     $jobCauser = IntegerKeyedRecord::query()->create(['name' => 'job causer']);
-    app()->instance(ActorResolver::class, new readonly class($accessUser) implements ActorResolver
-    {
-        public function __construct(private AuthenticatableRecord $user) {}
-
-        public function current(): ActorContext
-        {
-            return new ActorContext(ActorKind::Unattended, $this->user);
-        }
-    });
+    app()->instance(ActorResolverContract::class, new AccessActorResolverFake((object) [
+        'kind' => AccessActorKindEnum::Unattended,
+        'user' => $accessUser,
+    ]));
 
     activity()->causedBy($jobCauser)->log('job');
 

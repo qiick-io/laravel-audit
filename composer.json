@@ -42,7 +42,7 @@
         "phpstan/phpstan": "^2.1"
     },
     "suggest": {
-        "qiick/laravel-access": "Fills actor_kind from its ActorContext (design §4).",
+        "qiick/laravel-access": "Fills actor_kind from its ActorResolverContract.",
         "qiick/laravel-settings": "Its writes are recorded in the settings log through SettingsChangeRecorderContract."
     },
     "extra": {
@@ -60,7 +60,6 @@
     "autoload-dev": {
         "psr-4": {
             "Qiick\\Audit\\Tests\\": "tests/",
-            "Qiick\\Access\\": "tests/Fakes/Access/",
             "Qiick\\Settings\\": "tests/Fakes/Settings/"
         }
     },
