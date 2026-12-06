@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace Qiick\Audit\Services;
 
+use Closure;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Qiick\Audit\Models\Activity;
 use RuntimeException;
@@ -88,9 +90,12 @@ final class ActivityChainService
      * head, and each update requires `content_hash IS NULL`: a concurrent
      * seal makes this run stop on that chain, never fork it.
      *
+     * Reports skipped evidence after sealing so a retry cannot duplicate its warning.
+     *
+     * @param  (Closure(int): void)|null  $warnAboutSkipped
      * @return int the rows sealed
      */
-    public function seal(): int
+    public function seal(?Closure $warnAboutSkipped = null): int
     {
         $activityModel = Activity::newConfiguredModel();
         $connection = $activityModel->getConnection();
@@ -98,54 +103,70 @@ final class ActivityChainService
         $hashes = ActivityHashService::fromConfig(app(ConfigRepository::class));
         $cutoff = Carbon::now('UTC')->subMinutes(self::SEAL_DELAY_MINUTES);
         $sealedRows = 0;
+        $skippedRows = 0;
 
         $chainKeys = $connection->table($table)->useWritePdo()
             ->whereNull('content_hash')->where('created_at', '<=', $activityModel->fromDateTime($cutoff))
             ->distinct()->pluck('chain_key')->all();
 
         foreach ($chainKeys as $chainKey) {
-            do {
-                try {
-                    $sealedInChunk = $connection->transaction(
-                        fn (): int => $this->sealChunk($connection, $table, is_string($chainKey) ? $chainKey : null, $cutoff, $hashes),
+            $afterId = null;
+
+            try {
+                do {
+                    $chunk = $connection->transaction(
+                        fn (): array => $this->sealChunk($connection, $table, is_string($chainKey) ? $chainKey : null, $cutoff, $hashes, $afterId),
                         attempts: 3,
                     );
-                } catch (UniqueConstraintViolationException) {
-                    // A concurrent seal claimed one of these positions. The whole chunk rolled back.
-                    $sealedInChunk = 0;
-                }
+                    $sealedRows += $chunk['sealed'];
+                    $skippedRows += $chunk['skipped'];
+                    $afterId = $chunk['after_id'];
+                } while ($afterId !== null);
+            } catch (UniqueConstraintViolationException) {
+                // A concurrent seal claimed a position. The losing chunk rolled back.
+            }
+        }
 
-                $sealedRows += $sealedInChunk;
-            } while ($sealedInChunk === self::CHUNK_SIZE);
+        if ($skippedRows > 0) {
+            Log::warning('Audit seal skipped unauthenticated erasure records.', ['skipped_rows' => $skippedRows]);
+            $warnAboutSkipped?->__invoke($skippedRows);
         }
 
         return $sealedRows;
     }
 
-    private function sealChunk(ConnectionInterface $connection, string $table, ?string $chainKey, Carbon $cutoff, ActivityHashService $hashes): int
+    /** @return array{sealed: int, skipped: int, after_id: ?string} */
+    private function sealChunk(ConnectionInterface $connection, string $table, ?string $chainKey, Carbon $cutoff, ActivityHashService $hashes, ?string $afterId): array
     {
+        $progress = ['sealed' => 0, 'skipped' => 0, 'after_id' => null];
         $head = self::positionedChain($connection->table($table), $chainKey)
             ->whereNotNull('chain_position')->orderByDesc('chain_position')->lockForUpdate()
             ->first();
 
         if ($head !== null) {
             if ($head->content_hash === null) {
-                return 0;
+                return $progress;
             }
 
             if (! $hashes->verifies(self::text($head->content_hash), self::contentPayload($head))) {
                 throw new RuntimeException('Cannot seal after a chain head that fails audit verification.');
             }
         }
-        $candidates = self::chain($connection->table($table)->useWritePdo(), $chainKey)
-            ->whereNull('content_hash')->whereNull('chain_position')
-            ->orderBy('id')->limit(self::CHUNK_SIZE)->get(['id', 'created_at'])->all();
+        $unsealed = self::chain($connection->table($table)->useWritePdo(), $chainKey)
+            ->whereNull('content_hash')->whereNull('chain_position');
+
+        if ($afterId !== null) {
+            $unsealed->where('id', '>', $afterId);
+        }
+
+        $candidates = $unsealed->orderBy('id')->limit(self::CHUNK_SIZE)
+            ->get(['id', 'is_erasure_record', 'created_at'])->all();
         $ids = [];
 
-        // Leave the visible young row and the rest of the batch to the next run.
-        // A row committed after this scan can still join after the current head.
+        // Leave ordinary young rows for the next run. Authenticate erasure
+        // candidates under lock before allowing their date to defer a batch.
         foreach ($candidates as $candidate) {
-            if (self::utc($candidate->created_at)->isAfter($cutoff)) {
+            if (! $candidate->is_erasure_record && self::utc($candidate->created_at)->isAfter($cutoff)) {
                 break;
             }
 
@@ -157,20 +178,30 @@ final class ActivityChainService
 
         // Another seal got there first: this chain waits for the next run.
         if (count($rows) !== count($ids)) {
-            return 0;
+            return $progress;
         }
 
         $previousHash = $head?->content_hash;
         $previousCreatedAt = $head?->created_at;
         $chainPosition = (int) self::text($head?->chain_position);
 
+        // Advance over skipped rows for this run without modifying the evidence.
+        $progress['after_id'] = count($rows) === self::CHUNK_SIZE ? self::text(end($ids)) : null;
+
         foreach ($rows as $row) {
-            if ($row->is_erasure_record) {
-                // Only the erasure transaction is allowed to authenticate an erasure record.
-                if (! $hashes->verifies(self::text($row->personal_digest), self::personalPayload($row))) {
-                    throw new RuntimeException('Cannot seal an unauthenticated audit erasure record.');
-                }
-            } else {
+            if ($row->is_erasure_record && ! self::hasAuthenticatedErasureProof($row, $hashes)) {
+                $progress['skipped']++;
+
+                continue;
+            }
+
+            if (self::utc($row->created_at)->isAfter($cutoff)) {
+                $progress['after_id'] = null;
+
+                break;
+            }
+
+            if (! $row->is_erasure_record) {
                 $row->personal_salt = bin2hex(random_bytes(16));
                 $row->personal_digest = $hashes->hash(self::personalPayload($row));
             }
@@ -191,9 +222,10 @@ final class ActivityChainService
 
             $previousHash = $row->content_hash;
             $previousCreatedAt = $row->created_at;
+            $progress['sealed']++;
         }
 
-        return count($rows);
+        return $progress;
     }
 
     /**
@@ -214,8 +246,8 @@ final class ActivityChainService
         $now = Carbon::now('UTC');
         $pruneFloor = $now->copy()->subDays(RetentionPurgeService::fromConfig($config)->retentionDays);
         $hashes = ActivityHashService::fromConfig($config);
-        $erasedPublicIds = $this->erasedPublicIds($connection, $table, $hashes);
         $report = ['verified' => 0, 'gaps' => 0, 'breaks' => [], 'warnings' => []];
+        $erasedPublicIds = $this->erasedPublicIds($connection, $table, $hashes, $report['breaks']);
 
         $chainKeys = $connection->table($table)->useWritePdo()->distinct()->pluck('chain_key')->all();
 
@@ -230,7 +262,7 @@ final class ActivityChainService
                 $break = self::rowBreak($row, $previous, $pruneFloor, $erasedPublicIds, $hashes, $report['gaps']);
 
                 if ($break !== null) {
-                    $report['breaks'][$chainName] = 'row '.self::text($row->public_id).': '.$break;
+                    $report['breaks'][$chainName] ??= 'row '.self::text($row->public_id).': '.$break;
 
                     break;
                 }
@@ -327,19 +359,23 @@ final class ActivityChainService
     }
 
     /**
-     * shortcut: loads every erased public id into memory; fine for erasure
-     * volumes, move to a per-row lookup if a product erases millions of rows.
+     * Reads proofs before checking released digests. A marked row with an
+     * invalid proof remains reportable even if it never joins a chain.
      *
+     * @param  array<string, string>  $breaks
      * @return array<string, string>
      */
-    private function erasedPublicIds(ConnectionInterface $connection, string $table, ActivityHashService $hashes): array
+    private function erasedPublicIds(ConnectionInterface $connection, string $table, ActivityHashService $hashes, array &$breaks): array
     {
         $erasedPublicIds = [];
-        $records = $connection->table($table)->useWritePdo()->where('is_erasure_record', true)->where('log_name', self::ERASURE_LOG_NAME)->where('event', self::ERASURE_EVENT)
-            ->whereNull('causer_type')->lazyById(self::CHUNK_SIZE);
+        $records = $connection->table($table)->useWritePdo()->where('is_erasure_record', true)->lazyById(self::CHUNK_SIZE);
 
         foreach ($records as $record) {
-            if (! $hashes->verifies(self::text($record->personal_digest), self::personalPayload($record))) {
+            if (! self::hasAuthenticatedErasureProof($record, $hashes)) {
+                $chainName = self::text($record->chain_key ?? 'instance');
+                $publicId = self::text($record->public_id);
+                $breaks[$chainName] ??= "row {$publicId}: unauthenticated audit erasure record";
+
                 continue;
             }
 
@@ -354,6 +390,14 @@ final class ActivityChainService
         }
 
         return $erasedPublicIds;
+    }
+
+    private static function hasAuthenticatedErasureProof(stdClass $record, ActivityHashService $hashes): bool
+    {
+        return $record->log_name === self::ERASURE_LOG_NAME
+            && $record->event === self::ERASURE_EVENT
+            && $record->causer_type === null
+            && $hashes->verifies(self::text($record->personal_digest), self::personalPayload($record));
     }
 
     private static function chain(Builder $query, ?string $chainKey): Builder

@@ -22,7 +22,10 @@ final class SealActivityChainCommand extends Command
 
     public function handle(ActivityChainService $chain): int
     {
-        $this->info("Sealed {$chain->seal()} rows.");
+        $sealed = $chain->seal(function (int $skipped): void {
+            $this->warn("Skipped {$skipped} unauthenticated audit erasure record(s). Run audit:verify for findings.");
+        });
+        $this->info("Sealed {$sealed} rows.");
 
         return self::SUCCESS;
     }

@@ -20,6 +20,11 @@ chain and the times and results of the last successful seal and verification.
 
 ## Chain break or unexpected gaps
 
+When `audit:seal` encounters an unauthenticated erasure record, it leaves the
+record unsealed and continues sealing eligible rows. It warns on the console
+and logs the number of skipped records. `audit:verify` identifies the affected
+chains and reports the first invalid proof per chain as a break.
+
 Preserve the report, scheduler and deploy logs, and a protected database
 snapshot. Check for pruning, erasure or schema changes around the reported
 chain and public row UUID. Re-run verification after any active maintenance

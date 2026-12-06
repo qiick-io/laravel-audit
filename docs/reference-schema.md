@@ -96,12 +96,13 @@ One tamper-evident chain per `chain_key`: the organisation the row was
 written for, or null for the instance chain, so tenants never wait on each
 other. `Qiick\Audit\Services\ActivityChainService` implements it.
 
-- **Sealing.** A row starts unsealed. The hourly `audit:seal` links eligible
-  rows older than five minutes, reading visible candidates by internal id
-  and deferring a batch at the first younger row. A transaction that commits
-  late can still join the end of its chain. Each seal locks its candidate rows
-  and claims unique positions within the chain. A competing seal that claimed
-  the same position first leaves the losing chunk for the next run.
+- **Sealing.** A row starts unsealed. The hourly `audit:seal` reads visible
+  candidates by internal id. A regular row or an authenticated erasure record
+  less than five minutes old defers the rest of that chain to the next run.
+  A transaction that commits late can still join the end of its chain. Each
+  seal locks its candidate rows and claims unique positions within the chain.
+  A competing seal that claimed the same position first leaves the losing
+  chunk for the next run.
 - **Tagged hashes.** The stored syntax is
   `<algorithm>:<version>[:<key id>]:<lowercase hex>`. The default is
   `hmac-sha256:v1:<key id>:<hex>`. The key ID is the lowercase SHA-256
@@ -138,8 +139,10 @@ other. `Qiick\Audit\Services\ActivityChainService` implements it.
   the digest in the link. The instance chain records the public row UUIDs in
   `properties.anonymised_public_ids` on a marked `audit` / `anonymised` row
   (up to 1,000 per record). The recorder authenticates the record at insert,
-  so verification can trust it before the next seal. Sealing rejects an
-  erasure record without a valid proof. The prune keeps these records even when a legal hold or longer
+  so verification can trust it before the next seal. Sealing skips records
+  without valid proofs, warns, and continues linking later eligible rows.
+  Verification reports an invalid proof as a break even while it remains
+  unsealed. The prune keeps these records even when a legal hold or longer
   retention keeps the rows they cover. A replacement anonymiser bound through
   `AuditEraser` gets the same chain bookkeeping.
 - **Verification.** `audit:verify` walks seal positions and reports the first
