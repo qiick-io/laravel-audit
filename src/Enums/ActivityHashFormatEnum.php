@@ -6,7 +6,7 @@ namespace Qiick\Audit\Enums;
 
 /**
  * The format tags of `content_hash` and `previous_hash` (stored as
- * `<algorithm>:<version>:<lowercase hex>`, string(160)).
+ * `<algorithm>:<version>[:<key id>]:<lowercase hex>`, string(255)).
  *
  * Every stored hash names its format, so a chain can move to a new algorithm
  * or key without rewriting history: rows of each format are verified side by
@@ -14,7 +14,7 @@ namespace Qiick\Audit\Enums;
  * untagged digest or a malformed one never verifies (fail closed): a reader
  * must not accept evidence it cannot recompute.
  *
- * @internal Reserved for the hash chain (issue #34); nothing writes a hash in 0.x.
+ * @internal audit:seal writes the current format.
  */
 enum ActivityHashFormatEnum: string
 {

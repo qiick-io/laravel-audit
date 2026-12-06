@@ -7,6 +7,7 @@ namespace Qiick\Audit\Services;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
 use Qiick\Audit\Enums\ActivityHashFormatEnum;
@@ -16,7 +17,7 @@ use stdClass;
 /**
  * The tamper-evident hash chain of activity_log (issue #34, decision
  * 2026-12-01-schema-headroom): one chain per `chain_key` (the organisation,
- * null = the instance), ordered by the internal id.
+ * null = the instance), ordered by the position assigned during sealing.
  *
  * Rows are written without a hash, so an audit write never waits on a chain
  * lock. `audit:seal` (hourly) links every row older than SEAL_DELAY_MINUTES,
@@ -39,7 +40,7 @@ use stdClass;
  */
 final class ActivityChainService
 {
-    /** A row still inside a long transaction gets this long to commit before it is linked. */
+    /** Minimum age before a visible row enters the chain. */
     public const int SEAL_DELAY_MINUTES = 5;
 
     /** audit:seal runs hourly: an unsealed row older than this was missed. */
@@ -63,7 +64,7 @@ final class ActivityChainService
      */
     private static function contentColumns(): array
     {
-        return ['public_id', 'log_name', 'event', 'subject_type', 'causer_type', 'organisation_id', 'schema_version', 'chain_key', 'batch_uuid', 'created_at', 'personal_digest'];
+        return ['public_id', 'log_name', 'event', 'subject_type', 'causer_type', 'organisation_id', 'schema_version', 'chain_key', 'chain_position', 'previous_created_at', 'batch_uuid', 'created_at', 'is_erasure_record', 'personal_digest'];
     }
 
     /**
@@ -76,12 +77,13 @@ final class ActivityChainService
         return [
             'description', Activity::idColumn('subject_id'), Activity::idColumn('causer_id'),
             'actor_principal_public_id', 'owner_principal_public_id',
+            'subject_morph_uuid', 'causer_morph_uuid', 'api_key_id', 'api_key_created_by',
             'attribute_changes', 'properties', 'request_id', 'trace_id',
         ];
     }
 
     /**
-     * Links every unsealed row older than SEAL_DELAY_MINUTES to its chain.
+     * Appends committed rows older than SEAL_DELAY_MINUTES in chunks.
      * Rows are read unlocked, then locked by primary key after the chain
      * head, and each update requires `content_hash IS NULL`: a concurrent
      * seal makes this run stop on that chain, never fork it.
@@ -102,9 +104,16 @@ final class ActivityChainService
 
         foreach ($chainKeys as $chainKey) {
             do {
-                $sealedInChunk = $connection->transaction(
-                    fn (): int => $this->sealChunk($connection, $table, is_string($chainKey) ? $chainKey : null, $cutoff),
-                );
+                try {
+                    $sealedInChunk = $connection->transaction(
+                        fn (): int => $this->sealChunk($connection, $table, is_string($chainKey) ? $chainKey : null, $cutoff),
+                        attempts: 3,
+                    );
+                } catch (UniqueConstraintViolationException) {
+                    // A concurrent seal claimed one of these positions. The whole chunk rolled back.
+                    $sealedInChunk = 0;
+                }
+
                 $sealedRows += $sealedInChunk;
             } while ($sealedInChunk === self::CHUNK_SIZE);
         }
@@ -114,15 +123,20 @@ final class ActivityChainService
 
     private function sealChunk(ConnectionInterface $connection, string $table, ?string $chainKey, Carbon $cutoff): int
     {
-        $head = self::chain($connection->table($table), $chainKey)
-            ->whereNotNull('content_hash')->orderByDesc('id')->lockForUpdate()->first(['id', 'content_hash']);
+        $head = self::positionedChain($connection->table($table), $chainKey)
+            ->whereNotNull('chain_position')->orderByDesc('chain_position')->lockForUpdate()
+            ->first(['created_at', 'chain_position', 'content_hash']);
+
+        if ($head !== null && $head->content_hash === null) {
+            return 0;
+        }
         $candidates = self::chain($connection->table($table)->useWritePdo(), $chainKey)
-            ->whereNull('content_hash')->when($head, fn (Builder $query, stdClass $head) => $query->where('id', '>', $head->id))
+            ->whereNull('content_hash')->whereNull('chain_position')
             ->orderBy('id')->limit(self::CHUNK_SIZE)->get(['id', 'created_at'])->all();
         $ids = [];
 
-        // Stop at the first row still inside the delay: a later id is never
-        // linked before an earlier one.
+        // Leave the visible young row and the rest of the batch to the next run.
+        // A row committed after this scan can still join after the current head.
         foreach ($candidates as $candidate) {
             if (self::utc($candidate->created_at)->isAfter($cutoff)) {
                 break;
@@ -131,7 +145,7 @@ final class ActivityChainService
             $ids[] = self::text($candidate->id);
         }
 
-        $rows = $connection->table($table)->whereIn('id', $ids)->whereNull('content_hash')
+        $rows = $connection->table($table)->whereIn('id', $ids)->whereNull('content_hash')->whereNull('chain_position')
             ->orderBy('id')->lockForUpdate()->get()->all();
 
         // Another seal got there first: this chain waits for the next run.
@@ -139,22 +153,29 @@ final class ActivityChainService
             return 0;
         }
 
-        $previousHash = $head === null ? null : self::text($head->content_hash);
+        $previousHash = $head?->content_hash;
+        $previousCreatedAt = $head?->created_at;
+        $chainPosition = (int) self::text($head?->chain_position);
 
         foreach ($rows as $row) {
             $row->personal_salt = bin2hex(random_bytes(16));
             $row->personal_digest = ActivityHashFormatEnum::Sha256V1->hash(self::personalPayload($row));
             $row->previous_hash = $previousHash;
+            $row->previous_created_at = $previousCreatedAt;
+            $row->chain_position = ++$chainPosition;
             $row->content_hash = ActivityHashFormatEnum::Sha256V1->hash(self::contentPayload($row));
 
             $connection->table($table)->where('id', $row->id)->whereNull('content_hash')->update([
                 'personal_salt' => $row->personal_salt,
                 'personal_digest' => $row->personal_digest,
                 'previous_hash' => $row->previous_hash,
+                'previous_created_at' => $row->previous_created_at,
+                'chain_position' => $row->chain_position,
                 'content_hash' => $row->content_hash,
             ]);
 
             $previousHash = $row->content_hash;
+            $previousCreatedAt = $row->created_at;
         }
 
         return count($rows);
@@ -164,8 +185,8 @@ final class ActivityChainService
      * Walks every chain end to end. Per chain it reports the first break: a
      * changed row, a personal digest that no longer matches, a salt deleted
      * without a recorded erasure, or a broken link. A link may skip rows only
-     * where the retention prune could have deleted them, that is when the
-     * row before the gap is past the shortest retention floor. Unsealed rows
+     * where the last missing predecessor is past the shortest retention
+     * floor and the gap contains no surviving sealed position. Unsealed rows
      * older than UNSEALED_WARNING_MINUTES are warnings: audit:seal missed them.
      *
      * @return array{verified: int, gaps: int, breaks: array<string, string>, warnings: list<string>}
@@ -180,17 +201,20 @@ final class ActivityChainService
         $erasedPublicIds = $this->erasedPublicIds($connection, $table);
         $report = ['verified' => 0, 'gaps' => 0, 'breaks' => [], 'warnings' => []];
 
-        $chainKeys = $connection->table($table)->distinct()->pluck('chain_key')->all();
+        $chainKeys = $connection->table($table)->useWritePdo()->distinct()->pluck('chain_key')->all();
 
         foreach ($chainKeys as $chainKey) {
             $chainKey = is_string($chainKey) ? $chainKey : null;
             $chainName = $chainKey ?? 'instance';
             $previous = null;
 
-            foreach (self::chain($connection->table($table), $chainKey)->whereNotNull('content_hash')->lazyById(self::CHUNK_SIZE) as $row) {
-                $hasUnsealedRowsBefore = fn (stdClass $previous): bool => self::chain($connection->table($table), $chainKey)
-                    ->whereNull('content_hash')->where('id', '>', $previous->id)->where('id', '<', $row->id)->exists();
-                $break = self::rowBreak($row, $previous, $pruneFloor, $erasedPublicIds, $hasUnsealedRowsBefore, $report['gaps']);
+            $positionedChain = self::positionedChain($connection->table($table)->useWritePdo(), $chainKey);
+
+            foreach ((clone $positionedChain)->whereNotNull('content_hash')->whereNotNull('chain_position')->lazyById(self::CHUNK_SIZE, 'chain_position') as $row) {
+                $hasUnlinkedRowsBefore = fn (?stdClass $previous): bool => (clone $positionedChain)
+                    ->whereNull('content_hash')->where('chain_position', '>', $previous->chain_position ?? 0)
+                    ->where('chain_position', '<', $row->chain_position)->exists();
+                $break = self::rowBreak($row, $previous, $pruneFloor, $erasedPublicIds, $hasUnlinkedRowsBefore, $report['gaps']);
 
                 if ($break !== null) {
                     $report['breaks'][$chainName] = 'row '.self::text($row->public_id).': '.$break;
@@ -202,7 +226,18 @@ final class ActivityChainService
                 $previous = $row;
             }
 
-            $unsealedRows = self::chain($connection->table($table), $chainKey)->whereNull('content_hash')
+            if (! isset($report['breaks'][$chainName])) {
+                $incomplete = (clone $positionedChain)->where(function (Builder $query): void {
+                    $query->where(fn (Builder $query) => $query->whereNull('content_hash')->whereNotNull('chain_position'))
+                        ->orWhere(fn (Builder $query) => $query->whereNotNull('content_hash')->whereNull('chain_position'));
+                })->value('public_id');
+
+                if ($incomplete !== null) {
+                    $report['breaks'][$chainName] = 'row '.self::text($incomplete).': incomplete chain position or content_hash';
+                }
+            }
+
+            $unsealedRows = self::chain($connection->table($table)->useWritePdo(), $chainKey)->whereNull('content_hash')
                 ->where('created_at', '<', $activityModel->fromDateTime($now->copy()->subMinutes(self::UNSEALED_WARNING_MINUTES)))
                 ->count();
 
@@ -216,18 +251,17 @@ final class ActivityChainService
 
     /**
      * @param  array<string, string>  $erasedPublicIds
-     * @param  callable(stdClass): bool  $hasUnsealedRowsBefore  whether an unsealed row sits between $previous and $row
+     * @param  callable(?stdClass): bool  $hasUnlinkedRowsBefore  whether a positioned row inside the gap lost its hash
      */
-    private static function rowBreak(stdClass $row, ?stdClass $previous, Carbon $pruneFloor, array $erasedPublicIds, callable $hasUnsealedRowsBefore, int &$gaps): ?string
+    private static function rowBreak(stdClass $row, ?stdClass $previous, Carbon $pruneFloor, array $erasedPublicIds, callable $hasUnlinkedRowsBefore, int &$gaps): ?string
     {
-        if ($previous === null) {
-            // The first surviving row: the rows before it were pruned.
-            $gaps += $row->previous_hash === null ? 0 : 1;
-        } elseif ($row->previous_hash !== $previous->content_hash) {
-            // The prune deletes whole rows; a row left without its hash
-            // inside the gap was unlinked by somebody else.
-            if (! self::utc($previous->created_at)->isBefore($pruneFloor) || $hasUnsealedRowsBefore($previous)) {
-                return 'previous_hash does not link to row '.self::text($previous->public_id);
+        $expectedPosition = (int) self::text($previous?->chain_position) + 1;
+
+        if ($row->previous_hash !== $previous?->content_hash || (int) self::text($row->chain_position) !== $expectedPosition) {
+            // Seal order can differ from creation order. The successor records
+            // the creation date of its actual predecessor, even after pruning.
+            if ($row->previous_created_at === null || ! self::utc($row->previous_created_at)->isBefore($pruneFloor) || $hasUnlinkedRowsBefore($previous)) {
+                return $previous === null ? 'the start of the chain is missing' : 'previous_hash does not link to row '.self::text($previous->public_id);
             }
 
             $gaps++;
@@ -250,8 +284,8 @@ final class ActivityChainService
      * Writes the erasure record: the public ids of the rows just scrubbed,
      * whose personal salt was deleted, so audit:verify accepts their digests
      * as released and the erasure itself is in the chain. It holds no
-     * personal data and is held as long as the security floor, so it
-     * outlives the rows it lists.
+     * personal data and is excluded from pruning, so a held row never outlives
+     * its evidence.
      *
      * @param  list<string>  $anonymisedPublicIds
      */
@@ -269,6 +303,7 @@ final class ActivityChainService
                 'description' => 'Activity rows anonymised',
                 'properties' => json_encode([self::ERASED_IDS_PROPERTY => $publicIds], JSON_THROW_ON_ERROR),
                 'schema_version' => Activity::currentSchemaVersion(),
+                'is_erasure_record' => true,
                 'retain_until' => $activityModel->fromDateTime($retainUntil),
                 'created_at' => $activityModel->fromDateTime($now),
                 'updated_at' => $activityModel->fromDateTime($now),
@@ -285,7 +320,7 @@ final class ActivityChainService
     private function erasedPublicIds(ConnectionInterface $connection, string $table): array
     {
         $erasedPublicIds = [];
-        $records = $connection->table($table)->where('log_name', self::ERASURE_LOG_NAME)->where('event', self::ERASURE_EVENT)
+        $records = $connection->table($table)->useWritePdo()->where('is_erasure_record', true)->where('log_name', self::ERASURE_LOG_NAME)->where('event', self::ERASURE_EVENT)
             ->whereNull('causer_type')->pluck('properties');
 
         foreach ($records as $properties) {
@@ -305,6 +340,12 @@ final class ActivityChainService
     private static function chain(Builder $query, ?string $chainKey): Builder
     {
         return $chainKey === null ? $query->whereNull('chain_key') : $query->where('chain_key', $chainKey);
+    }
+
+    /** The generated partition maps the instance chain to a non-null unique index key. */
+    private static function positionedChain(Builder $query, ?string $chainKey): Builder
+    {
+        return $query->where('chain_partition', $chainKey ?? '');
     }
 
     private static function contentPayload(stdClass $row): string
@@ -332,7 +373,11 @@ final class ActivityChainService
             $value = $row->{$column} ?? null;
 
             if ($value !== null) {
-                $value = $column === 'created_at' ? self::utc($value)->format('Y-m-d H:i:s') : self::text($value);
+                $value = match ($column) {
+                    'created_at', 'previous_created_at' => self::utc($value)->format('Y-m-d H:i:s'),
+                    'is_erasure_record' => $value ? '1' : '0',
+                    default => self::text($value),
+                };
             }
 
             $lines[] = $column.'='.($value === null ? 'N' : 'S'.strlen($value).':'.$value);

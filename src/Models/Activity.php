@@ -5,11 +5,13 @@ declare(strict_types=1);
 namespace Qiick\Audit\Models;
 
 use Carbon\CarbonImmutable;
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
 use Illuminate\Database\Eloquent\SoftDeletingScope;
+use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use LogicException;
@@ -37,6 +39,7 @@ use Spatie\Activitylog\Models\Activity as SpatieActivity;
  * @property string|null $trace_id
  * @property string|null $content_hash Hash chain link, written by audit:seal.
  * @property string|null $previous_hash Hash chain link, written by audit:seal.
+ * @property int|null $chain_position Position assigned at sealing, within the row’s chain.
  * @property string|null $chain_key The chain the row belongs to: its organisation, null = the instance.
  * @property string|null $personal_digest Digest of the personal columns, written by audit:seal.
  * @property string|null $personal_salt Salt of personal_digest; erasure deletes it.
@@ -56,12 +59,12 @@ class Activity extends SpatieActivity
     public const int MORPH_ID_LENGTH = 64;
 
     /**
-     * The row format this package writes (design §3.1). `0` is the legacy
-     * externa shape; readers branch on the column before reading api_key_id.
+     * The row format this package writes. Formats 0 and 1 predate the
+     * indexed UUID lookups and remain readable for historical imports.
      */
     public static function currentSchemaVersion(): int
     {
-        return 1;
+        return 2;
     }
 
     /**
@@ -73,7 +76,7 @@ class Activity extends SpatieActivity
      */
     public function getHidden(): array
     {
-        return [...parent::getHidden(), 'id'];
+        return [...parent::getHidden(), 'id', 'chain_partition', 'subject_morph_uuid', 'causer_morph_uuid', 'api_key_id', 'api_key_created_by', 'is_erasure_record'];
     }
 
     /**
@@ -120,7 +123,8 @@ class Activity extends SpatieActivity
     {
         return [
             'id', 'public_id', 'organisation_id', 'schema_version', 'request_id', 'anonymised_at',
-            'actor_principal_public_id', 'owner_principal_public_id', 'retain_until',
+            'actor_principal_public_id', 'owner_principal_public_id', 'retain_until', 'chain_partition',
+            'subject_morph_uuid', 'causer_morph_uuid', 'api_key_id', 'api_key_created_by', 'is_erasure_record',
             ...self::reservedColumns(),
         ];
     }
@@ -137,7 +141,7 @@ class Activity extends SpatieActivity
      */
     public static function reservedColumns(): array
     {
-        return ['trace_id', 'content_hash', 'previous_hash', 'chain_key', 'personal_digest', 'personal_salt', 'batch_uuid'];
+        return ['trace_id', 'content_hash', 'previous_hash', 'chain_key', 'chain_position', 'previous_created_at', 'personal_digest', 'personal_salt', 'batch_uuid'];
     }
 
     /**
@@ -257,6 +261,38 @@ class Activity extends SpatieActivity
         }
 
         return (string) $key;
+    }
+
+    /**
+     * Canonical UUID for an indexed erasure lookup. The original morph key stays case-exact.
+     *
+     * @internal
+     */
+    public static function lookupUuid(mixed $value): ?string
+    {
+        return is_string($value) && Str::isUuid($value) ? strtolower($value) : null;
+    }
+
+    /** Laravel also uses this clock when an audit row is created through Eloquent. */
+    public function freshTimestamp(): CarbonInterface
+    {
+        return Date::now('UTC');
+    }
+
+    /** Interpret timezone-free database dates as UTC, regardless of the application timezone. */
+    protected function asDateTime(mixed $value): CarbonInterface
+    {
+        if (is_string($value) && ! is_numeric($value)) {
+            try {
+                $date = Date::createFromFormat($this->getDateFormat(), $value, 'UTC');
+            } catch (InvalidArgumentException) {
+                $date = false;
+            }
+
+            return ($date ?: Date::parse($value, 'UTC'))->utc();
+        }
+
+        return parent::asDateTime($value)->utc();
     }
 
     /**

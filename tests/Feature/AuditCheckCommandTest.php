@@ -47,7 +47,7 @@ it('fails when the activity_log table is missing', function (): void {
     Schema::drop('activity_log');
 
     $this->artisan('audit:check')
-        ->expectsOutput('The activity_log table is missing or lacks the columns id, public_id, log_name, description, event, subject_type, subject_id, causer_type, causer_id, actor_principal_public_id, owner_principal_public_id, organisation_id, attribute_changes, properties, schema_version, request_id, trace_id, content_hash, previous_hash, chain_key, personal_digest, personal_salt, batch_uuid, retain_until, anonymised_at, created_at, updated_at.')
+        ->expectsOutput('The activity_log table is missing or lacks the columns id, public_id, log_name, description, event, subject_type, subject_id, causer_type, causer_id, actor_principal_public_id, owner_principal_public_id, organisation_id, attribute_changes, properties, schema_version, request_id, trace_id, content_hash, previous_hash, chain_key, personal_digest, personal_salt, batch_uuid, retain_until, anonymised_at, created_at, updated_at, chain_position, chain_partition, previous_created_at, is_erasure_record, subject_morph_uuid, causer_morph_uuid, api_key_id, api_key_created_by.')
         ->assertExitCode(1);
 });
 
@@ -55,7 +55,7 @@ it('fails when a configured morph column does not exist', function (): void {
     config()->set('audit.columns.subject_id', 'subject_ref');
 
     $this->artisan('audit:check')
-        ->expectsOutput('The activity_log table is missing or lacks the columns id, public_id, log_name, description, event, subject_type, subject_ref, causer_type, causer_id, actor_principal_public_id, owner_principal_public_id, organisation_id, attribute_changes, properties, schema_version, request_id, trace_id, content_hash, previous_hash, chain_key, personal_digest, personal_salt, batch_uuid, retain_until, anonymised_at, created_at, updated_at.')
+        ->expectsOutput('The activity_log table is missing or lacks the columns id, public_id, log_name, description, event, subject_type, subject_ref, causer_type, causer_id, actor_principal_public_id, owner_principal_public_id, organisation_id, attribute_changes, properties, schema_version, request_id, trace_id, content_hash, previous_hash, chain_key, personal_digest, personal_salt, batch_uuid, retain_until, anonymised_at, created_at, updated_at, chain_position, chain_partition, previous_created_at, is_erasure_record, subject_morph_uuid, causer_morph_uuid, api_key_id, api_key_created_by.')
         ->assertExitCode(1);
 });
 
@@ -92,7 +92,9 @@ function adoptedActivityLog(Closure $change): void
 it('fails when an adopted table lacks a chain column the first write fills', function (): void {
     adoptedActivityLog(function (Blueprint $table): void {
         $table->dropIndex('activity_log_chain_key_id');
+        $table->dropUnique('activity_log_chain_position_unique');
     });
+    adoptedActivityLog(fn (Blueprint $table) => $table->dropColumn('chain_partition'));
     adoptedActivityLog(function (Blueprint $table): void {
         $table->dropColumn('chain_key');
     });
@@ -123,6 +125,13 @@ it('fails when an index the package queries by is missing', function (string $in
     ['activity_log_request_id_index', 'request_id'],
     ['activity_log_content_hash_index', 'content_hash'],
     ['activity_log_previous_hash_index', 'previous_hash'],
+    ['activity_log_anonymised_at_index', 'anonymised_at'],
+    ['activity_log_api_key_id_index', 'api_key_id'],
+    ['activity_log_api_key_created_by_index', 'api_key_created_by'],
+    ['activity_log_subject_morph_uuid_index', 'subject_morph_uuid'],
+    ['activity_log_causer_morph_uuid_index', 'causer_morph_uuid'],
+    ['activity_log_schema_version_id', 'schema_version, id'],
+    ['activity_log_is_erasure_record_index', 'is_erasure_record'],
 ])->group('schema-validation');
 
 it('accepts an index that leads with the required columns and adds more', function (): void {
@@ -147,6 +156,11 @@ it('fails when public_id is indexed but not unique', function (): void {
  */
 function retypeActivityColumn(string $column, string $type): void
 {
+    if ($column === 'chain_key') {
+        adoptedActivityLog(fn (Blueprint $table) => $table->dropUnique('activity_log_chain_position_unique'));
+        adoptedActivityLog(fn (Blueprint $table) => $table->dropColumn('chain_partition'));
+    }
+
     $indexes = array_filter(Schema::getIndexes('activity_log'), fn (array $index): bool => in_array($column, $index['columns'], true));
     adoptedActivityLog(function (Blueprint $table) use ($indexes): void {
         foreach ($indexes as $index) {
@@ -160,6 +174,18 @@ function retypeActivityColumn(string $column, string $type): void
             $table->index($index['columns'], $index['name']);
         }
     });
+
+    if ($column === 'chain_key') {
+        adoptedActivityLog(function (Blueprint $table): void {
+            $partition = $table->string('chain_partition', 64);
+            if (DB::getDriverName() === 'sqlite') {
+                $partition->virtualAs("coalesce(chain_key, '')");
+            } else {
+                $partition->storedAs("coalesce(chain_key, '')");
+            }
+            $table->unique(['chain_partition', 'chain_position'], 'activity_log_chain_position_unique');
+        });
+    }
 }
 
 it('fails only when a column is narrower than the values the package writes', function (string $column, int $width): void {
@@ -172,8 +198,8 @@ it('fails only when a column is narrower than the values the package writes', fu
     expect(Artisan::call('audit:check'))->toBe(1)
         ->and(Artisan::output())->toMatch("/The activity_log table stores {$column} in [a-z ]+\\({$narrower}\\), narrower than the {$width} characters the package writes\\./");
 })->with([
-    ['subject_id', 64], ['causer_id', 64], ['request_id', 128], ['trace_id', 32], ['content_hash', 160],
-    ['previous_hash', 160], ['personal_digest', 160], ['chain_key', 64], ['personal_salt', 32],
+    ['subject_id', 64], ['causer_id', 64], ['request_id', 128], ['trace_id', 32], ['content_hash', 255],
+    ['previous_hash', 255], ['personal_digest', 255], ['chain_key', 64], ['personal_salt', 64],
 ]);
 
 it('fails when a stored hash has a format this release does not know', function (string $column): void {
@@ -195,4 +221,48 @@ it('passes with sealed rows in the current format', function (): void {
     app(ActivityChainService::class)->seal();
 
     $this->artisan('audit:check')->expectsOutput('Audit configuration and table are ready.')->assertExitCode(0);
+});
+
+it('requires a unique index for the chain position', function (): void {
+    adoptedActivityLog(function (Blueprint $table): void {
+        $table->dropUnique('activity_log_chain_position_unique');
+    });
+    adoptedActivityLog(function (Blueprint $table): void {
+        $table->index(['chain_partition', 'chain_position'], 'activity_log_chain_position_index');
+    });
+
+    $this->artisan('audit:check')->expectsOutput('The activity_log table has no unique index on (chain_partition, chain_position).')->assertFailed();
+});
+
+it('requires the known hash tag and digest width', function (string $prefix): void {
+    DB::table('activity_log')->insert([
+        'public_id' => (string) Str::uuid7(),
+        'description' => 'from a newer release',
+        'content_hash' => $prefix.str_repeat('a', 64),
+        'created_at' => now('UTC'),
+    ]);
+
+    $this->artisan('audit:check')->expectsOutput('The activity_log table holds a content_hash in a format this release does not know.')->assertFailed();
+})->with(['sha256:v1:my-key:', 'SHA256:v1:']);
+
+it('requires the partition key to be generated from the chain key', function (): void {
+    adoptedActivityLog(fn (Blueprint $table) => $table->dropUnique('activity_log_chain_position_unique'));
+    adoptedActivityLog(fn (Blueprint $table) => $table->dropColumn('chain_partition'));
+    adoptedActivityLog(function (Blueprint $table): void {
+        $table->string('chain_partition', 64)->nullable();
+        $table->unique(['chain_partition', 'chain_position'], 'activity_log_chain_position_unique');
+    });
+
+    $this->artisan('audit:check')->expectsOutput('The activity_log table needs a generated chain_partition for unique seal positions.')->assertFailed();
+});
+
+it('requires integer seal positions so position ten sorts after position two', function (): void {
+    adoptedActivityLog(fn (Blueprint $table) => $table->dropUnique('activity_log_chain_position_unique'));
+    adoptedActivityLog(fn (Blueprint $table) => $table->dropColumn('chain_position'));
+    adoptedActivityLog(function (Blueprint $table): void {
+        $table->string('chain_position')->nullable();
+        $table->unique(['chain_partition', 'chain_position'], 'activity_log_chain_position_unique');
+    });
+
+    $this->artisan('audit:check')->expectsOutput('The activity_log table needs a 64-bit integer chain_position.')->assertFailed();
 });

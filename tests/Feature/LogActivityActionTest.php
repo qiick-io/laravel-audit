@@ -20,7 +20,7 @@ it('fills public_id before the buffer takes the row', function (): void {
     app(LogActivityAction::class)->execute($activity, 'buffered');
 
     expect($activity->public_id)->toBeString()->toHaveLength(36)
-        ->and($activity->schema_version)->toBe(1)
+        ->and($activity->schema_version)->toBe(2)
         ->and(app(ActivityBuffer::class)->count())->toBe(1);
 });
 
@@ -38,7 +38,7 @@ it('writes the current schema_version over a caller value and the column default
         $activity->schema_version = 0;
     })->log('forged legacy shape');
 
-    expect(Activity::query()->sole()->schema_version)->toBe(1);
+    expect(Activity::query()->sole()->schema_version)->toBe(2);
 });
 
 it('replaces a public_id the caller set', function (): void {
@@ -58,7 +58,10 @@ it('clears the reserved columns a caller set through tap() (issue #34)', functio
         $activity->trace_id = str_repeat('f', 32);
         $activity->content_hash = str_repeat('a', 64);
         $activity->previous_hash = str_repeat('b', 64);
-        $activity->chain_key = 'forged-chain';
+        $activity->chain_key = 'caller-chain';
+        $activity->chain_partition = 'caller-partition';
+        $activity->chain_position = 999;
+        $activity->is_erasure_record = true;
         $activity->personal_digest = 'sha256:v1:'.str_repeat('c', 64);
         $activity->personal_salt = str_repeat('d', 32);
         $activity->batch_uuid = '0193a3b0-7c1d-7000-8000-00000000babe';
@@ -68,6 +71,32 @@ it('clears the reserved columns a caller set through tap() (issue #34)', functio
 
     app(ActivityBuffer::class)->flush();
 
-    expect(Activity::query()->sole()->only(['trace_id', 'content_hash', 'previous_hash', 'chain_key', 'personal_digest', 'personal_salt', 'batch_uuid', 'retain_until']))
-        ->toBe(['trace_id' => null, 'content_hash' => null, 'previous_hash' => null, 'chain_key' => null, 'personal_digest' => null, 'personal_salt' => null, 'batch_uuid' => null, 'retain_until' => null]);
+    $stored = Activity::query()->sole();
+    expect($stored->only(['trace_id', 'content_hash', 'previous_hash', 'chain_key', 'personal_digest', 'personal_salt', 'batch_uuid', 'retain_until', 'chain_position']))
+        ->toBe(['trace_id' => null, 'content_hash' => null, 'previous_hash' => null, 'chain_key' => null, 'personal_digest' => null, 'personal_salt' => null, 'batch_uuid' => null, 'retain_until' => null, 'chain_position' => null])
+        ->and((bool) $stored->getRawOriginal('is_erasure_record'))->toBeFalse()
+        ->and($stored->getRawOriginal('chain_partition'))->toBe('');
+})->with(['stored directly' => false, 'buffered' => true]);
+
+it('writes and serialises UTC timestamps in a non-UTC application (A13)', function (bool $isBuffered): void {
+    config()->set('activitylog.buffer.enabled', $isBuffered);
+    config()->set('app.timezone', 'Europe/Rome');
+    $previousTimezone = date_default_timezone_get();
+    date_default_timezone_set('Europe/Rome');
+
+    try {
+        $this->travelTo(now('UTC')->setDate(2026, 12, 1)->setTime(12, 0));
+        activity()->tap(function (Activity $activity): void {
+            $activity->updated_at = now('Europe/Rome')->addDay();
+        })->log('stored in UTC');
+        app(ActivityBuffer::class)->flush();
+
+        $activity = Activity::query()->sole();
+        expect($activity->getRawOriginal('created_at'))->toBe('2026-12-01 12:00:00')
+            ->and($activity->getRawOriginal('updated_at'))->toBe('2026-12-01 12:00:00')
+            ->and($activity->toArray()['created_at'])->toBe('2026-12-01T12:00:00.000000Z')
+            ->and($activity->toArray()['updated_at'])->toBe('2026-12-01T12:00:00.000000Z');
+    } finally {
+        date_default_timezone_set($previousTimezone);
+    }
 })->with(['stored directly' => false, 'buffered' => true]);

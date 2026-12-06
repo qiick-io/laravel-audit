@@ -51,12 +51,12 @@ it('gives every row its own public_id', function (): void {
     expect(DB::table('activity_log')->distinct()->count('public_id'))->toBe(2);
 });
 
-it('writes schema_version 1 and casts it and anonymised_at', function (): void {
+it('writes schema_version 2 and casts it and anonymised_at', function (): void {
     activity()->log('current format');
 
     $activity = Activity::query()->sole();
 
-    expect($activity->schema_version)->toBe(1)
+    expect($activity->schema_version)->toBe(2)
         ->and($activity->anonymised_at)->toBeNull();
 
     DB::table('activity_log')->update(['anonymised_at' => '2026-11-24 10:00:00']);

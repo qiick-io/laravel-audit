@@ -15,7 +15,7 @@ use Qiick\Audit\Services\RetentionPurgeService;
 
 /**
  * The deploy check (fleet convention F2). The boot checks already stop a
- * misconfigured model, timezone or production switch; this command covers what
+ * misconfigured model or production switch; this command covers what
  * only fails later: the retention floors (first purge), the purge time when
  * the package schedules the purge (first `schedule:run`), and the activity_log
  * table as it really is: every column the package writes, purges, erases or
@@ -52,7 +52,9 @@ final class CheckAuditCommand extends Command
         $schema = Schema::connection($activity->getConnectionName());
         $minimumWidths = [
             $subjectIdColumn => 64, $causerIdColumn => 64, 'request_id' => 128, 'trace_id' => 32,
-            'content_hash' => 160, 'previous_hash' => 160, 'personal_digest' => 160, 'chain_key' => 64, 'personal_salt' => 32,
+            'content_hash' => 255, 'previous_hash' => 255, 'personal_digest' => 255, 'chain_key' => 64, 'personal_salt' => 64,
+            'subject_morph_uuid' => 36, 'causer_morph_uuid' => 36, 'api_key_id' => 36, 'api_key_created_by' => 36,
+            'chain_partition' => 64,
         ];
         // Every column the package writes, reads, prunes, erases or chains by (docs/reference-schema.md).
         $requiredColumns = [
@@ -62,6 +64,8 @@ final class CheckAuditCommand extends Command
             'attribute_changes', 'properties', 'schema_version', 'request_id', 'trace_id',
             'content_hash', 'previous_hash', 'chain_key', 'personal_digest', 'personal_salt', 'batch_uuid',
             'retain_until', 'anonymised_at', 'created_at', 'updated_at',
+            'chain_position', 'chain_partition', 'previous_created_at', 'is_erasure_record',
+            'subject_morph_uuid', 'causer_morph_uuid', 'api_key_id', 'api_key_created_by',
         ];
 
         // An unreachable database throws, which also fails the deploy.
@@ -72,8 +76,16 @@ final class CheckAuditCommand extends Command
             return self::FAILURE;
         }
 
+        $columns = $schema->getColumns($table);
+        $columnsByName = array_column($columns, null, 'name');
+        $chainPartition = $columnsByName['chain_partition']['generation'] ?? null;
+        $positionType = $columnsByName['chain_position']['type_name'] ?? null;
+        // SQLite's INTEGER is 64-bit, while PostgreSQL names BIGINT int8 in catalogues.
+        $hasIntegerPositions = in_array($positionType, ['integer', 'bigint', 'int8'], true);
         $problems = [
-            ...$this->narrowColumns($schema->getColumns($table), $minimumWidths),
+            ...($hasIntegerPositions ? [] : ['needs a 64-bit integer chain_position']),
+            ...($chainPartition === null ? ['needs a generated chain_partition for unique seal positions'] : []),
+            ...$this->narrowColumns($columns, $minimumWidths),
             ...$this->missingIndexes($schema->getIndexes($table), $subjectIdColumn, $causerIdColumn),
             ...$this->unknownHashFormats($activity),
         ];
@@ -131,20 +143,24 @@ final class CheckAuditCommand extends Command
             ['public_id'], ['subject_type', $subjectIdColumn], ['causer_type', $causerIdColumn],
             ['organisation_id', 'created_at'], ['log_name', 'created_at'], ['created_at'], ['request_id'],
             ['content_hash'], ['previous_hash'], ['chain_key', 'id'],
-            ['actor_principal_public_id'], ['owner_principal_public_id'], ['retain_until'],
+            ['actor_principal_public_id'], ['owner_principal_public_id'], ['retain_until'], ['anonymised_at'],
+            ['subject_morph_uuid'], ['causer_morph_uuid'], ['api_key_id'], ['api_key_created_by'],
+            ['schema_version', 'id'], ['is_erasure_record'], ['chain_partition', 'chain_position'],
         ];
         $problems = [];
 
         foreach ($requiredIndexes as $requiredColumns) {
+            $shouldBeUnique = in_array($requiredColumns, [['public_id'], ['chain_partition', 'chain_position']], true);
             $isIndexed = false;
 
             foreach ($indexes as $index) {
-                $isUniqueWhereRequired = $requiredColumns !== ['public_id'] || $index['unique'];
-                $isIndexed = $isIndexed || (array_slice($index['columns'], 0, count($requiredColumns)) === $requiredColumns && $isUniqueWhereRequired);
+                $isIndexed = $isIndexed || ($shouldBeUnique
+                    ? $index['unique'] && $index['columns'] === $requiredColumns
+                    : array_slice($index['columns'], 0, count($requiredColumns)) === $requiredColumns);
             }
 
             if (! $isIndexed) {
-                $problems[] = 'has no '.($requiredColumns === ['public_id'] ? 'unique ' : '').'index on ('.implode(', ', $requiredColumns).')';
+                $problems[] = 'has no '.($shouldBeUnique ? 'unique ' : '').'index on ('.implode(', ', $requiredColumns).')';
             }
         }
 
@@ -165,7 +181,9 @@ final class CheckAuditCommand extends Command
             $query = $activity->getConnection()->table($activity->getTable())->whereNotNull($column);
 
             foreach (ActivityHashFormatEnum::cases() as $format) {
-                $query->where($column, 'not like', $format->value.':%');
+                // A wildcard per hex character enforces the width as well as the exact tag.
+                $digestWidth = strlen($format->hash('')) - strlen($format->value) - 1;
+                $query->whereNotLike($column, $format->value.':'.str_repeat('_', $digestWidth), caseSensitive: true);
             }
 
             if ($query->exists()) {

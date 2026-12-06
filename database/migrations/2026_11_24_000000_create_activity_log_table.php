@@ -15,13 +15,13 @@ use Illuminate\Support\Facades\Schema;
  * - string(64) morph ids, so bigint, UUID and ULID keys all fit;
  * - public_id (UUID v7), the only id that leaves the database;
  * - organisation_id as uuid, joinable with a uuid organisation key on PostgreSQL;
- * - schema_version (1 = current row format, 0 = legacy externa row);
+ * - schema_version (2 = indexed ownership, 0 and 1 = legacy imports);
  * - request_id (up to 128 characters) for correlation and anonymised_at for provable erasure;
  * - trace_id, the W3C Trace Context trace id (32 lowercase hex characters),
  *   as qiick/laravel-http-basics stores it in idempotency_records.trace_id;
  * - the hash chain (ActivityChainService): chain_key (the organisation, null
  *   = the instance) partitions it, audit:seal fills content_hash and
- *   previous_hash (string(160), tagged `sha256:v1:<hex>` so a new algorithm
+ *   previous_hash (string(255), tagged `sha256:v1:<hex>` so a new algorithm
  *   sits beside the old one) and personal_digest, a digest of the personal
  *   columns under a per-row personal_salt that erasure deletes, so a link
  *   stays verifiable after its personal data is scrubbed;
@@ -84,16 +84,23 @@ return new class extends Migration
             $binary($table->char('trace_id', 32)->nullable())->index();
             $binary($table->uuid('actor_principal_public_id')->nullable())->index();
             $binary($table->uuid('owner_principal_public_id')->nullable())->index();
-            // `<algorithm>:<version>:<hex>` (ActivityHashFormatEnum); 160 leaves room
+            // Ownership lookups for package writes. Imported rows without them use the legacy reader.
+            $binary($table->uuid('subject_morph_uuid')->nullable())->index();
+            $binary($table->uuid('causer_morph_uuid')->nullable())->index();
+            $binary($table->uuid('api_key_id')->nullable())->index();
+            $binary($table->uuid('api_key_created_by')->nullable())->index();
+            $table->index(['schema_version', 'id'], 'activity_log_schema_version_id');
+            $table->boolean('is_erasure_record')->default(false)->index();
+            // `<algorithm>:<version>[:<key id>]:<hex>`; 255 leaves room
             // for a longer digest. The planned algorithm is in docs/reference-schema.md.
-            $binary($table->string('content_hash', 160)->nullable())->index();
-            $binary($table->string('previous_hash', 160)->nullable())->index();
+            $binary($table->string('content_hash', 255)->nullable())->index();
+            $binary($table->string('previous_hash', 255)->nullable())->index();
             $binary($table->string('chain_key', 64)->nullable());
-            $binary($table->string('personal_digest', 160)->nullable());
-            $binary($table->char('personal_salt', 32)->nullable());
+            $binary($table->string('personal_digest', 255)->nullable());
+            $binary($table->string('personal_salt', 64)->nullable());
             $binary($table->uuid('batch_uuid')->nullable())->index();
             $table->dateTime('retain_until')->nullable()->index();
-            $table->dateTime('anonymised_at')->nullable();
+            $table->dateTime('anonymised_at')->nullable()->index();
             // No database default: CURRENT_TIMESTAMP follows the session time zone,
             // while the package writes created_at in UTC itself.
             $table->dateTime('created_at')->index();
@@ -104,8 +111,13 @@ return new class extends Migration
             // also serves its first column alone.
             $table->index(['organisation_id', 'created_at'], 'activity_log_organisation_created_at');
             $table->index(['log_name', 'created_at'], 'activity_log_log_name_created_at');
-            // The head of one chain: its newest row by id.
+            // The row id orders unsealed candidates. Positions order sealed rows.
             $table->index(['chain_key', 'id'], 'activity_log_chain_key_id');
+            $table->unsignedBigInteger('chain_position')->nullable();
+            $table->dateTime('previous_created_at')->nullable();
+            // A UNIQUE key on a nullable chain_key would leave the instance chain unprotected.
+            $binary($table->string('chain_partition', 64)->nullable()->storedAs("coalesce(chain_key, '')"));
+            $table->unique(['chain_partition', 'chain_position'], 'activity_log_chain_position_unique');
         });
     }
 

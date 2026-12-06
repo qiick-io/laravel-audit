@@ -55,7 +55,7 @@ it('attributes a trait-logged change made through an API key request', function 
     foreach ($rows as $row) {
         expect($row->causer?->is($owner))->toBeTrue()
             ->and($row->request_id)->toBe('req-1')
-            ->and($row->schema_version)->toBe(1)
+            ->and($row->schema_version)->toBe(2)
             ->and($row->getProperty('api_key_id'))->toBe('0193a3b0-7c1d-7000-8000-000000000001')
             ->and($row->getProperty('ip'))->toBe('198.51.100.7')
             ->and($row->getProperty('user_agent'))->toBe('qiick-cli/2.0');

@@ -83,12 +83,12 @@ The package also sets and checks Spatie's keys: it fills
 `activitylog.activity_model`, `activitylog.actions.log_activity` and
 `activitylog.actions.clean_log` unless the product configured subclasses,
 writes `activitylog.clean_after_days` from `audit.retention_days`, and boot
-checks `activitylog.enabled`, `activitylog.buffer.enabled` (production) and
-`app.timezone`.
+checks `activitylog.enabled` and `activitylog.buffer.enabled` in production.
 
 ## Environment variables
 
-None of its own. Spatie's `ACTIVITYLOG_ENABLED` and
+`AUDIT_MIGRATIONS_LOAD` controls the package migration and defaults to true.
+Spatie's `ACTIVITYLOG_ENABLED` and
 `ACTIVITYLOG_BUFFER_ENABLED` must stay `true` / `false` in production, or boot
 fails.
 
@@ -96,7 +96,8 @@ fails.
 
 Written by the package on every row, never by callers (design §3.1): `ip`,
 `user_agent`, `actor_kind`, `api_key_id`, `api_key_prefix`,
-`api_key_created_by`, `oauth_client_id`, `impersonator_id`.
+`api_key_created_by`, `oauth_client_id`, `impersonator_id`,
+`anonymised_public_ids`. Only the erasure recorder writes `anonymised_public_ids`.
 
 The acting and owning principals are columns, not property keys:
 `AuditActorData` takes them as `actorPrincipalPublicId` and
@@ -111,7 +112,7 @@ the impersonating principal's public id, and erasure will clear it like
 
 ## Events
 
-- `Qiick\Audit\Events\ActivityAnonymisedEvent` after a direct `AuditAnonymiserContract::anonymise()` call commits.
+- `Qiick\Audit\Events\ActivityAnonymisedEvent` after a direct `AuditAnonymiserContract::anonymise()` call commits, with the anonymised row count `rows`.
 - `Qiick\Audit\Events\SubjectErasedEvent` after a real `AuditEraser::erase()` call commits, with an `ErasureReport` containing counts and retention reasons. Export dispatches neither event.
 
 ## Artisan commands
@@ -130,6 +131,7 @@ the impersonating principal's public id, and erasure will clear it like
   organisation (`docs/reference-schema.md`, "Hash chain").
 - `audit:verify`: walks every chain end to end; exits non-zero on the first
   break of any chain and warns about unsealed rows older than 65 minutes.
+  `--json` emits the report documented in the [verification runbook](runbooks/audit-verification.md).
 
 ## Publish tags
 
@@ -143,8 +145,8 @@ the impersonating principal's public id, and erasure will clear it like
 
 ## Wire and storage formats
 
-- `activity_log.schema_version`: `1` is the current row format, `0` the legacy
-  externa shape; readers branch on it.
+- `activity_log.schema_version`: `2` is the format with indexed ownership.
+  Historical formats `0` (externa) and `1` use the legacy read path.
 - `[redacted]` is the stored value of a secret in `attribute_changes`.
 - An exported secret the person set is `{"value":null,"secret":true}`: its
   existence is visible, its value never is. Internal security material —

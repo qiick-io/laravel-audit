@@ -17,13 +17,19 @@ use Qiick\Audit\Services\ActivityChainService;
  */
 final class VerifyActivityChainCommand extends Command
 {
-    protected $signature = 'audit:verify';
+    protected $signature = 'audit:verify {--json : Output a machine-readable verification report}';
 
     protected $description = 'Verify the activity hash chains end to end';
 
     public function handle(ActivityChainService $chain, ConfigRepository $config): int
     {
         $report = $chain->verify($config);
+
+        if ($this->option('json')) {
+            $this->output->writeln(json_encode([...$report, 'breaks' => (object) $report['breaks']], JSON_THROW_ON_ERROR));
+
+            return $report['breaks'] === [] ? self::SUCCESS : self::FAILURE;
+        }
 
         foreach ($report['warnings'] as $warning) {
             $this->warn($warning);
@@ -33,7 +39,7 @@ final class VerifyActivityChainCommand extends Command
             $this->error("chain {$chainName}: {$break}");
         }
 
-        $this->info("Verified {$report['verified']} rows; {$report['gaps']} gaps left by the retention prune.");
+        $this->info("Verified {$report['verified']} rows; {$report['gaps']} gaps consistent with retention.");
 
         return $report['breaks'] === [] ? self::SUCCESS : self::FAILURE;
     }

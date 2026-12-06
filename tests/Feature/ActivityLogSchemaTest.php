@@ -62,16 +62,24 @@ it('has exactly the package columns', function (): void {
         'anonymised_at',
         'created_at',
         'updated_at',
+        'chain_position',
+        'chain_partition',
+        'previous_created_at',
+        'is_erasure_record',
+        'subject_morph_uuid',
+        'causer_morph_uuid',
+        'api_key_id',
+        'api_key_created_by',
     ]);
 });
 
-it('makes only id, public_id, description, schema_version and created_at not nullable', function (): void {
+it('keeps the identifying and server-owned fields required', function (): void {
     $notNullable = collect(activityLogColumns())
         ->reject(fn (array $column): bool => $column['nullable'])
         ->keys()
         ->all();
 
-    expect($notNullable)->toEqualCanonicalizing(['id', 'public_id', 'description', 'schema_version', 'created_at']);
+    expect($notNullable)->toEqualCanonicalizing(['id', 'public_id', 'description', 'schema_version', 'created_at', 'is_erasure_record']);
 });
 
 it('stores morph ids as strings of 64 characters for bigint, uuid and ulid keys', function (): void {
@@ -89,8 +97,8 @@ it('stores morph ids as strings of 64 characters for bigint, uuid and ulid keys'
     // Tagged hashes (`sha256:v1:<hex>`) for the reserved hash chain (issue #34),
     // and an organisation-sized chain key.
     expect($columns['trace_id']['type'])->toContain('32')
-        ->and($columns['content_hash']['type'])->toContain('160')
-        ->and($columns['previous_hash']['type'])->toContain('160')
+        ->and($columns['content_hash']['type'])->toContain('255')
+        ->and($columns['previous_hash']['type'])->toContain('255')
         ->and($columns['chain_key']['type'])->toContain('64');
 })->skip(fn (): bool => DB::getDriverName() === 'sqlite', 'SQLite has no varchar length');
 
@@ -188,6 +196,14 @@ it('has the package indexes', function (): void {
         ['actor_principal_public_id'],
         ['owner_principal_public_id'],
         ['retain_until'],
+        ['anonymised_at'],
+        ['chain_partition', 'chain_position'],
+        ['is_erasure_record'],
+        ['subject_morph_uuid'],
+        ['causer_morph_uuid'],
+        ['api_key_id'],
+        ['api_key_created_by'],
+        ['schema_version', 'id'],
         ['created_at'],
     ]);
 
@@ -220,7 +236,7 @@ it('has the package indexes', function (): void {
         ->values()
         ->all();
 
-    expect($uniqueIndexes)->toBe([['public_id']]);
+    expect($uniqueIndexes)->toEqualCanonicalizing([['public_id'], ['chain_partition', 'chain_position']]);
 });
 
 it('stores a request id of 128 characters', function (): void {
@@ -241,8 +257,8 @@ it('leaves the reserved hash-chain and batch columns null on a logged row (issue
         ->toBe(['trace_id' => null, 'content_hash' => null, 'previous_hash' => null, 'chain_key' => null, 'batch_uuid' => null, 'retain_until' => null]);
 });
 
-it('stores a tagged hash of 160 characters and a chain key of 64', function (): void {
-    $taggedHash = 'sha256:v1:'.str_repeat('a', 150);
+it('stores a tagged hash of 255 characters and a chain key of 64', function (): void {
+    $taggedHash = 'sha512:v2:'.str_repeat('k', 116).':'.str_repeat('a', 128);
     DB::table('activity_log')->insert([
         'public_id' => (string) Str::uuid7(),
         'description' => 'long hash',
@@ -327,3 +343,16 @@ it('drops the table on rollback', function (): void {
 
     expect(Schema::hasTable('activity_log'))->toBeFalse();
 });
+
+it('enforces unique seal positions for organisation and instance chains', function (?string $chainKey): void {
+    $position = [
+        'description' => 'sealed position',
+        'chain_key' => $chainKey,
+        'chain_position' => 1,
+        'created_at' => now('UTC'),
+    ];
+    DB::table('activity_log')->insert([...$position, 'public_id' => (string) Str::uuid7()]);
+
+    expect(fn () => DB::table('activity_log')->insert([...$position, 'public_id' => (string) Str::uuid7()]))
+        ->toThrow(QueryException::class);
+})->with(['instance' => [null], 'organisation' => ['0193a3b0-7c1d-7000-8000-000000000001']]);
