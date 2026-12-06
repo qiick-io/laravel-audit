@@ -182,7 +182,7 @@ row once both hold and floor have passed.
 - `schema_version`: `0`, `1`; a value above `1` is a future additive format,
   and readers fail closed on values they do not know.
 - `properties.actor_kind`: `web_session`, `api_key`, `oauth_grant`,
-  `public_api`, `unattended` (laravel-access `ActorKind`).
+  `public_api`, `unattended` (laravel-access `ActorKindEnum`).
 - Security logs (`audit.security_log_names`, default `auth`, `security`,
   `access`, `api-keys`) are kept `audit.security_retention_days` (730); every
   other log `audit.retention_days` (365).
