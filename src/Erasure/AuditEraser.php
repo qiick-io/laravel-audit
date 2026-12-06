@@ -13,6 +13,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use LogicException;
+use Qiick\Audit\Anonymisation\ActivityAnonymiser;
 use Qiick\Audit\Contracts\AuditAnonymiserContract;
 use Qiick\Audit\Data\ErasureSubjectData;
 use Qiick\Audit\Data\MorphReferenceData;
@@ -75,13 +76,15 @@ final class AuditEraser
                     throw new OrganisationScopeUnsupportedException('The configured audit table cannot filter by organisation.');
                 }
 
+                // The shipped implementation locks only matching rows and releases their digests itself.
+                $shouldCheckReplacement = ! $dryRun && ! ($this->anonymiser instanceof ActivityAnonymiser);
                 $startedAt = Carbon::now('UTC');
-                $heldRows = $this->heldRows($connection, $activityModel, $organisationId);
+                $heldRows = $shouldCheckReplacement ? $this->heldRows($connection, $activityModel, $organisationId) : [];
                 $report = $this->anonymiser->anonymiseForErasure($activityModel, $subject, $publicIds, $organisationId, $mode, $dryRun);
 
-                if (! $dryRun) {
+                if ($shouldCheckReplacement) {
                     $this->assertHeldRowsUnchanged($connection, $activityModel, $heldRows);
-                    $this->releaseUnrecordedDigests($connection, $activityModel, $startedAt);
+                    $this->releaseUnrecordedDigests($connection, $activityModel, $startedAt, $organisationId);
                 }
 
                 if (! $dryRun) {
@@ -138,10 +141,11 @@ final class AuditEraser
      * both itself; for a product replacement the eraser finishes the job, so
      * audit:verify can tell its erasure from tampering.
      */
-    private function releaseUnrecordedDigests(ConnectionInterface $connection, Activity $activityModel, Carbon $startedAt): void
+    private function releaseUnrecordedDigests(ConnectionInterface $connection, Activity $activityModel, Carbon $startedAt, ?string $organisationId): void
     {
         $rows = $connection->table($activityModel->getTable())
             ->where('anonymised_at', '>=', $activityModel->fromDateTime($startedAt))->whereNotNull('personal_salt')
+            ->when($organisationId !== null, fn (Builder $query) => $query->where('organisation_id', $organisationId))
             ->orderBy('id')->get(['id', 'public_id']);
         /** @var list<string> $publicIds public_id is a non-null uuid column */
         $publicIds = $rows->pluck('public_id')->all();

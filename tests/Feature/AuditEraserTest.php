@@ -10,7 +10,9 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use Qiick\Audit\AuditContext;
 use Qiick\Audit\Contracts\AuditAnonymiserContract;
+use Qiick\Audit\Data\AuditActorData;
 use Qiick\Audit\Data\ErasureSubjectData;
 use Qiick\Audit\Data\MorphReferenceData;
 use Qiick\Audit\Erasure\AuditEraser;
@@ -19,6 +21,7 @@ use Qiick\Audit\Erasure\OrganisationScopeUnsupportedException;
 use Qiick\Audit\Events\ActivityAnonymisedEvent;
 use Qiick\Audit\Events\SubjectErasedEvent;
 use Qiick\Audit\Tests\Support\Models\AuthenticatableRecord;
+use Qiick\Audit\Tests\Support\Models\UuidKeyedRecord;
 
 uses(DatabaseMigrations::class);
 
@@ -98,6 +101,8 @@ it('reports exactly which evidence it touched and which cleartext references it 
             'activity_log' => ['deleted' => 0, 'anonymised' => 4, 'kept' => 4, 'reason' => 'legal_obligation'],
             'cleartext:activity_log.subject_id' => ['deleted' => 0, 'anonymised' => 0, 'kept' => 2, 'reason' => 'legal_obligation'],
             'cleartext:activity_log.causer_id' => ['deleted' => 0, 'anonymised' => 0, 'kept' => 3, 'reason' => 'legal_obligation'],
+            'cleartext:activity_log.subject_morph_uuid' => ['deleted' => 0, 'anonymised' => 0, 'kept' => 0, 'reason' => null],
+            'cleartext:activity_log.causer_morph_uuid' => ['deleted' => 0, 'anonymised' => 0, 'kept' => 0, 'reason' => null],
             'cleartext:activity_log.actor_principal_public_id' => ['deleted' => 0, 'anonymised' => 0, 'kept' => 0, 'reason' => null],
             'cleartext:activity_log.owner_principal_public_id' => ['deleted' => 0, 'anonymised' => 0, 'kept' => 0, 'reason' => null],
         ])
@@ -500,3 +505,74 @@ it('matches the user by morph alias and class name once each', function (bool $h
     'with a morph map' => [true, ['user', AuthenticatableRecord::class]],
     'without one, the class name only once' => [false, [AuthenticatableRecord::class]],
 ]);
+
+it('looks up ownership without reading unrelated current rows or locking their holds (P6)', function (): void {
+    $credentialId = (string) Str::uuid7();
+    $personPublicId = (string) Str::uuid7();
+    AuditContext::bindCredential(new AuditActorData((new AuthenticatableRecord)->forceFill(['id' => 17]), 'api_key', $credentialId, apiKeyCreatedBy: $personPublicId));
+    $activity = activity()->log('credential activity');
+    AuditContext::clear();
+    $stored = $activity->fresh();
+    expect($stored->getRawOriginal('api_key_id'))->toBe($credentialId)
+        ->and($stored->getRawOriginal('api_key_created_by'))->toBe($personPublicId);
+
+    foreach (range(1, 25) as $rowNumber) {
+        activity()->log("Unrelated activity {$rowNumber}");
+    }
+
+    DB::table('activity_log')->where('id', '<>', $activity->getKey())->update(['retain_until' => now('UTC')->addDay()]);
+
+    $ownershipReads = [];
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$ownershipReads): void {
+        if (str_starts_with($query->sql, 'select') && str_contains($query->sql, 'activity_log')) {
+            $ownershipReads[] = [$query->sql, $query->bindings];
+        }
+    });
+
+    $eraser = app(AuditEraser::class);
+    expect($eraser->erase('42', $personPublicId, AuditEraser::ANONYMISE, [$credentialId])->changed())->toBe(1)
+        ->and($activity->fresh()->getProperty('api_key_id'))->toBe('erased')
+        ->and($activity->fresh()->getProperty('api_key_created_by'))->toBe('erased')
+        ->and($activity->fresh()->getRawOriginal('api_key_id'))->toBeNull()
+        ->and($activity->fresh()->getRawOriginal('api_key_created_by'))->toBeNull();
+
+    $candidateRead = collect($ownershipReads)->first(fn (array $query): bool => str_contains($query[0], 'subject_type'));
+    expect($candidateRead[0])->toContain('api_key_id', 'api_key_created_by', 'schema_version')
+        ->and($candidateRead[1])->toContain($credentialId, $personPublicId, 1)
+        ->and(collect($ownershipReads)->pluck(0)->implode(' '))->not->toMatch('/select.+where [^a-z]*retain_until[^a-z]*>/');
+});
+
+it('matches current morph UUIDs in any case while retaining their exact stored key', function (): void {
+    $publicId = 'adaDEFad-cafe-401a-8cfa-00badca11ded';
+    $subject = (new UuidKeyedRecord)->forceFill(['id' => $publicId]);
+    $activity = activity()->performedOn($subject)->causedBy($subject)->log('UUID-keyed activity');
+
+    $report = app(AuditEraser::class)->erase('42', strtolower($publicId), AuditEraser::ANONYMISE);
+    $stored = $activity->fresh();
+
+    expect($report->changed())->toBe(1)
+        ->and($stored->getRawOriginal('subject_id'))->toBe($publicId)
+        ->and($stored->getRawOriginal('causer_id'))->toBe($publicId)
+        ->and($stored->getRawOriginal('subject_morph_uuid'))->toBe(strtolower($publicId))
+        ->and($stored->getRawOriginal('causer_morph_uuid'))->toBe(strtolower($publicId))
+        ->and($report->stores['cleartext:activity_log.subject_morph_uuid']['kept'])->toBe(1)
+        ->and($report->stores['cleartext:activity_log.causer_morph_uuid']['kept'])->toBe(1);
+});
+
+it('retains the indexed credential for its owner when only the subject erases', function (): void {
+    $credentialId = (string) Str::uuid7();
+    $creatorId = (string) Str::uuid7();
+    $subject = (new AuthenticatableRecord)->forceFill(['id' => 42]);
+    $actor = (new AuthenticatableRecord)->forceFill(['id' => 17]);
+    AuditContext::bindCredential(new AuditActorData($actor, 'api_key', $credentialId, apiKeyCreatedBy: $creatorId));
+    $activity = activity()->performedOn($subject)->withProperties(['email' => 'subject@example.test'])->log('subject activity');
+    AuditContext::clear();
+
+    $report = app(AuditEraser::class)->erase('42', (string) Str::uuid7(), AuditEraser::ANONYMISE);
+    $stored = $activity->fresh();
+
+    expect($report->changed())->toBe(1)
+        ->and($stored->getProperty('email'))->toBe('erased')
+        ->and($stored->getRawOriginal('api_key_id'))->toBe($credentialId)
+        ->and($stored->getRawOriginal('api_key_created_by'))->toBe($creatorId);
+});

@@ -25,32 +25,42 @@ additive migrations, with `subject_ref` / `causer_ref` named in
 | `causer_id` | string(64) | yes | null | in `causer` | As `subject_id` |
 | `actor_principal_public_id` | uuid | yes | null | index | The principal that acted (an AI agent, a service account, the person's own principal), lower case, from `AuditActorData`; never request input |
 | `owner_principal_public_id` | uuid | yes | null | index | The principal the actor acts for ("agent X on behalf of Y"), lower case, from `AuditActorData` |
-| `organisation_id` | uuid | yes | null | (`organisation_id`, `created_at`) | Tenant perimeter; never taken from `properties` |
+| `subject_morph_uuid` | uuid | yes | null | index | Lowercase copy when the subject morph key is a UUID |
+| `causer_morph_uuid` | uuid | yes | null | index | Lowercase copy when the causer morph key is a UUID |
+| `api_key_id` | uuid | yes | null | index | Indexed copy of the server-attributed API key’s public UUID |
+| `api_key_created_by` | uuid | yes | null | index | Indexed copy when the credential creator’s public ID is a UUID |
+| `organisation_id` | uuid | yes | null | (`organisation_id`, `created_at`) | Immutable tenant UUID; never a slug or a property value |
 | `attribute_changes` | json | yes | null | — | Spatie v5; secret values stored as `[redacted]` |
 | `properties` | json | yes | null | — | Reserved keys written by the package (see `docs/public-api.md`) |
-| `schema_version` | unsignedSmallInteger | no | `1` | — | `1` current row format, `0` legacy externa row |
+| `schema_version` | unsignedSmallInteger | no | `1` | (`schema_version`, `id`) | `2` current package writes with indexed ownership; `1` historical audit row; `0` legacy externa row |
 | `request_id` | string(128) | yes | null | index | From Laravel's context `request_id` (http-basics accepts up to 128) |
 | `trace_id` | char(32) | yes | null | index | W3C Trace Context trace id (32 lowercase hex), as http-basics `idempotency_records.trace_id`; not written yet |
-| `content_hash` | string(160) | yes | null | index | Hash chain link, tagged `sha256:v1:<hex>`; written by `audit:seal`, null until then |
-| `previous_hash` | string(160) | yes | null | index | The `content_hash` of the row before in the chain; written by `audit:seal` |
+| `content_hash` | string(255) | yes | null | index | Hash chain link, tagged `sha256:v1:<hex>`; written by `audit:seal`, null until then |
+| `previous_hash` | string(255) | yes | null | index | The `content_hash` of the row before in the chain; written by `audit:seal` |
 | `chain_key` | string(64) | yes | null | (`chain_key`, `id`) | The chain of the row: its `organisation_id` at write time; null = the instance chain |
-| `personal_digest` | string(160) | yes | null | — | Tagged digest of the salted personal columns; written by `audit:seal` |
-| `personal_salt` | char(32) | yes | null | — | Random salt of `personal_digest`; written by `audit:seal`, deleted by erasure |
+| `chain_position` | unsigned bigint | yes | null | unique with `chain_partition` | Seal order within a chain, starting at 1 |
+| `chain_partition` | generated string(64) | generates a non-null value | — | unique with `chain_position` | `coalesce(chain_key, '')` makes instance chain positions unique too |
+| `previous_created_at` | dateTime | yes | null | — | Predecessor’s UTC creation time, recorded at sealing for retention gap checks |
+| `is_erasure_record` | boolean | no | false | index | Set only by the erasure recorder. Keeps the evidence out of the prune |
+| `personal_digest` | string(255) | yes | null | — | Tagged digest of the salted personal columns; written by `audit:seal` |
+| `personal_salt` | string(64) | yes | null | — | Random salt of `personal_digest`; written by `audit:seal`, deleted by erasure |
 | `batch_uuid` | uuid | yes | null | index | Reserved for batches (Spatie v5 dropped its own); null in 0.x |
 | `retain_until` | dateTime | yes | null | index | Legal hold (UTC): prune and erasure leave the row alone until then; null = no hold |
-| `anonymised_at` | dateTime | yes | null | — | Set by the anonymiser |
+| `anonymised_at` | dateTime | yes | null | index | Set by the anonymiser |
 | `created_at` | dateTime | no | — (written in UTC by the code) | index; (`log_name`, `created_at`), (`organisation_id`, `created_at`) | Retention and date filters scan it |
 | `updated_at` | dateTime | yes | null | — | |
 
 - No foreign keys: activity morphs never cascade, and rows are anonymised,
   never deleted on erasure.
-- No soft deletes. Rows leave only through the retention purge.
+- No soft deletes. The retention prune deletes expired audit rows and preserves erasure records.
 - Every date column is DATETIME, never MySQL `TIMESTAMP` (which ends on
-  2038-01-19); every value is UTC (`app.timezone` must be `UTC`, a boot check).
-  `created_at` has no database default: the package writes it from PHP in UTC
-  so a session time zone can never shift a retention cutoff.
+  2038-01-19). The logging action writes both timestamps from the server’s
+  UTC clock, including in applications using a local time zone. Spatie’s
+  `createdAt()` and timestamps supplied through `tap()` give way to the
+  server clock. `created_at` has no database default.
 - Case-exact identifiers (`public_id`, morph types and ids,
-  `actor_principal_public_id`, `owner_principal_public_id`,
+  `actor_principal_public_id`, `owner_principal_public_id`, `subject_morph_uuid`,
+  `causer_morph_uuid`, `api_key_id`, `api_key_created_by`, `chain_partition`,
   `organisation_id`, `request_id`, `trace_id`, `content_hash`,
   `previous_hash`, `chain_key`, `personal_digest`, `personal_salt` and
   `batch_uuid`) use NO PAD binary collations on MySQL 8
@@ -62,13 +72,14 @@ additive migrations, with `subject_ref` / `causer_ref` named in
   plus Laravel's default names for the single-column indexes and the
   `public_id` unique index. The hash-chain and batch lookups use
   `activity_log_content_hash_index`, `activity_log_previous_hash_index`,
-  `activity_log_chain_key_id` (the head of one chain) and
+  `activity_log_chain_key_id` (unsealed candidates) and
   `activity_log_batch_uuid_index`; the principal and hold lookups use
   `activity_log_actor_principal_public_id_index`,
   `activity_log_owner_principal_public_id_index` and
-  `activity_log_retain_until_index`.
+  `activity_log_retain_until_index`. `activity_log_chain_position_unique`
+  indexes the seal order. `activity_log_schema_version_id` scopes historical reads.
 - The internal bigint `id` is the tie-breaker after `created_at` for cursor
-  pagination and hash-chain ordering. It is never serialised or exported, so
+  pagination. The seal assigns positions independently of the row id. It is never serialised or exported, so
   two rows written in the same instant still have one stable order.
 - MySQL / MariaDB index sizes: `subject` and `causer` are (255 + 64) × 4 =
   1,276 bytes, under 3,072.
@@ -85,56 +96,60 @@ One tamper-evident chain per `chain_key`: the organisation the row was
 written for, or null for the instance chain, so tenants never wait on each
 other. `Qiick\Audit\Services\ActivityChainService` implements it.
 
-- **Writes never wait on the chain.** A row is written unsealed. The hourly
-  `audit:seal` (`audit.chain.schedule`, on one server, without overlapping)
-  links every row older than **5 minutes**, in id order, and stops at the
-  first younger row. Rows from the last 5 to 65 minutes are therefore not yet
-  in the chain: that is the **unsealed window**, and tampering inside it is
-  not detectable. A concurrent seal never forks a chain: rows are locked by
-  primary key and updated only while `content_hash` is still null.
-- **Tagged hashes.** Every hash is `<algorithm>:<version>:<lowercase hex>`
-  (`ActivityHashFormatEnum`, today `sha256:v1`). A verifier recomputes each
-  row in the format its own tag names, so formats coexist; an unknown,
-  untagged or malformed hash never verifies, and `audit:check` refuses to
-  deploy a release that does not know a stored tag.
-- **Payloads.** Each value enters length-prefixed (`name=N` for null,
-  `name=S<bytes>:<value>`), one line per column in a fixed order, dates in
-  UTC seconds, so no bytes can move between columns.
-  - `personal_digest` = tag + SHA-256 of `personal_salt` (32 random hex) and
-    the personal columns: `description`, the two morph ids, the two
-    principal columns, `attribute_changes`, `properties`, `request_id`,
+- **Sealing.** A row starts unsealed. The hourly `audit:seal` links eligible
+  rows older than five minutes, reading visible candidates by internal id
+  and deferring a batch at the first younger row. A transaction that commits
+  late can still join the end of its chain. Each seal locks its candidate rows
+  and claims unique positions within the chain. A competing seal that claimed
+  the same position first leaves the losing chunk for the next run.
+- **Tagged hashes.** The stored syntax is
+  `<algorithm>:<version>[:<key id>]:<lowercase hex>`. The current unkeyed
+  format is `sha256:v1:<hex>`. Verification rejects unknown tags and malformed
+  values. `audit:check` checks the stored tags and digest lengths. The 255
+  characters leave room for longer digests and a future key ID. Future
+  checkpoint signatures and public keys belong in a separate table with
+  `TEXT` columns for larger signatures and keys.
+- **Canonical payload.** Each field is a line `name=N` for null or
+  `name=S<bytes>:<value>` otherwise. Dates are UTC seconds, the erasure marker
+  is `0` or `1`, and the numeric values use decimal text. Hash the stored JSON
+  text exactly as the database returns it.
+  - `personal_digest` hashes the lowercase hex `personal_salt` (currently 16
+    random bytes) followed by a newline and these fields in order:
+    `description`, the configured subject and causer id columns,
+    `actor_principal_public_id`, `owner_principal_public_id`,
+    `subject_morph_uuid`, `causer_morph_uuid`, `api_key_id`,
+    `api_key_created_by`, `attribute_changes`, `properties`, `request_id`,
     `trace_id`.
-  - `content_hash` = tag + SHA-256 of `previous_hash` (empty for the first
-    row) and `public_id`, `log_name`, `event`, `subject_type`,
-    `causer_type`, `organisation_id`, `schema_version`, `chain_key`,
-    `batch_uuid`, `created_at` and `personal_digest`.
-  - Outside both: `anonymised_at`, `retain_until` and `updated_at`, which
-    erasure and legal holds change legitimately.
-- **Erasure keeps every link verifiable.** Erasure scrubs the personal
-  columns and deletes the row's `personal_salt`. The content hash still
-  matches because it covers the digest, not the data, and without the salt
-  the digest can no longer confirm a guess (crypto-shredding). The erasure
-  itself is evidence: each run adds an `audit` / `anonymised` row to the
-  instance chain listing the public ids it scrubbed
-  (`properties.anonymised_public_ids`, at most 1,000 per row, no personal
-  data), held for `audit.security_retention_days` so it outlives them. A
-  product anonymiser bound in place of the package one gets the same
-  treatment from `AuditEraser`.
-- **`audit:verify`** walks every chain in id order and exits non-zero on the
-  first break of any chain, naming the row by `public_id`: a changed column,
-  personal data changed while its salt is present, a salt deleted without an
-  erasure record, or a `previous_hash` that does not link. A link may skip
-  rows only where the prune could have deleted them: the row before the gap
-  is past `audit.retention_days` and no unsealed row sits inside it. Such
-  gaps, including the start of a pruned chain, are counted, not failed.
-  Unsealed rows older than 65 minutes are warnings.
-- **Limits.** The newest rows (the unsealed window), the tail of a chain
-  (a changed last row can have its hash removed and be sealed again), and
-  rows deleted at the start of a chain cannot be told from legitimate
-  writes, sealing and pruning. Publishing chain heads outside the database
-  (an external checkpoint) is the upgrade path. Verification reads the
-  engine's stored text, so a database upgrade that rewrites JSON columns
-  needs a re-seal plan.
+  - `content_hash` hashes the stored `previous_hash` (empty for the first
+    row) followed by a newline and these fields in order: `public_id`,
+    `log_name`, `event`, `subject_type`, `causer_type`, `organisation_id`,
+    `schema_version`, `chain_key`, `chain_position`, `previous_created_at`,
+    `batch_uuid`, `created_at`, `is_erasure_record`, `personal_digest`.
+  - Configure the morph column names before the first seal. Renaming a
+    configured column changes the canonical field name and invalidates
+    personal digests. Plan separately for a database upgrade that rewrites
+    stored JSON text. Erasure and legal holds may update `anonymised_at`,
+    `retain_until` and `updated_at` independently of the hashes.
+- **Erasure evidence.** The anonymiser deletes the personal salt and leaves
+  the digest in the link. The instance chain records the public row UUIDs in
+  `properties.anonymised_public_ids` on a marked `audit` / `anonymised` row
+  (up to 1,000 per record). Only the package recorder sets this property and
+  the marker. The prune keeps these records even when a legal hold or longer
+  retention keeps the rows they cover. A replacement anonymiser bound through
+  `AuditEraser` gets the same chain bookkeeping.
+- **Verification.** `audit:verify` walks seal positions and reports the first
+  break in each chain. It detects inconsistent links, changed data and missing
+  salts without a recorded erasure. It counts a gap as consistent with
+  retention when the current row’s last missing predecessor is past the
+  shortest retention floor and no surviving row in the gap lost its hash.
+  Unsealed rows older than 65 minutes are warnings. See the [operator
+  runbook](runbooks/audit-verification.md) for exit codes and monitoring.
+- **Limits.** The in-database, unkeyed chain detects accidental and partial
+  changes. A party with database write access can replace evidence, including
+  hashes or erasure records. Integrity checking cannot account for changes to
+  unsealed rows or for a missing chain tail. A plausible gap at the start of
+  or within a chain does not prove that the prune removed every missing row.
+  Trust against a privileged writer requires independent signed checkpoints.
 
 ### Principal columns
 
@@ -142,9 +157,10 @@ other. `Qiick\Audit\Services\ActivityChainService` implements it.
 the bound actor (`AuditActorData::$actorPrincipalPublicId` and
 `$ownerPrincipalPublicId`, set through `AuditContext::bindCredential()` or a
 product `AuditActorResolverContract`); a value a caller sets is replaced.
-Export and erasure find a person's rows through these two indexes (the
-same query also keeps its legacy candidates: rows whose `properties` may
-name the person's API key). A delegated row belongs to its owner: when
+Export and erasure use the morph, principal and credential indexes for
+package-written rows. Historical formats can still require scanning and
+decoding their JSON properties. [The erasure guide](../README.md#erasure-gdpr)
+describes when to use a queue. A delegated row belongs to its owner: when
 `owner_principal_public_id` is set, only the owner matches, so an agent
 several people share never hands one owner's rows to another; a row with no
 owner matches its acting principal. The person's own delegated rows count

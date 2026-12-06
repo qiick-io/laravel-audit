@@ -61,6 +61,10 @@ final class ActivityAttributionService
         $activity->actor_principal_public_id = $actor->actorPrincipalPublicId;
         $activity->owner_principal_public_id = $actor->ownerPrincipalPublicId;
         $activity->request_id = $this->requestId();
+        $activity->setAttribute('api_key_id', $actor->apiKeyId);
+        $activity->setAttribute('api_key_created_by', Activity::lookupUuid($actor->apiKeyCreatedBy));
+        $activity->setAttribute('subject_morph_uuid', Activity::lookupUuid($activity->getAttribute(Activity::idColumn('subject_id'))));
+        $activity->setAttribute('causer_morph_uuid', Activity::lookupUuid($activity->getAttribute(Activity::idColumn('causer_id'))));
     }
 
     /**
@@ -86,6 +90,7 @@ final class ActivityAttributionService
             // Reserved for impersonation after 1.0: the package will write it,
             // so a caller's value is always removed until then.
             'impersonator_id' => null,
+            ActivityChainService::ERASED_IDS_PROPERTY => null,
         ];
 
         return collect($properties ?? [])

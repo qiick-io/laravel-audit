@@ -51,12 +51,12 @@ it('gives every row its own public_id', function (): void {
     expect(DB::table('activity_log')->distinct()->count('public_id'))->toBe(2);
 });
 
-it('writes schema_version 1 and casts it and anonymised_at', function (): void {
+it('writes schema_version 2 and casts it and anonymised_at', function (): void {
     activity()->log('current format');
 
     $activity = Activity::query()->sole();
 
-    expect($activity->schema_version)->toBe(1)
+    expect($activity->schema_version)->toBe(2)
         ->and($activity->anonymised_at)->toBeNull();
 
     DB::table('activity_log')->update(['anonymised_at' => '2026-11-24 10:00:00']);
@@ -123,4 +123,29 @@ it('includes soft-deleted subjects only when Spatie is told to', function (): vo
     config()->set('activitylog.include_soft_deleted_subjects', true);
 
     expect((new Activity)->subject()->removedScopes())->toBe([SoftDeletingScope::class]);
+});
+
+it('keeps internal ownership and chain bookkeeping out of serialised activity', function (): void {
+    activity()->log('serialised row');
+    $activity = Activity::query()->sole();
+    $internalColumns = ['chain_partition', 'subject_morph_uuid', 'causer_morph_uuid', 'api_key_id', 'api_key_created_by', 'is_erasure_record'];
+
+    expect(array_intersect($internalColumns, array_keys($activity->getAttributes())))->toBe($internalColumns)
+        ->and(array_intersect($internalColumns, array_keys($activity->toArray())))->toBe([]);
+});
+
+it('normalises dates with an explicit offset to UTC', function (DateTimeInterface|string $timestamp): void {
+    $activity = (new Activity)->setCreatedAt($timestamp);
+
+    expect($activity->getAttributes()['created_at'])->toBe('2026-12-01 12:00:00');
+})->with([
+    'date object' => [new DateTimeImmutable('2026-12-01T13:00:00+01:00')],
+    'ISO 8601 date' => ['2026-12-01T13:00:00+01:00'],
+]);
+
+it('keeps the configured Eloquent date format when reading UTC timestamps', function (): void {
+    $activity = (new Activity)->setDateFormat('Y_m_d H:i:s')
+        ->setRawAttributes(['created_at' => '2026_12_01 12:00:00']);
+
+    expect($activity->toArray()['created_at'])->toBe('2026-12-01T12:00:00.000000Z');
 });

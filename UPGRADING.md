@@ -21,18 +21,17 @@ If the product owns a populated audit table, keep the data and follow the
 
 ### Schema changes in the release candidate
 
-The `create_` migration changed in place: `content_hash`, `previous_hash` and
-`batch_uuid` are now indexed, and every case-exact identifier uses a NO PAD
-binary collation on MySQL 8 / MariaDB. The RC also adds the pre-1.0 schema
-headroom (decision 2026-12-01): `content_hash` and `previous_hash` become
-string(160) for format-tagged hashes (`sha256:v1:<hex>`), `chain_key`
-(string(64)) partitions the hash chain per organisation, `personal_digest`
-(string(160)) and `personal_salt` (char(32)) keep it verifiable after erasure,
-`actor_principal_public_id` and `owner_principal_public_id` (uuid, indexed)
-record "agent acting on behalf of", and `retain_until` (dateTime, indexed) is
-a per-row legal hold that `audit:prune` and erasure honour. Dates remain
-DATETIME (never MySQL `TIMESTAMP`), and `created_at` still has no database
-default because the package writes it from PHP in UTC.
+The `create_` migration changed in place. The [reference schema](docs/reference-schema.md)
+records all columns and indexes. This includes 255-character tagged hashes,
+64-character salt capacity, unique positions within a chain, indexed
+ownership UUIDs, and an erasure marker. Fresh package writes use schema
+version 2. Run the beta reset above for a disposable database.
+
+The logging action supplies `created_at` and `updated_at` in UTC. Remove
+`createdAt()` and timestamp overrides from package logging calls. Existing
+products may continue to use UTC or configure a local application time zone.
+Listeners for `ActivityAnonymisedEvent` receive its `rows` count and should
+remove any reads of the previous beta `$refs` property.
 
 ### Beta name → 1.0 name
 
@@ -97,17 +96,13 @@ is not a boolean still stops the boot.
 
 ### Adopted tables (externa 1.x)
 
-A table the product owns (`audit.migrations.load` false) adds, in its own
-additive migration, every column and index of `docs/reference-schema.md` it
-lacks: `actor_principal_public_id` and `owner_principal_public_id` (nullable
-uuid, each indexed), `retain_until` (nullable dateTime, indexed),
-`chain_key` (nullable string(64)) with the index (`chain_key`, `id`),
-`personal_digest` (nullable string(160)), `personal_salt` (nullable
-char(32)), and `content_hash` / `previous_hash` as nullable string(160),
-each indexed. The first write fills `chain_key`, so a missing column fails
-every audit write: `audit:check` now verifies the real columns, their widths,
-the indexes the package queries by and the format tag of every stored hash,
-and fails the deploy until they are right.
+For a table the product owns (`audit.migrations.load` false), add the
+columns and indexes in the [reference schema](docs/reference-schema.md)
+through the product’s own additive migration. Keep historical rows in their
+original `schema_version` 0 or 1. Confirm that the generated `chain_partition`
+works with the product’s schema and that configured morph column names will
+remain stable after sealing. Run `php artisan audit:check` before sending
+writes to the adopted table.
 
 ### New in the RC
 
@@ -128,12 +123,12 @@ and fails the deploy until they are right.
   `docs/reference-schema.md`.
 - Hash chain: `audit:seal` is scheduled hourly (`audit.chain.schedule`, on
   one server); rows written before the upgrade are sealed by its first run.
-  Run `audit:verify` from monitoring: it exits non-zero on the first break
-  of any chain and warns about unsealed rows older than 65 minutes. The
+  Run `audit:verify --json` from monitoring. It exits non-zero on a chain
+  break and warns about unsealed rows older than 65 minutes. The
   newest five to 65 minutes of rows are not yet sealed.
 - Erasure adds one `audit` / `anonymised` row per 1,000 scrubbed rows to the
-  instance chain (no personal data). Tests that count `activity_log` rows
-  after an erasure see it.
+  instance chain. These records survive pruning and carry only public audit
+  row IDs.
 - A product anonymiser (`AuditAnonymiserContract`) must leave rows under legal
   hold unchanged: `AuditEraser` now rolls the erasure back with a
   `LogicException` when a held row changed. Rows it scrubs must get

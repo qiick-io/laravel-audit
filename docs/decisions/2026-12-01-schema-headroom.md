@@ -6,6 +6,9 @@ few columns cost nothing now but would need an ALTER on that table later:
 per-row retention, an algorithm tag on the hashes, a per-tenant chain, and
 typed attribution for AI agents acting on behalf of a person.
 
+The pre-RC follow-up refined the stored chain format and lookup columns.
+See the [current reference schema](../reference-schema.md).
+
 **Decision** (coordinator synthesis, 2026-12-01):
 
 1. **`retain_until`** (nullable dateTime, UTC, indexed) is a legal hold. A

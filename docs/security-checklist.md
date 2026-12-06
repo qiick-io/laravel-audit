@@ -17,7 +17,7 @@ The risks of the design (`projects/qiick/packages/laravel-audit-design.md`
 | A10 | log injection: CR/LF or HTML in `description` | `tests/Feature/IntegrationTest.php` (stored as is); escaping when rendered stays with the product's page |
 | A11 | PostgreSQL type error on `causer_id` | `tests/Feature/ActivityScopesTest.php` (scopes, bindings, subject relation, eager loading), `tests/Feature/CausesActivityTest.php` (causer relation), on PostgreSQL in CI |
 | A12 | the externa backfill corrupts or skips rows | not in this package: `audit:backfill --verify` and the dual write stay with externa 1.6.0 |
-| A13 | timestamps in the wrong zone | `tests/Unit/AuditBootChecksTest.php`, `tests/Feature/BootFailsTest.php`, `tests/Feature/IntegrationTest.php` (RFC 3339 with `Z`) |
+| A13 | timestamps in the wrong zone | `tests/Feature/LogActivityActionTest.php` (stored and serialised UTC in a non-UTC app), `tests/Feature/ActivityChainTest.php` (caller dates have no effect) |
 | A14 | PII left in a free-text `description` | `tests/Feature/ActivityAnonymiserTest.php` (`scrubs identifiers and contact patterns from the description`, `in any string value`) |
 
 Retention (design §10): `tests/Feature/PruneActivityLogCommandTest.php`,

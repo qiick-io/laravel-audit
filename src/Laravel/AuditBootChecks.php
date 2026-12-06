@@ -17,7 +17,6 @@ use RuntimeException;
  *   package's, or extend them: the public_id, the string-safe scopes, the
  *   server-side attribution and the retention floors live there;
  * - the published config has no key renamed before 1.0 (`user_agent_max`);
- * - `app.timezone` is UTC (A13);
  * - in production, the log is on and written before the response (A9: OWASP,
  *   security events must not be lost or turned off by one env variable).
  *
@@ -61,10 +60,6 @@ final readonly class AuditBootChecks
         // would silently get a second, package-scheduled prune.
         if ($this->config->has('audit.purge')) {
             throw new RuntimeException('audit.purge was renamed to audit.prune: rename the block in config/audit.php.');
-        }
-
-        if ($this->config->get('app.timezone') !== 'UTC') {
-            throw new RuntimeException('app.timezone must be UTC: audit timestamps are stored and exported in UTC.');
         }
 
         if (! $this->isProduction) {

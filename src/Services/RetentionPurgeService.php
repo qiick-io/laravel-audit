@@ -146,7 +146,7 @@ final readonly class RetentionPurgeService
             // From the writer: a lagging read replica could keep returning rows
             // already deleted. Starting after the last id also stops a repeatable
             // read snapshot from re-reading rows another session deleted.
-            $query = $connection->table($table)->useWritePdo()->where('created_at', '<', $storedCutoff)->where($scopeToPastHolds);
+            $query = $connection->table($table)->useWritePdo()->where('created_at', '<', $storedCutoff)->where('is_erasure_record', false)->where($scopeToPastHolds);
             $scopeToLogs($query);
             $ids = $query->when($lastId !== null, fn (Builder $chunkQuery) => $chunkQuery->where('id', '>', $lastId))
                 ->orderBy('id')->limit($this->chunkSize)->pluck('id')->all();
@@ -163,6 +163,7 @@ final readonly class RetentionPurgeService
                     $deletedRows += $connection->table($table)
                         ->whereIn('id', $ids)
                         ->where('created_at', '<', $storedCutoff)
+                        ->where('is_erasure_record', false)
                         ->where($scopeToPastHolds)
                         ->delete();
                 }

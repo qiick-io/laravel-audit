@@ -88,7 +88,7 @@ columns, so Spatie keeps working):
 | `subject_type` / `subject_id`, `causer_type` / `causer_id` | string / `string(64)` | morphs for bigint, UUID and ULID keys; indexes `subject`, `causer` |
 | `organisation_id` | uuid, nullable, indexed with `created_at` | tenant perimeter |
 | `attribute_changes`, `properties` | json | Spatie v5 |
-| `schema_version` | unsigned small int, default `1` | row format: `1` current, `0` legacy externa row |
+| `schema_version` | unsigned small int, default `1` | row format: `2` current, `1` historical audit, `0` legacy externa |
 | `request_id` | `string(128)`, indexed | correlation with application logs (http-basics accepts up to 128 characters) |
 | `anonymised_at` | datetime | set by the anonymiser |
 | `created_at`, `updated_at` | datetime (never MySQL `TIMESTAMP`, which ends in 2038); `created_at` NOT NULL, indexed | UTC |
@@ -154,14 +154,11 @@ use, and the model cannot stop them. Never write to `activity_log` that way.
 
 ### Trust boundary
 
-The package protects the log against mistakes in application code, not
-against code that sets out to change it. Inside the package, a test allows
-query-builder writes to `activity_log` only in the anonymiser and the
-retention purge. The strong guarantee is the database: give the web and
-queue processes a role that can `INSERT` and `SELECT` on `activity_log` but
-not `UPDATE` or `DELETE`, and run `audit:prune` and the erasure job with a
-role that can. Each row's `public_id` and timestamps make tampering visible
-only to someone who compares copies; hash chaining is after 1.0 (design §3).
+The model guards normal writes, and the unkeyed hash chain helps detect
+accidental or partial changes. Give the web and queue processes a database
+role with `INSERT` and `SELECT` on `activity_log`. Run sealing, pruning and
+erasure with the privileges each operation needs. Independent checkpoints
+are required to verify evidence against a party with database write access.
 
 For models that cause activity, use `Qiick\Audit\Concerns\CausesActivityTrait`
 (or `HasActivityTrait` for both): their `activitiesAsCauser()` / `activities()`
@@ -181,6 +178,7 @@ every `beforeLogging` callback, so a caller can never forge it:
 | `api_key_id`, `api_key_prefix`, `api_key_created_by` | the bound API key: public UUID, display prefix, creator's public id |
 | `oauth_client_id` | the bound OAuth grant's client UUID |
 | `impersonator_id` | reserved for impersonation (after 1.0); never written yet |
+| `anonymised_public_ids` | public audit row UUIDs written by the erasure recorder |
 
 A caller's value for any of these keys is removed.
 
@@ -288,7 +286,8 @@ $report = app(AuditEraser::class)->erase(
 
 Both modes retain audit evidence and scrub the personal data. The report
 counts anonymised and kept rows, with separate counts for the subject and
-causer IDs and the acting and owning principal UUIDs retained in cleartext
+causer IDs, their indexed UUID copies and the acting and owning principal
+UUIDs retained in cleartext
 for `legal_obligation`. A row under legal hold (`retain_until` in the future)
 is counted as kept and left unchanged until the hold passes; run the erasure
 again then. A repeat run reports
@@ -299,9 +298,15 @@ A real run dispatches `SubjectErasedEvent` with the report after the
 outermost commit on the configured activity model's connection.
 
 Direct calls to `AuditAnonymiserContract::anonymise()` take an explicit
-`ErasureSubjectData` and dispatch `ActivityAnonymisedEvent`. A replacement
+`ErasureSubjectData` and dispatch `ActivityAnonymisedEvent` with the row count. A replacement
 binding implements `AuditAnonymiserContract`, which declares `anonymise()`,
 `anonymiseForErasure()` and `ownedRowsForExport()`.
+
+New rows use indexed ownership lookups. Historical rows can require a
+chunked JSON scan within the erasure transaction. A replacement anonymiser
+also triggers a check of held rows in scope. Run large erasures through the
+product’s queue. Queue the erasure request’s public ID and resolve the
+identifiers inside the job.
 
 For the Art. 15 / 20 export step of the same orchestrator:
 
@@ -383,14 +388,15 @@ Audit erasure is one step of the product's Art. 17 erasure.
 
 ## Hash chain
 
-Every organisation's rows, and the instance's, form a tamper-evident hash
-chain. Writes never wait on it: the hourly `audit:seal` (scheduled by the
-provider on one server unless `audit.chain.schedule` is false) links rows
-older than five minutes. `php artisan audit:verify` walks every chain end to
-end and exits non-zero on the first break; run it from monitoring. Erasure
-deletes each scrubbed row's personal salt and records itself in the chain,
-so the chain stays verifiable after erasure. The window, the limits and the
-payloads are in `docs/reference-schema.md`, "Hash chain".
+The hourly `audit:seal` appends committed rows to their organisation’s
+chain, or to the instance chain. The seal waits five minutes after the
+server records a row and can append a row whose transaction commits after a
+later row. `php artisan audit:verify --json` reports breaks and sealing
+warnings for monitoring. Erasure deletes the personal salt and records the
+affected public row IDs so the links remain verifiable. See the [reference
+schema](docs/reference-schema.md#hash-chain) for the hash payload and trust
+limits, and the [verification runbook](docs/runbooks/audit-verification.md)
+for handling alerts.
 
 ## Retention
 
@@ -411,7 +417,9 @@ a replica that may lag) and each delete rechecks the cutoff.
 
 A row under legal hold (`retain_until`, UTC, set by the product on stored
 rows) is skipped until the hold has passed; a hold only lengthens retention.
-See "Legal hold" in `docs/reference-schema.md`.
+The prune preserves package erasure records so an erased row can still be
+verified after a hold or retention change. See "Legal hold" in
+`docs/reference-schema.md`.
 
 Spatie's `activitylog:clean` goes through the same two floors: the package
 sets `activitylog.actions.clean_log` to its own clean action, so
@@ -450,7 +458,6 @@ The application does not boot when:
   `activitylog.actions.clean_log` does not extend
   `Qiick\Audit\Actions\CleanActivityLogAction` (it applies the retention
   floors);
-- `app.timezone` is not `UTC`;
 - in production, `activitylog.enabled` is not `true` or
   `activitylog.buffer.enabled` is not `false` (security events must not be
   turned off or lost by one env variable).
@@ -481,15 +488,16 @@ trusted. The application's database credentials are trusted with the table.
 | Erasure misses rows or deletes evidence | one pass over causer, subject and credential rows; rows scrubbed with a constant tombstone, never deleted; idempotent | A7, A8, A14, E1–E14 |
 | The log is turned off or loses events | boot fails in production with the log off or buffered | A9 |
 | Log injection | stored as is; the product escapes when rendering | A10 |
-| Wrong time zone or 2038 overflow | boot check on `UTC`; `datetime`, never `TIMESTAMP`; RFC 3339 `Z` export | A13 |
+| Wrong time zone or 2038 overflow | server-side UTC timestamps; `datetime` storage; RFC 3339 `Z` export | A13 |
 | Retention deletes early or never | two floors in one purger used by every delete path; scheduled daily by the package; invalid floors fail before any delete | retention tests |
 | Concurrent writers corrupt erasure or purge | row locks during erasure; purge deletes are idempotent and recheck the cutoff | `AnonymiserConcurrencyTest`, `PurgeConcurrencyTest` |
 
 **Out of scope, owned by the product.**
 
 - **Tamper evidence.** Anyone holding the application's database credentials
-  can change or delete rows; the table is not hash-chained (additive after
-  1.0). Products that need protected security logs (ASVS 5.0 V16.4) export
+  can alter evidence in the database. The unkeyed chain detects accidental
+  and partial changes. Products that need protected security logs
+  (ASVS 5.0 V16.4) export
   `audit.security_log_names` rows to a separate system the application cannot
   modify (#24).
 - Free text the anonymiser cannot recognise, rows written after an erasure

@@ -56,15 +56,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Indexes on `content_hash`, `previous_hash` and `batch_uuid` for the planned
   hash-chain and batch lookups, and case-exact NO PAD binary collations on
   MySQL 8 and MariaDB, with a per-engine schema test. The internal `id` is
-  documented as the tie-breaker for cursor pagination and hash ordering.
+  documented as the tie-breaker for cursor pagination.
 
 ### Changed
 
-- **Breaking before the RC:** `content_hash` and `previous_hash` are
-  string(160) instead of char(64), for format-tagged hashes. `audit:check`
-  now verifies the real table: every column, the widths, the indexes the
-  package queries by and the stored hash tags. Recreate beta databases
-  (`UPGRADING.md`).
+- **Beta table reset required.** The original `activity_log` migration now
+  includes seal positions, indexed ownership in schema version 2,
+  255-character tagged hashes and 64-character salt storage. Reset disposable
+  beta databases using the steps in `UPGRADING.md`. Products with retained
+  evidence add the columns in their own adoption migration. `audit:check`
+  validates the resulting schema and hash tags.
+- `audit:seal` appends late commits in seal order. New activity timestamps
+  come from the server in UTC, including in applications using another time
+  zone. `audit:verify --json` reports breaks and warnings for monitoring.
+- Erasure records are reserved to the package and survive retention pruning.
+  The direct `ActivityAnonymisedEvent` payload now contains only `rows`.
 - **Breaking before the RC:** `CleanActivityLogAction::execute()` is final,
   and `AuditEraser` rolls back an erasure whose anonymiser changed a row
   under legal hold.

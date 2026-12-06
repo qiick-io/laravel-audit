@@ -340,15 +340,14 @@ it('follows the configured morph columns', function (): void {
         ->and(Activity::query()->findOrFail($activity->getKey())->getProperty('email'))->toBe(TOMBSTONE);
 });
 
-it('dispatches ActivityAnonymisedEvent with the row count and the refs', function (): void {
+it('dispatches ActivityAnonymisedEvent with only the row count', function (): void {
     Event::fake([ActivityAnonymisedEvent::class]);
     $person = personToErase();
     logAbout($person, null, 'logged in');
 
     anonymise($person);
 
-    Event::assertDispatched(ActivityAnonymisedEvent::class, fn (ActivityAnonymisedEvent $event): bool => $event->rows === 1
-        && $event->refs == [MorphReferenceData::of($person)]);
+    Event::assertDispatched(ActivityAnonymisedEvent::class, fn (ActivityAnonymisedEvent $event): bool => get_object_vars($event) === ['rows' => 1]);
 });
 
 it('refuses a tombstone that the contact patterns would scrub', function (string $tombstone): void {
