@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Root `llms.txt` and a README "what / who / not for" section so agents, GitHub and Packagist share one description.
+
 ## [1.0.0-rc.1] - 2026-12-13
 
 ### Upgrade notes
