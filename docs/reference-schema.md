@@ -2,9 +2,10 @@
 
 The package ships one migration,
 `database/migrations/2026_11_24_000000_create_activity_log_table.php`, loaded
-unless `audit.migrations.load` is false. It is editable in place until
-`1.0.0`, then forward-only and additive. `tests/Feature/ActivityLogSchemaTest.php`
-checks it on SQLite, PostgreSQL, MySQL and MariaDB.
+unless `audit.migrations.load` is false. The first release candidate,
+`1.0.0-rc.1`, freezes this migration. Later schema changes are forward-only
+and additive. `tests/Feature/ActivityLogSchemaTest.php` checks the schema on
+SQLite, PostgreSQL, MySQL and MariaDB.
 
 externa 1.x keeps its released table and adopts these columns through its own
 additive migrations, with `subject_ref` / `causer_ref` named in

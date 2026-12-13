@@ -1,23 +1,26 @@
 # Upgrading
 
-This package is **pre-release** (`0.x`). Breaking changes are allowed between
-minor versions while the major is `0`, and each break is recorded here before a
-tagged release.
+This guide covers the pre-release sequence and the transition to the first
+release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
-## Upgrading from a beta
+## From 0.1.0-beta.2 to 1.0.0-rc.1
 
-Published betas used disposable databases. Laravel records migration file
-names, so `php artisan migrate` will not replay a create migration that ran
-on a beta.
+The RC folds schema changes into the original create migration. Laravel
+records migration file names, so `php artisan migrate` will skip a create
+migration that ran on a beta. The following reset is only for a database
+whose entire contents are disposable.
 
-1. Select the disposable beta database in the application's configuration.
-   `php artisan migrate:fresh --seed` drops **every** table on that connection.
-2. Run `php artisan migrate:fresh --seed` with the new package installed.
+1. Verify the application's configured connection and database. Confirm that
+   every table on that connection is disposable.
+2. Install `qiick/laravel-audit:1.0.0-rc.1`, apply the configuration changes
+   below, and run `php artisan migrate:fresh --seed`. This drops **every**
+   table on the selected connection.
 3. Run `php artisan audit:check` before serving traffic. It checks the live
    columns, widths and indexes and verifies the format of stored hashes.
 
-If the product owns a populated audit table, keep the data and follow the
-[adopted table instructions](#adopted-tables-externa-1x).
+Keep any beta store that contains records you need. The beta reset does not
+provide an in-place upgrade for that store. For a table the product owns,
+follow the [adopted-table instructions](#adopted-tables-externa-1x).
 
 ### Transition to keyed audit chains
 
@@ -175,8 +178,9 @@ writes to the adopted table.
 
 ## From 0.1.0-beta.1 to 0.1.0-beta.2
 
-No schema change: the `activity_log` migration is unchanged, so no database
-refresh is needed.
+Beta.2 added nullable `trace_id`, `content_hash`, `previous_hash` and
+`batch_uuid` columns to the original `activity_log` migration. To upgrade
+straight to the RC, follow the [RC upgrade guide](#from-010-beta2-to-100-rc1).
 
 - **Erasure.** `Qiick\Audit\Erasure\AuditEraser` is new: call it from the
   product's erasure orchestrator instead of `AuditAnonymiser::anonymise()`
@@ -239,6 +243,15 @@ refresh is needed.
     `docs/reference-schema.md`.
 - `impersonator_id` is a reserved property key: a value a caller puts there
   is now removed.
+
+## After the RC
+
+Starting with `1.0.0-rc.1`, published migrations are immutable. Use new,
+additive migrations and safe backfills for later schema changes. Test the
+upgrade from a populated database of the previous release on SQLite, MySQL,
+MariaDB and PostgreSQL. Verify that every existing row and its stored evidence
+survives and that the previous release can still read and write during the
+upgrade.
 
 ## Adopting the package in a product (pre-release products)
 

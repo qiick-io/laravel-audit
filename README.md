@@ -12,8 +12,8 @@
 
 PHPStan at `max` and the existing CI checks cover PHP. CodeQL covers GitHub Actions and JavaScript/TypeScript.
 
-> **Pre-release.** `0.1.0-beta.2` is on Packagist for qiick products. Do not
-> depend on it outside the fleet before `1.0.0`.
+> **Pre-release.** `1.0.0-rc.1` is for testing in qiick products before
+> `1.0.0`.
 
 Shared audit log for qiick Laravel products, on top of
 [`spatie/laravel-activitylog`](https://github.com/spatie/laravel-activitylog) v5:
@@ -29,9 +29,10 @@ Part of the qiick fleet. Binding design:
 
 ## Status
 
-Pre-release: `0.1.0-beta.2`, on Packagist. Public APIs may change in any 0.x
-release, each break recorded in [UPGRADING.md](./UPGRADING.md). The contract
-that freezes at `1.0.0` is listed in [docs/public-api.md](./docs/public-api.md#frozen-at-100).
+`1.0.0-rc.1` freezes the published migrations. The
+[public API](./docs/public-api.md#frozen-at-100) lists the contract for stable
+`1.0.0`. See the [upgrade guide](./UPGRADING.md#from-010-beta2-to-100-rc1)
+before upgrading from `0.1.0-beta.2`.
 
 ## Requirements
 
@@ -49,13 +50,13 @@ that freezes at `1.0.0` is listed in [docs/public-api.md](./docs/public-api.md#f
 ## Install
 
 ```bash
-composer require qiick/laravel-audit:^0.1@beta
+composer require qiick/laravel-audit:1.0.0-rc.1
 php artisan vendor:publish --tag=audit-config
 php artisan migrate
 ```
 
-A product that already has its own `activity_log` table follows "Adopting the
-package in a product" in [UPGRADING.md](./UPGRADING.md) instead.
+A product that already has its own `activity_log` table follows the
+[adopted-table instructions](./UPGRADING.md#adopted-tables-externa-1x).
 
 ## Configuration
 

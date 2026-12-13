@@ -285,8 +285,11 @@ jobs:
     # qiick-io/app-ui develop after #289
     uses: qiick-io/app-ui/.github/workflows/pr-title.yml@94753d4fb73913f6b5a3a5d0a685357b70829391 # develop
 
+  migrations-frozen:
+    uses: qiick-io/app-ui/.github/workflows/migrations-frozen.yml@7b508f81e9c12b4b1156dc11901090b7703e8b0f # app-ui #360
+
   nightly-failure:
-    needs: [package-matrix, tests, lint, phpstan, databases, erasure, mutation, standards]
+    needs: [package-matrix, tests, lint, phpstan, databases, erasure, mutation, standards, migrations-frozen]
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5

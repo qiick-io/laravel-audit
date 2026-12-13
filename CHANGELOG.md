@@ -8,11 +8,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.1] - 2026-12-13
+
+### Upgrade notes
+
+- Follow [the beta.2 upgrade guide](./UPGRADING.md#from-010-beta2-to-100-rc1).
+  Rebuild only a disposable beta database, then run `php artisan audit:check`.
+  Preserve retained audit history and use the adopted-table guidance for a
+  product-owned table.
+- The first RC freezes its published migrations. Later schema changes use
+  new, additive migrations and require a tested upgrade that preserves rows
+  and their evidence.
+
 ### Added
 
 - Pre-1.0 schema headroom on `activity_log` (decision
   `docs/decisions/2026-12-01-schema-headroom.md`), so these features need no
-  ALTER on the table frozen at 1.0:
+  ALTER on the table frozen at the first RC:
   - `retain_until`, a per-row legal hold (nullable UTC dateTime, indexed):
     `audit:prune` and Spatie's clean action skip a held row until the hold
     has passed, and erasure counts it as kept and leaves it unchanged. A
@@ -378,6 +390,7 @@ First pre-release. Before `1.0.0` any minor version may break the public API
   `composer.json` `require` entry with constraint rationale, usage,
   maintainer, license, known risk and an in-package exit plan.
 
-[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v0.1.0-beta.2...HEAD
+[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.1...HEAD
+[1.0.0-rc.1]: https://github.com/qiick-io/laravel-audit/compare/v0.1.0-beta.2...v1.0.0-rc.1
 [0.1.0-beta.2]: https://github.com/qiick-io/laravel-audit/compare/v0.1.0-beta.1...v0.1.0-beta.2
 [0.1.0-beta.1]: https://github.com/qiick-io/laravel-audit/releases/tag/v0.1.0-beta.1
