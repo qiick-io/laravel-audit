@@ -150,8 +150,10 @@ other. `Qiick\Audit\Services\ActivityChainService` implements it.
   without valid proofs, warns, and continues linking later eligible rows.
   Verification reports an invalid proof as a break even while it remains
   unsealed. The prune keeps these records even when a legal hold or longer
-  retention keeps the rows they cover. A replacement anonymiser bound through
-  `AuditEraser` gets the same chain bookkeeping.
+  retention keeps the rows they cover. `AuditEraser` supplies this bookkeeping
+  for replacement anonymisers when it releases a row's salt. A replacement
+  that updates an already released row records its new digest itself, in the
+  same transaction.
 - **Verification.** `audit:verify` walks seal positions and reports the first
   break in each chain. It detects inconsistent links, changed data and missing
   salts without a recorded erasure. It counts a gap as consistent with

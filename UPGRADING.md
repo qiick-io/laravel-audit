@@ -31,6 +31,9 @@ the [pre-RC erasure decision](docs/decisions/2026-12-13-erasure-request-context-
 Preserve any populated audit store that must be retained and plan its
 transition separately. Avoid re-sealing historical evidence in place or
 signing existing erased rows as if the digest had been captured at erasure.
+If you supply a replacement anonymiser, record a fresh proof in the erasure
+transaction whenever it updates a row whose salt is already gone. The
+package eraser records the proof itself when it releases the salt.
 
 Before the first seal, configure the signing key and run `audit:check`.
 The [verification runbook](docs/runbooks/audit-verification.md#key-rotation)
