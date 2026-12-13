@@ -124,13 +124,12 @@ final class ActivityChainService
 
                     if ($chunk === null) {
                         $failedChains[] = $chainKey ?? 'instance';
-
-                        break;
+                        $afterId = null;
+                    } else {
+                        $sealedRows += $chunk['sealed'];
+                        $skippedRows += $chunk['skipped'];
+                        $afterId = $chunk['after_id'];
                     }
-
-                    $sealedRows += $chunk['sealed'];
-                    $skippedRows += $chunk['skipped'];
-                    $afterId = $chunk['after_id'];
                 } while ($afterId !== null);
             } catch (UniqueConstraintViolationException) {
                 // A concurrent seal claimed a position. The losing chunk rolled back.
@@ -388,26 +387,58 @@ final class ActivityChainService
         $records = $connection->table($table)->useWritePdo()->where('is_erasure_record', true)->lazyById(self::CHUNK_SIZE);
 
         foreach ($records as $record) {
+            $chainName = self::text($record->chain_key ?? 'instance');
+            $recordId = self::text($record->public_id);
+
             if (! self::hasAuthenticatedErasureProof($record, $hashes)) {
-                $chainName = self::text($record->chain_key ?? 'instance');
-                $publicId = self::text($record->public_id);
-                $breaks[$chainName] ??= "row {$publicId}: unauthenticated audit erasure record";
+                $breaks[$chainName] ??= "row {$recordId}: unauthenticated audit erasure record";
 
                 continue;
             }
 
-            $decoded = json_decode(self::text($record->properties), true);
-            $erasedRows = is_array($decoded) ? ($decoded[self::ERASED_ROWS_PROPERTY] ?? []) : [];
+            $recordDigests = self::readErasedRowDigests($record);
 
-            foreach (is_array($erasedRows) ? $erasedRows : [] as $entry) {
-                if (is_array($entry) && is_string($entry[0] ?? null) && is_string($entry[1] ?? null)) {
-                    // A later subject's erasure may legitimately change the same evidence.
-                    $erasedRowDigests[$entry[0]] = $entry[1];
-                }
+            if ($recordDigests === null) {
+                $breaks[$chainName] ??= "row {$recordId}: malformed audit erasure record";
+
+                continue;
+            }
+
+            foreach ($recordDigests as $publicId => $digest) {
+                // A later subject's erasure may legitimately change the same evidence.
+                $erasedRowDigests[$publicId] = $digest;
             }
         }
 
         return $erasedRowDigests;
+    }
+
+    /** @return array<string, string>|null A proof with a malformed entry is unusable as a whole. */
+    private static function readErasedRowDigests(stdClass $record): ?array
+    {
+        $entries = data_get(json_decode(self::text($record->properties)), self::ERASED_ROWS_PROPERTY);
+
+        if (! is_array($entries)) {
+            return null;
+        }
+
+        $digests = [];
+
+        foreach ($entries as $entry) {
+            if (! is_array($entry) || count($entry) !== 2) {
+                return null;
+            }
+
+            [$publicId, $digest] = $entry;
+
+            if (! is_string($publicId) || ! is_string($digest)) {
+                return null;
+            }
+
+            $digests[$publicId] = $digest;
+        }
+
+        return $digests;
     }
 
     /** Bind the post-scrub digest to the row UUID under its own domain. */

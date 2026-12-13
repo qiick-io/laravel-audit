@@ -235,6 +235,16 @@ it('verifies a row erased before it was sealed like any other', function (): voi
     expect(verifyChains())->toMatchArray(['exit' => 0]);
 });
 
+it('stops verifying a chain at the first break even if later rows could bridge a retention gap', function (): void {
+    $oldest = chainRow(ORGANISATION_A, minutesAgo: 60 * 24 * 366);
+    chainRow(ORGANISATION_A);
+    expect(sealChains())->toBe(2);
+    DB::table('activity_log')->where('id', $oldest)->update(['description' => 'rewritten']);
+
+    expect(Artisan::call('audit:verify', ['--json' => true]))->toBe(1)
+        ->and(json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR))->toMatchArray(['verified' => 0, 'gaps' => 0]);
+});
+
 it('detects changes to the evidence retained on erased rows', function (string $column, string $replacement): void {
     $person = AuthenticatableRecord::query()->create(['name' => 'Ada Lovelace']);
     $rowId = chainRow(ORGANISATION_A, attributes: [
@@ -473,6 +483,41 @@ it('writes the erasure record as a current, held row of the instance chain', fun
         // The row states its format itself: the frozen column default would not follow a format bump.
         ->and($insertStatement)->toContain('schema_version');
 });
+
+it('fails closed on a malformed authenticated erasure record', function (mixed $entries): void {
+    $key = str_repeat('r', 32);
+    config()->set('audit.chain.key', $key);
+    ActivityChainService::recordErasure(DB::connection(), 'activity_log', config(), [(string) Str::uuid7()]);
+    $record = DB::table('activity_log')->sole();
+    $properties = json_encode(['anonymised_rows' => $entries], JSON_THROW_ON_ERROR);
+    $fields = [
+        'id' => (string) $record->id, 'description' => (string) $record->description,
+        'subject_id' => null, 'causer_id' => null, 'actor_principal_public_id' => null, 'owner_principal_public_id' => null,
+        'subject_morph_uuid' => null, 'causer_morph_uuid' => null, 'api_key_id' => null, 'api_key_created_by' => null,
+        'attribute_changes' => null, 'properties' => $properties, 'request_id' => null, 'trace_id' => null,
+    ];
+    $payload = implode("\n", [
+        'erasure-record:v1', $record->public_id, $record->personal_salt,
+        ...array_map(expectedPayloadLine(...), array_keys($fields), array_values($fields)),
+    ]);
+    DB::table('activity_log')->where('id', $record->id)->update([
+        'properties' => $properties,
+        'personal_digest' => 'hmac-sha256:v1:'.hash('sha256', $key).':'.hash_hmac('sha256', $payload, $key),
+    ]);
+
+    $result = verifyChains();
+    expect($result['exit'])->toBe(1)
+        ->and($result['output'])->toContain('malformed audit erasure record');
+})->with([
+    'scalar instead of a list' => ['invalid'],
+    'object instead of a list' => [['named' => ['row', 'digest']]],
+    'scalar instead of a pair' => [['invalid']],
+    'object instead of a pair' => [[['first' => 'row', 'second' => 'digest']]],
+    'short pair' => [[['row']]],
+    'long pair' => [[['row', 'digest', 'extra']]],
+    'non-string UUID' => [[[123, 'digest']]],
+    'non-string digest' => [[['row', 123]]],
+]);
 
 it('schedules the seal hourly on one server unless the product turns it off', function (bool $isScheduled): void {
     config()->set('audit.chain.schedule', $isScheduled);
