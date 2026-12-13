@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\SoftDeletingScope;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Route;
 use Qiick\Audit\Actions\LogActivityAction;
 use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Tests\Support\Models\IntegerKeyedRecord;
@@ -49,6 +50,16 @@ it('gives every row its own public_id', function (): void {
     activity()->log('second');
 
     expect(DB::table('activity_log')->distinct()->count('public_id'))->toBe(2);
+});
+
+it('generates and resolves activity routes by public UUID', function (): void {
+    Route::get('/test-activity/{activity}', fn (Activity $activity): string => $activity->public_id)
+        ->middleware('web')->name('test-activity.show');
+    $activity = activity()->log('created');
+
+    expect(route('test-activity.show', $activity, absolute: false))->toBe('/test-activity/'.$activity->public_id);
+    $this->get('/test-activity/'.$activity->public_id)->assertOk()->assertSeeText($activity->public_id);
+    $this->get('/test-activity/'.$activity->id)->assertNotFound();
 });
 
 it('writes schema_version 2 and casts it and anonymised_at', function (): void {

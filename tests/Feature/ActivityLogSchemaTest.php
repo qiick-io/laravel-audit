@@ -211,8 +211,8 @@ it('has the package indexes', function (): void {
     // (log name, created_at), the hash chain and batch lookups read these;
     // the names are stable for 1.0.
     expect($indexes)->toHaveKeys([
-        'subject',
-        'causer',
+        'activity_log_subject',
+        'activity_log_causer',
         'activity_log_organisation_created_at',
         'activity_log_log_name_created_at',
         'activity_log_content_hash_index',

@@ -101,7 +101,7 @@ final class AuditExporter
      */
     private static function actorContextKeys(): array
     {
-        return ['ip', 'ipaddress', 'useragent', 'apikeyid', 'apikeyprefix', 'apikeycreatedby', 'oauthclientid', 'impersonatorid'];
+        return [...ActivityAnonymiser::requestContextKeys(), 'apikeyid', 'apikeyprefix', 'apikeycreatedby', 'oauthclientid', 'impersonatorid'];
     }
 
     /**

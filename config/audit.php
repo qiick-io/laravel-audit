@@ -72,9 +72,10 @@ return [
         // HMAC with a dedicated key or one derived from Laravel's APP_KEY.
         'keyed' => true,
         'key' => env('AUDIT_CHAIN_KEY'),
-        'previous_keys' => env('AUDIT_CHAIN_PREVIOUS_KEYS') === null
-            ? []
-            : explode(',', (string) env('AUDIT_CHAIN_PREVIOUS_KEYS')),
+        'previous_keys' => array_values(array_filter(
+            array_map('trim', explode(',', (string) env('AUDIT_CHAIN_PREVIOUS_KEYS', ''))),
+            static fn (string $key): bool => $key !== '',
+        )),
     ],
 
     'prune' => [

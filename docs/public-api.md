@@ -93,7 +93,8 @@ checks `activitylog.enabled` and `activitylog.buffer.enabled` in production.
 `AUDIT_MIGRATIONS_LOAD` controls the package migration and defaults to true.
 `AUDIT_CHAIN_KEY` accepts a dedicated 32-byte key, raw or with a `base64:`
 prefix. `AUDIT_CHAIN_PREVIOUS_KEYS` accepts a comma-separated list in the
-same format. Without a dedicated key, the chain derives keys from Laravel’s
+same format. Surrounding whitespace and blank entries are ignored. Without
+a dedicated key, the chain derives keys from Laravel’s
 `APP_KEY` and `APP_PREVIOUS_KEYS`.
 Spatie's `ACTIVITYLOG_ENABLED` and
 `ACTIVITYLOG_BUFFER_ENABLED` must stay `true` / `false` in production, or boot
@@ -104,7 +105,8 @@ fails.
 Written by the package on every row, never by callers (design §3.1): `ip`,
 `user_agent`, `actor_kind`, `api_key_id`, `api_key_prefix`,
 `api_key_created_by`, `oauth_client_id`, `impersonator_id`,
-`anonymised_public_ids`. Only the erasure recorder writes `anonymised_public_ids`.
+`anonymised_rows`. Only the erasure recorder writes `anonymised_rows`.
+The beta key `anonymised_public_ids` is reserved for historical records.
 
 The acting and owning principals are columns, not property keys:
 `AuditActorData` takes them as `actorPrincipalPublicId` and
@@ -135,7 +137,9 @@ the impersonating principal's public id, and erasure will clear it like
   package queries by, and the format and key tags of every stored hash).
 - `audit:seal` (scheduled hourly by the provider unless `audit.chain.schedule`
   is false): links rows older than five minutes into the hash chain of their
-  organisation (`docs/reference-schema.md`, "Hash chain").
+  organisation (`docs/reference-schema.md`, "Hash chain"). It seals healthy
+  chains, reports each chain blocked by a failed head check and exits non-zero
+  if any head check fails.
 - `audit:verify`: walks every chain end to end; exits non-zero on the first
   break of any chain and warns about unsealed rows older than 65 minutes.
   `--json` emits the report documented in the [verification runbook](runbooks/audit-verification.md).
@@ -154,13 +158,15 @@ the impersonating principal's public id, and erasure will clear it like
 
 - `activity_log.schema_version`: `2` is the format with indexed ownership.
   Historical formats `0` (externa) and `1` use the legacy read path.
-- `[redacted]` is the stored value of a secret in `attribute_changes`.
+- `[redacted]` is the stored value of a secret in `attribute_changes` or
+  `properties`.
 - An exported secret the person set is `{"value":null,"secret":true}`: its
   existence is visible, its value never is. Internal security material —
   token and key hashes (`*_hash`), replay keys, nonces, signatures and signing
   keys — is omitted from the export entirely (fleet F37).
 - Log names are stored trimmed and lower-cased.
-- The internal bigint `id` is never exported. It is the tie-breaker for cursor
+- Activity route binding and route generation use `public_id`. The internal
+  bigint `id` is never exported. It is the tie-breaker for cursor
   pagination (`ORDER BY created_at, id`) and for the hash chain, so two rows
   with the same timestamp have one stable order on every engine.
 - `AuditExporter::export()` returns
@@ -168,8 +174,11 @@ the impersonating principal's public id, and erasure will clear it like
   is the conservative floor for a mixed store; every row carries a scalar
   `basis` that overrides it: `provided` when the person caused or created the
   activity, `observed` when somebody else did.
-- Scope follows erasure's own ownership decision, so export and erasure never
-  disagree about whose data a row holds. A row with `scope: own` is about the
+- Scope follows the same ownership decision as erasure. Both attribute the
+  top-level IP address and user agent to the causer or credential holder, with
+  one privacy exception. When an eligible row has no causer, erasure also
+  scrubs that context because it may belong to the subject. Export still
+  requires positive attribution to include it. A row with `scope: own` is about the
   person (their subject ref or public id), or one they caused (as causer or
   through their credential) with no other subject; it has every column of
   `docs/reference-schema.md` except `id`, in that document's order. When
@@ -203,10 +212,11 @@ migration, never in place:
   other column is configurable, and widening a column in place is excluded
   (design §6.2).
 - **Row formats.** `schema_version` `0` (legacy externa shape: bigint
-  `api_key_id`, attribution keys not guaranteed) and `1` (current: the
-  reserved attribution keys, UUID `api_key_id`, string morph refs). A value above `1` is a
-  future additive format; readers branch on the value and fail closed on one
-  they do not know. Rows are never rewritten from `0` to `1`.
+  `api_key_id`, attribution keys not guaranteed), `1` (historical audit
+  shape with reserved attribution keys, UUID `api_key_id` and string morph
+  refs) and `2` (current, with indexed ownership fields). Values above `2`
+  represent future additive formats. Consumers must reject unknown formats.
+  Historical rows keep their original version.
 - **Retention.** Two floors (`audit.retention_days`, default 365;
   `audit.security_retention_days`, default 730, never shorter) on `created_at`,
   the security logs named by `audit.security_log_names` (trimmed, lower case),

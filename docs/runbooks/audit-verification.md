@@ -20,6 +20,9 @@ chain and the times and results of the last successful seal and verification.
 
 ## Chain break or unexpected gaps
 
+When a chain head fails verification, `audit:seal` leaves that chain alone
+and continues sealing healthy chains. It lists blocked chains and exits 1.
+
 When `audit:seal` encounters an unauthenticated erasure record, it leaves the
 record unsealed and continues sealing eligible rows. It warns on the console
 and logs the number of skipped records. `audit:verify` identifies the affected

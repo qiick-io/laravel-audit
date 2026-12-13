@@ -42,6 +42,15 @@ final class SecretAttributeFloorService
     /** What a secret value is replaced with. */
     public const string REDACTED = '[redacted]';
 
+    /** Recognisable credential formats in values under otherwise harmless keys. */
+    private const string SECRET_VALUE_PATTERN = '~
+        \bBearer\s+(?:[-a-z0-9._+/=]{16,}|[-a-z0-9._+/=]+(?=\s*\z))
+        | \beyJ[-a-z0-9_]+\.(?:[-a-z0-9_]+\.|(?:[-a-z0-9_]*\.){3})[-a-z0-9_]+
+        | \bwhsec_[a-z0-9+/=_-]+
+        | -----BEGIN\ (?:[A-Z]+\ )*PRIVATE\ KEY-----
+        | \b[a-z][a-z0-9+.-]*://[^\s/@:]+:[^\s/@]+@
+    ~ix';
+
     /** @var list<string> normalised exact floor names */
     private readonly array $floorNames;
 
@@ -176,10 +185,10 @@ final class SecretAttributeFloorService
     /**
      * @param  list<string>  $keys
      */
-    public function namesAFloorKey(array $keys): bool
+    public function namesAFloorKey(array $keys, ?string $castType = null): bool
     {
         foreach ($keys as $key) {
-            if ($this->isFloorName($key)) {
+            if ($this->isFloorName($key, $castType)) {
                 return true;
             }
         }
@@ -222,6 +231,49 @@ final class SecretAttributeFloorService
     }
 
     /**
+     * Apply the floor to the caller's metadata before server attribution is added.
+     *
+     * @param  array<array-key, mixed>  $properties
+     * @return array<array-key, mixed>
+     */
+    public function redactProperties(array $properties): array
+    {
+        return $this->redactChangePaths($properties, null);
+    }
+
+    /** Detect a credential even when its surrounding key or text is harmless. */
+    public static function hasSecretValue(mixed $value): bool
+    {
+        if (! is_string($value)) {
+            return false;
+        }
+
+        if (preg_match(self::SECRET_VALUE_PATTERN, $value) === 1) {
+            return true;
+        }
+
+        preg_match_all('~\bBasic\s+([a-z0-9+/]+={0,2})(?![a-z0-9+/=])~i', $value, $candidates);
+
+        foreach ($candidates[1] as $candidate) {
+            $decoded = base64_decode($candidate, strict: true);
+
+            if ($decoded !== false && str_contains($decoded, ':')) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** A literal property key can also be the name of a flattened path. */
+    private function isPropertySecret(string $key, mixed $value): bool
+    {
+        $type = is_bool($value) ? 'boolean' : null;
+
+        return $this->isFloorName($key, $type) || $this->namesAFloorKey(explode('.', str_replace('->', '.', $key)), $type);
+    }
+
+    /**
      * @param  array<array-key, mixed>  $valuesByPath
      * @return array<array-key, mixed>
      */
@@ -232,7 +284,7 @@ final class SecretAttributeFloorService
         foreach ($valuesByPath as $attributePath => $value) {
             $isSecret = is_string($attributePath) && ($subject instanceof Model
                 ? $this->isSecret($subject, $attributePath)
-                : $this->namesAFloorKey(explode('.', str_replace('->', '.', $attributePath))));
+                : $this->isPropertySecret($attributePath, $value));
 
             $redactedSection[$attributePath] = $isSecret ? self::REDACTED : $this->redactNestedKeys($value);
         }
@@ -249,13 +301,13 @@ final class SecretAttributeFloorService
         }
 
         if (! is_array($value)) {
-            return $value;
+            return self::hasSecretValue($value) ? self::REDACTED : $value;
         }
 
         $redactedValue = [];
 
         foreach ($value as $key => $nestedValue) {
-            $redactedValue[$key] = is_string($key) && $this->isFloorName($key)
+            $redactedValue[$key] = is_string($key) && $this->isPropertySecret($key, $nestedValue)
                 ? self::REDACTED
                 : $this->redactNestedKeys($nestedValue);
         }

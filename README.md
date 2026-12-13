@@ -37,6 +37,7 @@ that freezes at `1.0.0` is listed in [docs/public-api.md](./docs/public-api.md#f
 
 - PHP `^8.4`. `spatie/laravel-activitylog` v5, which the design and every
   product build on, requires PHP 8.4, so the package cannot support 8.3.
+- PHP `intl` and `mbstring`, and the Composer 2 runtime API.
 - Illuminate console / contracts / database / http / support `^12.0 || ^13.0`
   (never `laravel/framework`)
 - `spatie/laravel-activitylog` `^5.1.3`: earlier 5.x releases write `causer_id`
@@ -140,9 +141,11 @@ not logged at all. Description placeholders read only attributes and
 relations already loaded on the model, never call a model method, and stay as
 written for a secret or a non-scalar value.
 
-The floor works on names. An accessor that the model logs is the model's
-responsibility: one that returns a related model's `toArray()` or a secret
-under an ordinary name is logged as it returns it.
+The write path also applies the floor to caller-supplied `properties` before
+adding server attribution. Credential-shaped strings, including compact JWTs,
+Bearer and Basic credentials, `whsec_` secrets, PEM private keys and URLs
+with passwords, are redacted even under ordinary keys. Callers must still
+keep arbitrary secrets out of descriptions and other log inputs.
 
 Audit rows are written once: the model refuses to update or delete a stored
 row, with or without model events (`saveQuietly()`, `deleteQuietly()`,
@@ -177,7 +180,7 @@ every `beforeLogging` callback, so a caller can never forge it:
 | `api_key_id`, `api_key_prefix`, `api_key_created_by` | the bound API key: public UUID, display prefix, creator's public id |
 | `oauth_client_id` | the bound OAuth grant's client UUID |
 | `impersonator_id` | reserved for impersonation (after 1.0); never written yet |
-| `anonymised_public_ids` | public audit row UUIDs written by the erasure recorder |
+| `anonymised_rows` | pairs of public audit row UUIDs and post-scrub digests written by the erasure recorder |
 
 A caller's value for any of these keys is removed.
 
@@ -356,6 +359,11 @@ Audit erasure is one step of the product's Art. 17 erasure.
   `audit.personal_keys`); every `identifiers` value as a whole word; every
   email address and phone-like sequence (8–15 digits) in any string and in
   `description`.
+- Top-level `ip`, `ip_address` and `user_agent` describe the causer or the
+  holder of the credential. Erasure preserves them on rows caused by
+  somebody else. If there is no causer, erasure scrubs them on rows about the
+  person because the request may have been theirs. Export still requires the
+  person to be the causer or credential holder before it can include them.
 - When a matched API key was used, the eraser also scrubs its display prefix.
   When key creation is the only link, it scrubs the supplied identifiers
   and UUIDs while preserving the other person's request details.
@@ -391,8 +399,9 @@ The hourly `audit:seal` appends committed rows to their organisation’s
 chain, or to the instance chain. The seal waits five minutes after the
 server records a row and can append a row whose transaction commits after a
 later row. `php artisan audit:verify --json` reports breaks and sealing
-warnings for monitoring. Erasure deletes the personal salt and records the
-affected public row IDs so the links remain verifiable. See the [reference
+warnings for monitoring. Erasure deletes the personal salt and records a
+digest of the retained evidence for each affected row, keeping the links
+and remaining data verifiable. See the [reference
 schema](docs/reference-schema.md#hash-chain) for the hash payload and trust
 limits, and the [verification runbook](docs/runbooks/audit-verification.md)
 for handling alerts.

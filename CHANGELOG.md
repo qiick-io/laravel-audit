@@ -60,6 +60,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Erasure keeps another causer's IP address and user agent on rows about the
+  person, matching the ownership rule used by export. Rows without a causer
+  are scrubbed as a privacy precaution. The [pre-RC erasure decision](docs/decisions/2026-12-13-erasure-request-context-and-chain-evidence.md)
+  records the reason for the exception.
+- Authenticated erasure records now include a post-scrub digest for each row.
+  Verification checks the retained evidence without preserving the original
+  personal salt. See the [pre-RC erasure decision](docs/decisions/2026-12-13-erasure-request-context-and-chain-evidence.md).
+- Activity URLs and implicit route binding use `public_id`. The original
+  migration now gives both morph indexes table-specific names.
+- The write path redacts sensitive keys and credential-shaped strings in
+  `properties`, including buffered writes.
+- `audit:seal` reports failed heads, continues sealing healthy chains and
+  exits non-zero after the run. Blank previous-key entries are ignored.
+- Composer declares the `intl` and `mbstring` extensions and Composer runtime API.
+
 - **Beta reset for keyed verification.** New chains use tagged HMAC-SHA-256.
   The signer derives its key from `APP_KEY` using HKDF unless a dedicated
   key is configured. Previous keys verify older evidence during rotation.

@@ -225,7 +225,7 @@ it('scrubs identifiers and contact patterns in any string value (A14)', function
 it('keeps UUIDs, timestamps and short numbers that only look like digits', function (): void {
     $person = personToErase();
     $values = [
-        'api_key_id' => '0193a3b0-7c1d-7000-8000-000000000001',
+        'event_public_id' => '0193a3b0-7c1d-7000-8000-000000000001',
         'at' => '2026-11-24 10:00:00',
         'iso' => '2026-11-24T10:00:00.000000Z',
         'day' => '2026/11/24',

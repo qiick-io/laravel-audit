@@ -71,13 +71,19 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
     private const string PHONE_PATTERN = '/(?<![\w\/:-]|\d\.)\+?\d(?:[ ().-]{0,2}\d){7,14}(?![\w\/:-]|\.\d)/u';
 
     /**
-     * The keys every erasure scrubs, before `audit.personal_keys`.
+     * The built-in personal keys, before `audit.personal_keys`.
      *
      * @return list<string>
      */
     public static function builtInPersonalKeys(): array
     {
         return ['ip', 'ip_address', 'user_agent', 'email', 'username', 'name', 'first_name', 'last_name'];
+    }
+
+    /** @return list<string> Normalised request-context keys shared by erasure and export. */
+    public static function requestContextKeys(): array
+    {
+        return ['ip', 'ipaddress', 'useragent'];
     }
 
     public function anonymise(ErasureSubjectData $subject): AnonymisationReportData
@@ -211,8 +217,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
             }
         }
 
-        // The erasure is evidence too: the chain records which rows lost
-        // their personal salt, so audit:verify can tell erasure from tampering.
+        // The proof authenticates what survives after the personal salt is gone.
         if (! $isDryRun && $anonymisedPublicIds !== []) {
             ActivityChainService::recordErasure($activityModel->getConnection(), $activityModel->getTable(), app(ConfigRepository::class), $anonymisedPublicIds);
         }
@@ -351,9 +356,15 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         // The request credential prefix names the actor. Scrub it when this
         // person caused the row or acted through their key — not when they
         // are only the subject and someone else's key is on the request.
-        if ($hasCauserRef || $hasCredential) {
+        $hasOwnRequestContext = $hasCauserRef || $hasCredential;
+
+        if ($hasOwnRequestContext) {
             $propertyKeys = [...$propertyKeys, 'apikeyprefix'];
         }
+
+        // A complete foreign causer identifies whose request this was. With
+        // no causer, scrub the context because it may belong to the subject.
+        $hasForeignCauser = ! $hasOwnRequestContext && $row->causer_type !== null && $row->{$causerIdColumn} !== null;
 
         $properties = self::tryDecodeJsonColumn($row, 'properties');
         $updates = $this->rowUpdates(
@@ -365,6 +376,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
             $identifiers,
             shouldScrubPropertyPatterns: $isOwnActivity,
             shouldScrubChangePatterns: $isOwnActivity && ! $isCauserOnly,
+            preservedPropertyKeys: $hasForeignCauser ? self::requestContextKeys() : [],
         );
 
         if ($updates === [] && $row->anonymised_at !== null) {
@@ -519,6 +531,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
      * @param  list<string>  $propertyKeys  scrubbed in `properties`, normalised (SecretAttributeFloorService::normalise())
      * @param  list<string>  $changeKeys  scrubbed in `attribute_changes`, normalised
      * @param  list<string>  $identifiers  longest first
+     * @param  list<string>  $preservedPropertyKeys  normalised top-level properties belonging to another actor
      * @return array<string, string>
      */
     private function rowUpdates(
@@ -530,6 +543,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         array $identifiers,
         bool $shouldScrubPropertyPatterns,
         bool $shouldScrubChangePatterns,
+        array $preservedPropertyKeys,
     ): array {
         $updates = [];
 
@@ -553,6 +567,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
             $identifiers,
             $tombstone,
             $shouldScrubPropertyPatterns,
+            $preservedPropertyKeys,
         );
 
         if ($scrubbedProperties !== null) {
@@ -583,6 +598,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
      *
      * @param  list<string>  $personalKeys
      * @param  list<string>  $identifiers
+     * @param  list<string>  $preservedKeys  normalised top-level keys
      */
     private function scrubJsonColumn(
         stdClass $row,
@@ -592,6 +608,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         array $identifiers,
         string $tombstone,
         bool $shouldScrubPatterns,
+        array $preservedKeys = [],
     ): ?string {
         if ($row->{$column} === null) {
             return null;
@@ -604,7 +621,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         }
 
         $isDirty = false;
-        $scrubbed = $this->scrubValue($decoded, $personalKeys, $identifiers, $tombstone, $shouldScrubPatterns, $isDirty);
+        $scrubbed = $this->scrubValue($decoded, $personalKeys, $identifiers, $tombstone, $shouldScrubPatterns, $isDirty, $preservedKeys);
 
         if (! $isDirty) {
             return null;
@@ -698,6 +715,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
     /**
      * @param  list<string>  $personalKeys
      * @param  list<string>  $identifiers
+     * @param  list<string>  $preservedKeys  normalised keys of the root JSON object only
      */
     private function scrubValue(
         mixed $value,
@@ -706,6 +724,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         string $tombstone,
         bool $shouldScrubPatterns,
         bool &$isDirty,
+        array $preservedKeys = [],
     ): mixed {
         if (is_string($value)) {
             $scrubbed = $this->scrubText($value, $identifiers, $tombstone, $shouldScrubPatterns);
@@ -733,6 +752,12 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
             // get_object_vars yields int keys for {"42":…}; cast for comparisons.
             foreach (get_object_vars($value) as $key => $nestedValue) {
                 $keyName = is_string($key) ? $key : (string) $key;
+
+                if (in_array(SecretAttributeFloorService::normalise($keyName), $preservedKeys, true)) {
+                    $scrubbed->{$keyName} = $nestedValue;
+
+                    continue;
+                }
 
                 // Drop only map entries keyed by a full identity id (UUID). Never
                 // delete structural keys that happen to equal a username ("old").
