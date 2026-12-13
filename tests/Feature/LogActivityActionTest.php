@@ -95,6 +95,44 @@ it('A1: redacts property secrets by key and value before saving or buffering', f
         ]);
 })->with(['stored directly' => false, 'buffered' => true]);
 
+it('A1: keeps numeric, boolean and null property metadata under credential-related keys', function (): void {
+    config()->set('activitylog.buffer.enabled', false);
+
+    activity()->withProperties([
+        'revoked_access_token_count' => 12,
+        'revoked_refresh_token_count' => 0,
+        'revoked_authorization_code_count' => 7,
+        'context' => [
+            'session_duration' => 1.5,
+            'credential_revoked' => true,
+            'token_present' => false,
+            'authorization_id' => null,
+            'token_id' => 'example-identifier',
+            'session_id' => 'example-session',
+            'credential_label' => 'example-label',
+            'credential_values' => ['example'],
+            'authorization_header' => 'example-header',
+            'otp' => 123456,
+        ],
+    ])->log('Member credentials revoked');
+
+    $stored = Activity::query()->sole();
+    $context = $stored->properties->get('context');
+    expect($stored->properties->get('revoked_access_token_count'))->toBe(12)
+        ->and($stored->properties->get('revoked_refresh_token_count'))->toBe(0)
+        ->and($stored->properties->get('revoked_authorization_code_count'))->toBe(7)
+        ->and($context['session_duration'])->toBe(1.5)
+        ->and($context['credential_revoked'])->toBeTrue()
+        ->and($context['token_present'])->toBeFalse()
+        ->and($context['authorization_id'])->toBeNull()
+        ->and($context['token_id'])->toBe('[redacted]')
+        ->and($context['session_id'])->toBe('[redacted]')
+        ->and($context['credential_label'])->toBe('[redacted]')
+        ->and($context['credential_values'])->toBe('[redacted]')
+        ->and($context['authorization_header'])->toBe('[redacted]')
+        ->and($context['otp'])->toBe('[redacted]');
+});
+
 it('clears the reserved columns a caller set through tap() (issue #34)', function (bool $isBuffered): void {
     config()->set('activitylog.buffer.enabled', $isBuffered);
 

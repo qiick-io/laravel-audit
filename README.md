@@ -142,7 +142,10 @@ relations already loaded on the model, never call a model method, and stay as
 written for a secret or a non-scalar value.
 
 The write path also applies the floor to caller-supplied `properties` before
-adding server attribution. Credential-shaped strings, including compact JWTs,
+adding server attribution. A key containing a secret name part can still hold
+a number, boolean or null. Strings such as a `token_id` or `token_name` are
+redacted by that rule. Exact floor names such as `otp` redact every value.
+Credential-shaped strings, including compact JWTs,
 Bearer and Basic credentials, `whsec_` secrets, PEM private keys and URLs
 with passwords, are redacted even under ordinary keys. Callers must still
 keep arbitrary secrets out of descriptions and other log inputs.

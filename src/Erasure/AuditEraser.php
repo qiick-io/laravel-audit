@@ -144,7 +144,7 @@ final class AuditEraser
     private function releaseUnrecordedDigests(ConnectionInterface $connection, Activity $activityModel, Carbon $startedAt, ?string $organisationId): void
     {
         $rows = $connection->table($activityModel->getTable())
-            ->where('anonymised_at', '>=', $activityModel->fromDateTime($startedAt))->whereNotNull('personal_salt')
+            ->where('anonymised_at', '>=', $activityModel->fromDateTime($startedAt))
             ->when($organisationId !== null, fn (Builder $query) => $query->where('organisation_id', $organisationId))
             ->orderBy('id')->get(['id', 'public_id']);
         /** @var list<string> $publicIds public_id is a non-null uuid column */

@@ -31,9 +31,9 @@ the [pre-RC erasure decision](docs/decisions/2026-12-13-erasure-request-context-
 Preserve any populated audit store that must be retained and plan its
 transition separately. Avoid re-sealing historical evidence in place or
 signing existing erased rows as if the digest had been captured at erasure.
-If you supply a replacement anonymiser, record a fresh proof in the erasure
-transaction whenever it updates a row whose salt is already gone. The
-package eraser records the proof itself when it releases the salt.
+If you supply a replacement anonymiser, stamp `anonymised_at` on every row
+the run scrubs. The package eraser records a proof even if an earlier run
+already removed the row's salt.
 
 Before the first seal, configure the signing key and run `audit:check`.
 The [verification runbook](docs/runbooks/audit-verification.md#key-rotation)
@@ -159,8 +159,8 @@ writes to the adopted table.
   break and warns about unsealed rows older than 65 minutes. The
   newest five to 65 minutes of rows are not yet sealed.
 - Erasure adds one `audit` / `anonymised` row per 1,000 scrubbed rows to the
-  instance chain. These records survive pruning and carry only public audit
-  row IDs.
+  instance chain. These records survive pruning and carry public audit row
+  IDs with their post-scrub digests.
 - A product anonymiser (`AuditAnonymiserContract`) must leave rows under legal
   hold unchanged: `AuditEraser` now rolls the erasure back with a
   `LogicException` when a held row changed. Rows it scrubs must get

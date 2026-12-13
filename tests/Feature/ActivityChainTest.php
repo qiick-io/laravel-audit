@@ -537,10 +537,12 @@ it('schedules the seal hourly on one server unless the product turns it off', fu
 })->with([true, false]);
 
 /** A product anonymiser that knows nothing about holds or the chain: it scrubs every row in scope. */
-function bindCarelessAnonymiser(): void
+function bindCarelessAnonymiser(string $description = 'scrubbed'): void
 {
-    app()->instance(AuditAnonymiserContract::class, new class implements AuditAnonymiserContract
+    app()->instance(AuditAnonymiserContract::class, new class($description) implements AuditAnonymiserContract
     {
+        public function __construct(private readonly string $description) {}
+
         public function anonymise(ErasureSubjectData $subject): AnonymisationReportData
         {
             return new AnonymisationReportData(0);
@@ -549,7 +551,8 @@ function bindCarelessAnonymiser(): void
         public function anonymiseForErasure(Activity $activityModel, ErasureSubjectData $subject, array $publicIds, ?string $organisationId, string $mode, bool $isDryRun): ErasureReport
         {
             if (! $isDryRun) {
-                DB::table('activity_log')->update(['description' => 'scrubbed', 'anonymised_at' => now('UTC')]);
+                DB::table('activity_log')->where('is_erasure_record', false)
+                    ->update(['description' => $this->description, 'anonymised_at' => now('UTC')]);
             }
 
             return new ErasureReport('qiick/laravel-audit', $mode, $isDryRun, []);
@@ -584,6 +587,24 @@ it('deletes the salt and records the erasure of rows a product anonymiser scrubb
     expect(DB::table('activity_log')->where('description', 'scrubbed')->whereNotNull('personal_salt')->exists())->toBeFalse()
         ->and(DB::table('activity_log')->where('log_name', 'audit')->where('event', 'anonymised')->count())->toBe(1)
         ->and(verifyChains())->toMatchArray(['exit' => 0]);
+});
+
+it('records a fresh proof when a product anonymiser scrubs an already erased row', function (): void {
+    $rowId = chainRow(ORGANISATION_A);
+    sealChains();
+    bindCarelessAnonymiser();
+    app(AuditEraser::class)->erase('420000', (string) Str::uuid7(), AuditEraser::ANONYMISE);
+
+    $this->travel(6)->minutes();
+    sealChains();
+    bindCarelessAnonymiser('scrubbed again');
+    app(AuditEraser::class)->erase('420001', (string) Str::uuid7(), AuditEraser::ANONYMISE);
+
+    $row = DB::table('activity_log')->where('id', $rowId)->sole();
+    expect($row->description)->toBe('scrubbed again')
+        ->and($row->personal_salt)->toBeNull()
+        ->and(DB::table('activity_log')->where('is_erasure_record', true)->count())->toBe(2)
+        ->and(verifyChains()['exit'])->toBe(0);
 });
 
 it('seals a late commit after the existing head and verifies the chain in seal order (P3)', function (): void {

@@ -185,10 +185,10 @@ final class SecretAttributeFloorService
     /**
      * @param  list<string>  $keys
      */
-    public function namesAFloorKey(array $keys, ?string $castType = null): bool
+    public function namesAFloorKey(array $keys, bool $shouldMatchNameParts = true): bool
     {
         foreach ($keys as $key) {
-            if ($this->isFloorName($key, $castType)) {
+            if ($this->isFloorName($key, shouldMatchNameParts: $shouldMatchNameParts)) {
                 return true;
             }
         }
@@ -238,7 +238,7 @@ final class SecretAttributeFloorService
      */
     public function redactProperties(array $properties): array
     {
-        return $this->redactChangePaths($properties, null);
+        return $this->redactChangePaths($properties, null, shouldKeepScalarMetadata: true);
     }
 
     /** Detect a credential even when its surrounding key or text is harmless. */
@@ -265,34 +265,36 @@ final class SecretAttributeFloorService
         return false;
     }
 
-    /** A literal property key can also be the name of a flattened path. */
-    private function isPropertySecret(string $key, mixed $value): bool
+    /** Preserve numeric and flag metadata while protecting exact keys and structured credentials. */
+    private function isPropertySecret(string $key, mixed $value, bool $shouldKeepScalarMetadata): bool
     {
-        $type = is_bool($value) ? 'boolean' : null;
+        $shouldMatchNameParts = $shouldKeepScalarMetadata
+            ? $value !== null && (! is_scalar($value) || is_string($value))
+            : ! is_bool($value);
 
-        return $this->isFloorName($key, $type) || $this->namesAFloorKey(explode('.', str_replace('->', '.', $key)), $type);
+        return $this->namesAFloorKey([$key, ...explode('.', str_replace('->', '.', $key))], $shouldMatchNameParts);
     }
 
     /**
      * @param  array<array-key, mixed>  $valuesByPath
      * @return array<array-key, mixed>
      */
-    private function redactChangePaths(array $valuesByPath, mixed $subject): array
+    private function redactChangePaths(array $valuesByPath, mixed $subject, bool $shouldKeepScalarMetadata = false): array
     {
         $redactedSection = [];
 
         foreach ($valuesByPath as $attributePath => $value) {
             $isSecret = is_string($attributePath) && ($subject instanceof Model
                 ? $this->isSecret($subject, $attributePath)
-                : $this->isPropertySecret($attributePath, $value));
+                : $this->isPropertySecret($attributePath, $value, $shouldKeepScalarMetadata));
 
-            $redactedSection[$attributePath] = $isSecret ? self::REDACTED : $this->redactNestedKeys($value);
+            $redactedSection[$attributePath] = $isSecret ? self::REDACTED : $this->redactNestedKeys($value, $shouldKeepScalarMetadata);
         }
 
         return $redactedSection;
     }
 
-    private function redactNestedKeys(mixed $value): mixed
+    private function redactNestedKeys(mixed $value, bool $shouldKeepScalarMetadata = false): mixed
     {
         // Collections, array objects and value objects reach the log as their
         // JSON form, so they are redacted in that form.
@@ -307,9 +309,9 @@ final class SecretAttributeFloorService
         $redactedValue = [];
 
         foreach ($value as $key => $nestedValue) {
-            $redactedValue[$key] = is_string($key) && $this->isPropertySecret($key, $nestedValue)
+            $redactedValue[$key] = is_string($key) && $this->isPropertySecret($key, $nestedValue, $shouldKeepScalarMetadata)
                 ? self::REDACTED
-                : $this->redactNestedKeys($nestedValue);
+                : $this->redactNestedKeys($nestedValue, $shouldKeepScalarMetadata);
         }
 
         return $redactedValue;
@@ -321,7 +323,7 @@ final class SecretAttributeFloorService
      * count (`two_factor_confirmed_at` records who enabled it, and its value
      * is a time, not a secret).
      */
-    private function isFloorName(string $name, ?string $castType = null): bool
+    private function isFloorName(string $name, ?string $castType = null, bool $shouldMatchNameParts = true): bool
     {
         $normalisedName = self::normalise($name);
 
@@ -329,7 +331,7 @@ final class SecretAttributeFloorService
             return true;
         }
 
-        if (self::holdsNoSecret($name, $castType)) {
+        if (! $shouldMatchNameParts || self::holdsNoSecret($name, $castType)) {
             return false;
         }
 
