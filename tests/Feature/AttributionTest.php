@@ -97,6 +97,15 @@ it('truncates the user agent to audit.user_agent_max_length characters', functio
     expect(loggedProperties()['user_agent'])->toBe('é'.str_repeat('a', 9));
 });
 
+it('A1: redacts a credential in the user agent before truncating it', function (): void {
+    config()->set('audit.user_agent_max_length', 10);
+    registerLoggingRoute(fn () => activity()->log('request with credential-shaped user agent'));
+
+    $this->withHeader('User-Agent', 'Browser/1.0 Bearer sample-credential')->post('/audit-test')->assertNoContent();
+
+    expect(loggedProperties()['user_agent'])->toBe('[redacted]');
+});
+
 it('cuts the user agent at 512 characters by default', function (): void {
     registerLoggingRoute(fn () => activity()->log('long agent'));
 

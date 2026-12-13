@@ -21,6 +21,8 @@ post-scrub fields for each affected public row UUID, using the audit signing
 key in keyed mode. `audit:verify` checks the digest from the latest
 authenticated erasure record for that row. This supports a later erasure by
 another person on the same row without preserving discarded data.
+The proof authenticates its own database ID so changing proof order cannot
+make an older state valid again.
 
 The [reference schema](../reference-schema.md#hash-chain) defines the byte
 format and its limits. UUID-only beta proofs lack a digest of what erasure

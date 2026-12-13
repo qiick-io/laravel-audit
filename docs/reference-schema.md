@@ -123,9 +123,11 @@ other. `Qiick\Audit\Services\ActivityChainService` implements it.
     `subject_morph_uuid`, `causer_morph_uuid`, `api_key_id`,
     `api_key_created_by`, `attribute_changes`, `properties`, `request_id`,
     `trace_id`. On erasure records, prepend `erasure-record:v1`, a newline,
-    the record’s public UUID and another newline to the salted payload.
-    Canonicalise that record’s `properties` by decoding and re-encoding JSON
-    so database whitespace changes preserve the proof.
+    the record’s public UUID and another newline to the salted payload. The
+    record's database `id` is the first field after the salt and authenticates
+    its order among proofs. Preserve those IDs in backups and migrations.
+    Canonicalise the record’s `properties` by decoding and re-encoding JSON so
+    database whitespace changes preserve the proof.
   - `content_hash` hashes the stored `previous_hash` (empty for the first
     row) followed by a newline and these fields in order: `public_id`,
     `log_name`, `event`, `subject_type`, `causer_type`, `organisation_id`,
@@ -143,7 +145,7 @@ other. `Qiick\Audit\Services\ActivityChainService` implements it.
   newline and the canonical fields `public_id` followed by the personal
   fields in the order above, read back from storage after scrubbing. The
   newest authenticated record for a row supplies its expected digest. The
-  recorder authenticates the record with `erasure-record:v1` at insert,
+  recorder authenticates the record with `erasure-record:v1` before committing it,
   so verification can trust it before the next seal. Sealing skips records
   without valid proofs, warns, and continues linking later eligible rows.
   Verification reports an invalid proof as a break even while it remains

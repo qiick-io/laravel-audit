@@ -347,28 +347,32 @@ final class ActivityChainService
 
         $hashes = ActivityHashService::fromConfig($config);
 
-        foreach (array_chunk($anonymisedPublicIds, self::ERASED_ROWS_PER_RECORD) as $publicIds) {
-            $rows = $connection->table($table)->useWritePdo()->whereIn('public_id', $publicIds)->orderBy('id')->get();
-            $erasedRows = $rows->map(fn (stdClass $row): array => [
-                self::text($row->public_id), $hashes->hash(self::erasedRowPayload($row)),
-            ])->all();
-            $record = [
-                'personal_salt' => bin2hex(random_bytes(16)),
-                'public_id' => Str::uuid7()->toString(),
-                'log_name' => self::ERASURE_LOG_NAME,
-                'event' => self::ERASURE_EVENT,
-                'description' => 'Activity rows anonymised',
-                'properties' => json_encode([self::ERASED_ROWS_PROPERTY => $erasedRows], JSON_THROW_ON_ERROR),
-                'schema_version' => Activity::currentSchemaVersion(),
-                'is_erasure_record' => true,
-                'retain_until' => $activityModel->fromDateTime($retainUntil),
-                'created_at' => $activityModel->fromDateTime($now),
-                'updated_at' => $activityModel->fromDateTime($now),
-            ];
-            // Authenticate this proof immediately, before the next hourly seal.
-            $record['personal_digest'] = $hashes->hash(self::personalPayload((object) $record));
-            $connection->table($table)->insert($record);
-        }
+        $connection->transaction(function () use ($activityModel, $connection, $table, $hashes, $now, $retainUntil, $anonymisedPublicIds): void {
+            foreach (array_chunk($anonymisedPublicIds, self::ERASED_ROWS_PER_RECORD) as $publicIds) {
+                $rows = $connection->table($table)->useWritePdo()->whereIn('public_id', $publicIds)->orderBy('id')->get();
+                $erasedRows = $rows->map(fn (stdClass $row): array => [
+                    self::text($row->public_id), $hashes->hash(self::erasedRowPayload($row)),
+                ])->all();
+                $record = [
+                    'personal_salt' => bin2hex(random_bytes(16)),
+                    'public_id' => Str::uuid7()->toString(),
+                    'log_name' => self::ERASURE_LOG_NAME,
+                    'event' => self::ERASURE_EVENT,
+                    'description' => 'Activity rows anonymised',
+                    'properties' => json_encode([self::ERASED_ROWS_PROPERTY => $erasedRows], JSON_THROW_ON_ERROR),
+                    'schema_version' => Activity::currentSchemaVersion(),
+                    'is_erasure_record' => true,
+                    'retain_until' => $activityModel->fromDateTime($retainUntil),
+                    'created_at' => $activityModel->fromDateTime($now),
+                    'updated_at' => $activityModel->fromDateTime($now),
+                ];
+                // Authenticate the database-assigned order before any verifier or seal can read the proof.
+                $record['id'] = $connection->table($table)->insertGetId($record);
+                $connection->table($table)->where('id', $record['id'])->update([
+                    'personal_digest' => $hashes->hash(self::personalPayload((object) $record)),
+                ]);
+            }
+        });
     }
 
     /**
@@ -439,7 +443,7 @@ final class ActivityChainService
     private static function personalPayload(stdClass $row): string
     {
         if ($row->is_erasure_record) {
-            // Separate erasure proofs from ordinary personal digests and bind them to the row UUID.
+            // Bind the proof to both its UUID and the database id that orders it against earlier proofs.
             // Database engines can rewrite JSON whitespace between the insert and the seal.
             $canonicalRecord = clone $row;
             $canonicalRecord->properties = json_encode(json_decode(self::text($row->properties)), JSON_THROW_ON_ERROR);
@@ -448,7 +452,7 @@ final class ActivityChainService
                 "erasure-record:v1\n%s\n%s\n%s",
                 self::text($row->public_id),
                 self::text($row->personal_salt),
-                self::payload($canonicalRecord, self::personalColumns()),
+                self::payload($canonicalRecord, ['id', ...self::personalColumns()]),
             );
         }
 

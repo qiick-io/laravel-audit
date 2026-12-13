@@ -282,6 +282,15 @@ it('verifies the latest erasure proof when two people erase data on the same row
 
     $row->update(['attribute_changes' => $beforeSecondErasure]);
     expect(verifyChains()['output'])->toContain('retained evidence changed after erasure');
+
+    $proofs = DB::table('activity_log')->where('is_erasure_record', true);
+    $olderProofId = (clone $proofs)->min('id');
+    $afterNewerProof = (int) (clone $proofs)->max('id') + 1;
+    $proofs->where('id', $olderProofId)->update(['id' => $afterNewerProof]);
+
+    $result = verifyChains();
+    expect($result['exit'])->toBe(1)
+        ->and($result['output'])->toContain('unauthenticated audit erasure record', 'retained evidence changed after erasure');
 });
 
 it('seals healthy chains and names each chain whose head failed verification', function (): void {
@@ -451,6 +460,7 @@ it('writes the erasure record as a current, held row of the instance chain', fun
     $personalFields['properties'] = json_encode($expectedEvidence, JSON_THROW_ON_ERROR);
     $payload = implode("\n", [
         'erasure-record:v1', $record->public_id, $record->personal_salt,
+        expectedPayloadLine('id', (string) $record->id),
         ...array_map(expectedPayloadLine(...), array_keys($personalFields), array_values($personalFields)),
     ]);
     expect($record->personal_salt)->toHaveLength(32)
