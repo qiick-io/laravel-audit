@@ -15,13 +15,15 @@ PHPStan at `max` and the existing CI checks cover PHP. CodeQL covers GitHub Acti
 > **Pre-release.** `1.0.0-rc.1` is for testing in qiick products before
 > `1.0.0`.
 
-Shared audit log for qiick Laravel products, on top of
-[`spatie/laravel-activitylog`](https://github.com/spatie/laravel-activitylog) v5:
-the common `activity_log` table (string morph ids, `public_id`, an optional
-`organisation_id`), a logging trait with a secret floor, server-side
-attribution (who acted, through which credential), a GDPR anonymisation
-contract and a two-floor retention purge. Product audit tables stay in the
-products.
+Shared audit log for qiick Laravel products: the activity_log table, a secret-safe logging trait, server-side attribution, GDPR anonymisation and two-floor retention.
+
+## What it is / who it is for / not for
+
+**What it is.** A shared `activity_log` on top of [`spatie/laravel-activitylog`](https://github.com/spatie/laravel-activitylog) v5, with string morph ids, `public_id`, optional `organisation_id`, a secret-safe logging trait, server-side attribution, a GDPR anonymisation contract and a two-floor retention purge.
+
+**Who it is for.** qiick Laravel 12–13 products that need one audit log, one attribution model and one erasure/retention contract.
+
+**Who it is not for.** Not an audit UI. Product-specific audit tables stay in the products. It is not a replacement for application logs (`Log::`), and it is not a drop-in for apps that only want Spatie's logger without fleet attribution, redaction or purge.
 
 Part of the qiick fleet. Binding design:
 `projects/qiick/packages/laravel-audit-design.md` in the knowledge base

@@ -1,0 +1,26 @@
+# qiick/laravel-audit
+
+> Shared audit log for qiick Laravel products: the activity_log table, a secret-safe logging trait, server-side attribution, GDPR anonymisation and two-floor retention.
+
+Base URL: https://github.com/qiick-io/laravel-audit/blob/develop/
+
+## Start here
+
+- [README](README.md): install, configuration, schema and `audit:check`
+- [Docs index](docs/README.md): tutorials, how-to, reference and explanation
+- [Public API](docs/public-api.md): the `@api` surface and the deprecation policy
+- [Upgrade guide](UPGRADING.md): moving from a beta or an adopted table
+- [Security checklist](docs/security-checklist.md): properties mapped to tests
+
+## Reference
+
+- [Reference schema](docs/reference-schema.md): tables and columns
+- [Dependencies](docs/dependencies.md): Composer `require` register
+- [Standards traceability](docs/standards-traceability.md): fleet standards this package meets
+- [Audit verification runbook](docs/runbooks/audit-verification.md): how to verify a live log
+- [Changelog](CHANGELOG.md): released and unreleased changes
+
+## Agents
+
+- [AGENTS.md](AGENTS.md): hard rules for agents and contributors
+- [Package agent notes](docs/agents/laravel-audit.md): audit-specific constraints
