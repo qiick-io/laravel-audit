@@ -60,6 +60,17 @@ anonymiser binds the one contract, which declares `anonymise()`,
 Adding a method to a contract implemented by products is a breaking change and
 requires a major version.
 
+## Product test fakes
+
+- `Qiick\Audit\Testing\FakeAuditActorResolver` (class)
+- `Qiick\Audit\Testing\FakeAuditAnonymiser` (class)
+- `Qiick\Audit\Testing\FakeOrganisationResolver` (class)
+
+Bind a fake to its contract in the test container. Supply an actor or a
+nullable organisation ID to the resolver fakes. The organisation fake records
+the subject and causer in `calls`. The anonymiser accepts a direct row count,
+fleet erasure store counts and raw export rows. Its default results are empty.
+
 ## Config keys
 
 Every key sits in `config/audit.php`, which documents each one:

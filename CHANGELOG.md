@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Public test fakes for the actor resolver, organisation resolver and audit
+  anonymiser in `Qiick\Audit\Testing`.
 - Pre-1.0 schema headroom on `activity_log` (decision
   `docs/decisions/2026-12-01-schema-headroom.md`), so these features need no
   ALTER on the table frozen at the first RC:
