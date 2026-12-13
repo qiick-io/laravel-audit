@@ -1,19 +1,192 @@
 # Upgrading
 
-This package is **pre-release** (`0.x`). Breaking changes are allowed between
-minor versions while the major is `0`, and each break is recorded here before a
-tagged release.
+This guide covers the pre-release sequence and the transition to the first
+release candidate. See the [changelog](./CHANGELOG.md) for all changes.
+
+## From 0.1.0-beta.2 to 1.0.0-rc.1
+
+The RC folds schema changes into the original create migration. Laravel
+records migration file names, so `php artisan migrate` will skip a create
+migration that ran on a beta. The following reset is only for a database
+whose entire contents are disposable.
+
+1. Verify the application's configured connection and database. Confirm that
+   every table on that connection is disposable.
+2. Install `qiick/laravel-audit:1.0.0-rc.1`, apply the configuration changes
+   below, and run `php artisan migrate:fresh --seed`. This drops **every**
+   table on the selected connection.
+3. Run `php artisan audit:check` before serving traffic. It checks the live
+   columns, widths and indexes and verifies the format of stored hashes.
+
+Keep any beta store that contains records you need. The beta reset does not
+provide an in-place upgrade for that store. For a table the product owns,
+follow the [adopted-table instructions](#adopted-tables-externa-1x).
+
+### Transition to keyed audit chains
+
+The package now signs new chains and erasure proofs with HMAC by default.
+The existing hash columns have room for the format, so this change adds no
+migration. Existing unkeyed sealed rows do not pass keyed verification.
+Reset a disposable beta database using the steps above before deploying
+keyed mode. UUID-only beta erasure records cannot verify the retained data on
+erased rows. New evidence includes a digest per scrubbed row, as explained in
+the [pre-RC erasure decision](docs/decisions/2026-12-13-erasure-request-context-and-chain-evidence.md).
+Preserve any populated audit store that must be retained and plan its
+transition separately. Avoid re-sealing historical evidence in place or
+signing existing erased rows as if the digest had been captured at erasure.
+If you supply a replacement anonymiser, stamp `anonymised_at` on every row
+the run scrubs. The package eraser records a proof even if an earlier run
+already removed the row's salt.
+
+Before the first seal, configure the signing key and run `audit:check`.
+The [verification runbook](docs/runbooks/audit-verification.md#key-rotation)
+explains how to keep evidence verifiable when keys rotate.
+If you published the beta configuration, copy the new parsing of
+`AUDIT_CHAIN_PREVIOUS_KEYS` so a blank value resolves to an empty list.
+
+### Schema changes in the release candidate
+
+The `create_` migration changed in place. The [reference schema](docs/reference-schema.md)
+records all columns and indexes. This includes 255-character tagged hashes,
+64-character salt capacity, unique positions within a chain, indexed
+ownership UUIDs, and an erasure marker. Fresh package writes use schema
+version 2. Run the beta reset above for a disposable database.
+
+Use the activity `public_id` in links and route parameters. The package uses
+it for implicit route binding. The package migration names the morph indexes
+`activity_log_subject` and `activity_log_causer`. Composer declares `ext-intl`,
+`ext-mbstring` and `composer-runtime-api` explicitly.
+
+Erasure now keeps the IP address and user agent on rows caused by another
+actor. A row without a causer can still carry the erased person's context,
+so erasure continues to scrub it. These rules apply to future erasure runs.
+See the [ownership decision](docs/decisions/2026-12-13-erasure-request-context-and-chain-evidence.md).
+
+The logging action supplies `created_at` and `updated_at` in UTC. Remove
+`createdAt()` and timestamp overrides from package logging calls. Existing
+products may continue to use UTC or configure a local application time zone.
+Listeners for `ActivityAnonymisedEvent` receive its `rows` count and should
+remove any reads of the previous beta `$refs` property.
+
+### Beta name → 1.0 name
+
+The 29/11 aliases and wrapper names are gone. Update imports, type hints,
+`instanceof` checks, container bindings and model traits:
+
+| Removed beta name | Use instead |
+| --- | --- |
+| `Qiick\Audit\Contracts\AnonymisationReport` | `Qiick\Audit\Data\AnonymisationReportData` |
+| `Qiick\Audit\Contracts\AuditActor` | `Qiick\Audit\Data\AuditActorData` |
+| `Qiick\Audit\Contracts\ErasureSubject` | `Qiick\Audit\Data\ErasureSubjectData` |
+| `Qiick\Audit\Contracts\MorphRef` | `Qiick\Audit\Data\MorphReferenceData` |
+| `Qiick\Audit\Contracts\AuditActorResolver` | `Qiick\Audit\Contracts\AuditActorResolverContract` |
+| `Qiick\Audit\Contracts\OrganisationResolver` | `Qiick\Audit\Contracts\OrganisationResolverContract` |
+| `Qiick\Audit\Contracts\FleetAuditAnonymiserContract` | `Qiick\Audit\Contracts\AuditAnonymiserContract` |
+| `Qiick\Audit\Contracts\AuditAnonymiser` | `Qiick\Audit\Contracts\AuditAnonymiserContract` |
+| `Qiick\Audit\Support\ActivityAttributor` | `Qiick\Audit\Services\ActivityAttributionService` |
+| `Qiick\Audit\Support\ActivityLogger` | `Qiick\Audit\Services\ActivityLoggerService` |
+| `Qiick\Audit\Support\AuditCommitService` | `Qiick\Audit\Services\AuditCommitService` |
+| `Qiick\Audit\Support\RetentionPurger` | `Qiick\Audit\Services\RetentionPurgeService` |
+| `Qiick\Audit\Support\SecretAttributeFloor` | `Qiick\Audit\Services\SecretAttributeFloorService` |
+| `Qiick\Audit\Concerns\CausesActivity` | `Qiick\Audit\Concerns\CausesActivityTrait` |
+| `Qiick\Audit\Concerns\HasActivity` | `Qiick\Audit\Concerns\HasActivityTrait` |
+| `Qiick\Audit\Concerns\LogsActivity` | `Qiick\Audit\Concerns\LogsActivityTrait` |
+
+`AuditAnonymiserContract` is now the one anonymiser contract: it declares
+`anonymise()`, `anonymiseForErasure()` and `ownedRowsForExport()`, the read-only
+selection the exporter shares with erasure. A product replacement written
+against the old direct-only interface must implement all three. Add a method to
+a product-implemented contract only in a major version: every product that
+implements it must change with it.
+
+`audit.user_agent_max` is renamed `audit.user_agent_max_length` in a published
+`config/audit.php`; boot stops while the old key is present. `aliases.php` is
+deleted and Composer no longer loads it.
+
+### `audit:purge` is now `audit:prune`
+
+The retention command takes the fleet `prune` verb. No alias ships, so
+`php artisan audit:purge` fails with "command not defined". The package
+schedule switches by itself; update any cron entry, deploy script or
+`$schedule->command('audit:purge')` in the product (only needed when
+`audit.prune.schedule` is false), and imports of
+`Qiick\Audit\Console\Commands\PurgeActivityLogCommand`, now
+`PruneActivityLogCommand`. The `--dry-run` option and the output are
+unchanged.
+
+The config block is renamed with it: in a published `config/audit.php`,
+rename `'purge' => [...]` to `'prune' => [...]` (`audit.purge.schedule` →
+`audit.prune.schedule`, `audit.purge.time` → `audit.prune.time`,
+`audit.purge.chunk_size` → `audit.prune.chunk_size`). No alias ships: boot
+stops with "audit.purge was renamed to audit.prune" while the old block is
+present, so a product that had turned the package schedule off cannot end up
+with a second, package-scheduled prune.
+
+### `AUDIT_MIGRATIONS_LOAD`
+
+`audit.migrations.load` now reads `AUDIT_MIGRATIONS_LOAD` (default `true`). A
+published `config/audit.php` keeps its literal; replace it with
+`env('AUDIT_MIGRATIONS_LOAD', true)` to switch it per environment. A value that
+is not a boolean still stops the boot.
+
+### Adopted tables (externa 1.x)
+
+For a table the product owns (`audit.migrations.load` false), add the
+columns and indexes in the [reference schema](docs/reference-schema.md)
+through the product’s own additive migration. Keep historical rows in their
+original `schema_version` 0 or 1. Confirm that the generated `chain_partition`
+works with the product’s schema and that configured morph column names will
+remain stable after sealing. Run `php artisan audit:check` before sending
+writes to the adopted table.
+
+### New in the RC
+
+- `Qiick\Audit\Export\AuditExporter` exposes the GDPR Art. 15 / 20 export of
+  the same store erasure selects, read-only, with the same JSON shape described
+  in `docs/public-api.md`.
+- `audit:prune --dry-run` previews both retention passes without deleting rows.
+- `AuditActorData` takes `actorPrincipalPublicId` and `ownerPrincipalPublicId`
+  (optional, public UUIDs); the attributor writes them to the new principal
+  columns. Export and erasure find a person's rows through them, and the
+  erasure report gains `cleartext:activity_log.actor_principal_public_id` and
+  `cleartext:activity_log.owner_principal_public_id` counts. An export row
+  gains `actor_principal_public_id`, `owner_principal_public_id`, `chain_key`
+  and `retain_until`.
+- Legal hold: set `retain_until` on stored rows to keep them from the prune
+  and from erasure until that instant (UTC), and check the affected-row
+  count: a prune that won the race leaves it short. See
+  `docs/reference-schema.md`.
+- Hash chain: `audit:seal` is scheduled hourly (`audit.chain.schedule`, on
+  one server); rows written before the upgrade are sealed by its first run.
+  Run `audit:verify --json` from monitoring. It exits non-zero on a chain
+  break and warns about unsealed rows older than 65 minutes. The
+  newest five to 65 minutes of rows are not yet sealed.
+- Erasure adds one `audit` / `anonymised` row per 1,000 scrubbed rows to the
+  instance chain. These records survive pruning and carry public audit row
+  IDs with their post-scrub digests.
+- A product anonymiser (`AuditAnonymiserContract`) must leave rows under legal
+  hold unchanged: `AuditEraser` now rolls the erasure back with a
+  `LogicException` when a held row changed. Rows it scrubs must get
+  `anonymised_at`; the eraser deletes their personal salt and records them in
+  the chain. A direct `anonymise()` replacement must do both itself.
+- Delegated rows: export and erasure give a row with an
+  `owner_principal_public_id` to that owner only, never to another owner of
+  the same acting agent.
+- `CleanActivityLogAction::execute()` is final. A product subclass that
+  overrode it must drop the override: the floors and the legal hold apply to
+  every clean.
 
 ## From 0.1.0-beta.1 to 0.1.0-beta.2
 
-No schema change: the `activity_log` migration is unchanged, so no database
-refresh is needed.
+Beta.2 added nullable `trace_id`, `content_hash`, `previous_hash` and
+`batch_uuid` columns to the original `activity_log` migration. To upgrade
+straight to the RC, follow the [RC upgrade guide](#from-010-beta2-to-100-rc1).
 
 - **Erasure.** `Qiick\Audit\Erasure\AuditEraser` is new: call it from the
   product's erasure orchestrator instead of `AuditAnonymiser::anonymise()`
   (step 7 of "Adopting the package in a product" below), and listen to
   `SubjectErasedEvent` (counts only) for reporting. A product that bound its
-  own `AuditAnonymiser` implements `FleetAuditAnonymiserContract` first.
+  own `AuditAnonymiser` implements `AuditAnonymiserContract` first.
 - **Deploy.** Add `php artisan audit:check` after `migrate`.
 - **Config.** An older published `config/audit.php` keeps working: missing
   nested keys take the package defaults. A `purge`, `migrations` or `columns`
@@ -71,11 +244,14 @@ refresh is needed.
 - `impersonator_id` is a reserved property key: a value a caller puts there
   is now removed.
 
-## Migrations before 1.0.0
+## After the RC
 
-Migrations freeze at the first stable release (`1.0.0`). Until then, schema
-changes are made directly in the package's `create_` migration: an app that
-ran an earlier pre-release schema recreates the table (`migrate:fresh`).
+Starting with `1.0.0-rc.1`, published migrations are immutable. Use new,
+additive migrations and safe backfills for later schema changes. Test the
+upgrade from a populated database of the previous release on SQLite, MySQL,
+MariaDB and PostgreSQL. Verify that every existing row and its stored evidence
+survives and that the previous release can still read and write during the
+upgrade.
 
 ## Adopting the package in a product (pre-release products)
 
@@ -89,9 +265,9 @@ For excubia-app, signaculum-core and instituta-core (design §6.1). externa
    the package fills `activity_model` and `actions.log_activity`. A product
    model or action must extend `Qiick\Audit\Models\Activity` /
    `Qiick\Audit\Actions\LogActivityAction`, or boot fails.
-3. Replace `LogsApplicationActivityTrait` with `Qiick\Audit\Concerns\LogsActivity`,
-   and Spatie's `CausesActivity` / `HasActivity` with the package traits of
-   the same name.
+3. Replace `LogsApplicationActivityTrait` with `Qiick\Audit\Concerns\LogsActivityTrait`,
+   and Spatie's `CausesActivity` / `HasActivity` with the package traits
+   `CausesActivityTrait` / `HasActivityTrait`.
    Per-model `logExcept()` lists of secrets can go: the floor covers
    `encrypted*` / `hashed` casts and `audit.sensitive_attributes`.
 4. Remove the `Activity::beforeLogging` blocks that add `ip`, `user_agent`,
@@ -100,20 +276,27 @@ For excubia-app, signaculum-core and instituta-core (design §6.1). externa
 5. In the API key or OAuth middleware, once the credential is verified, call
    `AuditContext::bindCredential()` with the owner principal as causer and the
    key's public UUID, prefix and creator's public id.
-6. Bind `Qiick\Audit\Contracts\OrganisationResolver` to the product's
+6. Bind `Qiick\Audit\Contracts\OrganisationResolverContract` to the product's
    resolver: the organisation of the current team context, never a user's
    first membership.
 7. Call `Qiick\Audit\Erasure\AuditEraser` from the product orchestrator with
    the snapshot captured before deletion or principal deactivation. The
    eraser joins any transaction on the activity model's connection. Update
    fleet erasure listeners to use the counts-only `SubjectErasedEvent`. If the
-   product replaces `AuditAnonymiser`, its binding must implement
-   `FleetAuditAnonymiserContract` before switching to `AuditEraser`.
-   A legacy-only binding makes fleet calls fail closed before any write or
-   event, including dry runs. Direct `AuditAnonymiser::anonymise()` calls
-   still use that binding.
+   product replaces the anonymiser, its binding must implement
+   `AuditAnonymiserContract`, which declares `anonymise()`,
+   `anonymiseForErasure()` and `ownedRowsForExport()`. Use
+   `Qiick\Audit\Export\AuditExporter` for the Art. 15 / 20 export step of the
+   same orchestrator; it reads only the rows that contract selects. Its wire
+   shape changed before the RC: the store basis stays `observed`, each row has
+   a scalar `basis` (`provided` when the person caused or created it,
+   `observed` otherwise) and a `scope` (`own` for the person's rows,
+   `reference` for rows they only caused or created for somebody else, without
+   the other person's morph ids or values). A person's secret is
+   `{"value":null,"secret":true}` and internal digests and signing material
+   are absent. Update any consumer of the beta export shape.
 8. `activitylog:clean` can be removed from the schedule: the package
-   schedules `audit:purge` daily (365 days, 730 for the security logs `auth`,
+   schedules `audit:prune` daily (365 days, 730 for the security logs `auth`,
    `security`, `access` and `api-keys`). If it
    stays, it goes through the same two floors. Product prune commands that
    delete activity rows (for example after 90 days) must go: no row may leave

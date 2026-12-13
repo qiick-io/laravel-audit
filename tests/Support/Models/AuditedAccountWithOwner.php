@@ -6,13 +6,13 @@ namespace Qiick\Audit\Tests\Support\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
-use Qiick\Audit\Concerns\LogsActivity;
+use Qiick\Audit\Concerns\LogsActivityTrait;
 use Spatie\Activitylog\Support\LogOptions;
 
 /** A model that logs an ordinary attribute of a related model. */
 final class AuditedAccountWithOwner extends Model
 {
-    use LogsActivity;
+    use LogsActivityTrait;
 
     protected $table = 'audited_accounts';
 

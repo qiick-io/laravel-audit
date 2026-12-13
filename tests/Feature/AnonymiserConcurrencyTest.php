@@ -8,9 +8,9 @@ use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
-use Qiick\Audit\Contracts\AuditAnonymiser;
-use Qiick\Audit\Contracts\ErasureSubject;
-use Qiick\Audit\Contracts\MorphRef;
+use Qiick\Audit\Contracts\AuditAnonymiserContract;
+use Qiick\Audit\Data\ErasureSubjectData;
+use Qiick\Audit\Data\MorphReferenceData;
 use Qiick\Audit\Tests\Support\CreatesKeyedRecordTables;
 use Qiick\Audit\Tests\Support\Models\AuthenticatableRecord;
 
@@ -59,7 +59,7 @@ it('never restores a name another erasure scrubbed while both run in separate se
         DB::setDefaultConnection('second_session');
 
         try {
-            app(AuditAnonymiser::class)->anonymise(new ErasureSubject([MorphRef::of($grace)], 'erased-grace', ['Grace Hopper']));
+            app(AuditAnonymiserContract::class)->anonymise(new ErasureSubjectData([MorphReferenceData::of($grace)], 'erased-grace', ['Grace Hopper']));
         } finally {
             DB::setDefaultConnection($defaultConnection);
         }
@@ -93,12 +93,13 @@ it('never restores a name another erasure scrubbed while both run in separate se
         }
     });
 
-    app(AuditAnonymiser::class)->anonymise(new ErasureSubject([MorphRef::of($ada)], 'erased-ada', ['Ada Lovelace']));
+    app(AuditAnonymiserContract::class)->anonymise(new ErasureSubjectData([MorphReferenceData::of($ada)], 'erased-ada', ['Ada Lovelace']));
 
     expect($secondSessionOutcome)->toBe('waited for the lock');
 
     // Grace's erasure is retried after Ada's committed, as a failed job is.
     $eraseGrace();
 
-    expect(DB::table('activity_log')->value('description'))->toBe('erased-ada reset the password of erased-grace');
+    // The first row: the erasures added their records after it.
+    expect(DB::table('activity_log')->orderBy('id')->value('description'))->toBe('erased-ada reset the password of erased-grace');
 });

@@ -9,10 +9,10 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
 use Qiick\Audit\Audit;
 use Qiick\Audit\AuditContext;
-use Qiick\Audit\Contracts\AuditActor;
-use Qiick\Audit\Contracts\AuditAnonymiser;
-use Qiick\Audit\Contracts\ErasureSubject;
-use Qiick\Audit\Contracts\MorphRef;
+use Qiick\Audit\Contracts\AuditAnonymiserContract;
+use Qiick\Audit\Data\AuditActorData;
+use Qiick\Audit\Data\ErasureSubjectData;
+use Qiick\Audit\Data\MorphReferenceData;
 use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Tests\Support\CreatesKeyedRecordTables;
 use Qiick\Audit\Tests\Support\Models\AuditedIntegerRecord;
@@ -34,7 +34,7 @@ it('attributes a trait-logged change made through an API key request', function 
     $organisationId = (string) Str::uuid7();
 
     Route::post('/projects', function () use ($owner, $organisationId) {
-        AuditContext::bindCredential(new AuditActor($owner, 'api_key', '0193a3b0-7c1d-7000-8000-000000000001', 'qk_ab12', 'usr_creator'));
+        AuditContext::bindCredential(new AuditActorData($owner, 'api_key', '0193a3b0-7c1d-7000-8000-000000000001', 'qk_ab12', 'usr_creator'));
         Context::add('request_id', 'req-1');
 
         activity()->tap(Audit::inOrganisation($organisationId))->log('project exported');
@@ -55,7 +55,7 @@ it('attributes a trait-logged change made through an API key request', function 
     foreach ($rows as $row) {
         expect($row->causer?->is($owner))->toBeTrue()
             ->and($row->request_id)->toBe('req-1')
-            ->and($row->schema_version)->toBe(1)
+            ->and($row->schema_version)->toBe(2)
             ->and($row->getProperty('api_key_id'))->toBe('0193a3b0-7c1d-7000-8000-000000000001')
             ->and($row->getProperty('ip'))->toBe('198.51.100.7')
             ->and($row->getProperty('user_agent'))->toBe('qiick-cli/2.0');
@@ -98,14 +98,15 @@ it('erases a person after logging, keeping the evidence (A7, A8)', function (): 
 
     $rowsBefore = DB::table('activity_log')->count();
 
-    $report = DB::transaction(fn () => app(AuditAnonymiser::class)->anonymise(
-        new ErasureSubject([MorphRef::of($person)], 'erased-1', ['Ada']),
+    $report = DB::transaction(fn () => app(AuditAnonymiserContract::class)->anonymise(
+        new ErasureSubjectData([MorphReferenceData::of($person)], 'erased-1', ['Ada']),
     ));
 
-    $row = Activity::query()->sole();
+    $row = Activity::query()->whereNotNull('causer_type')->sole();
 
     expect($report->rows)->toBe(1)
-        ->and(DB::table('activity_log')->count())->toBe($rowsBefore)
+        // Plus the erasure record of the hash chain.
+        ->and(DB::table('activity_log')->count())->toBe($rowsBefore + 1)
         ->and($row->description)->toBe('erased-1 signed in')
         ->and($row->getProperty('email'))->toBe('erased-1')
         ->and($row->anonymised_at)->not->toBeNull();

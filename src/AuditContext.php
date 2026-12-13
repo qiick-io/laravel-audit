@@ -7,7 +7,7 @@ namespace Qiick\Audit;
 use Illuminate\Container\Container;
 use Illuminate\Http\Request;
 use InvalidArgumentException;
-use Qiick\Audit\Contracts\AuditActor;
+use Qiick\Audit\Data\AuditActorData;
 
 /**
  * The credential the server verified for the current request or job
@@ -25,11 +25,11 @@ use Qiick\Audit\Contracts\AuditActor;
  */
 final class AuditContext
 {
-    private ?AuditActor $credential = null;
+    private ?AuditActorData $credential = null;
 
     private ?Request $httpRequest = null;
 
-    public static function bindCredential(AuditActor $credential): void
+    public static function bindCredential(AuditActorData $credential): void
     {
         if (! $credential->isCredential()) {
             throw new InvalidArgumentException('Only an api_key or oauth_grant credential can be bound.');
@@ -50,7 +50,7 @@ final class AuditContext
         self::instance()->credential = $credential;
     }
 
-    public static function credential(): ?AuditActor
+    public static function credential(): ?AuditActorData
     {
         return self::instance()->credential;
     }

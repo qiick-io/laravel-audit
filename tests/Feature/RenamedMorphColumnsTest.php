@@ -18,7 +18,7 @@ use Spatie\Activitylog\Support\ActivityLogger;
 use Spatie\Activitylog\Support\CauserResolver;
 
 /**
- * Design §6.3: with audit.columns pointing at subject_ref / causer_ref (the
+ * With audit.columns pointing at subject_ref / causer_ref (the
  * externa 1.x shape), the relations, the scopes, the trait relation and
  * Spatie's logger all read and write those columns, never subject_id /
  * causer_id. Spatie's ActivityLogger reads getAttribute('causer_id') to decide

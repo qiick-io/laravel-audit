@@ -8,6 +8,159 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.1] - 2026-12-13
+
+### Upgrade notes
+
+- Follow [the beta.2 upgrade guide](./UPGRADING.md#from-010-beta2-to-100-rc1).
+  Rebuild only a disposable beta database, then run `php artisan audit:check`.
+  Preserve retained audit history and use the adopted-table guidance for a
+  product-owned table.
+- The first RC freezes its published migrations. Later schema changes use
+  new, additive migrations and require a tested upgrade that preserves rows
+  and their evidence.
+
+### Added
+
+- Public test fakes for the actor resolver, organisation resolver and audit
+  anonymiser in `Qiick\Audit\Testing`.
+- Pre-1.0 schema headroom on `activity_log` (decision
+  `docs/decisions/2026-12-01-schema-headroom.md`), so these features need no
+  ALTER on the table frozen at the first RC:
+  - `retain_until`, a per-row legal hold (nullable UTC dateTime, indexed):
+    `audit:prune` and Spatie's clean action skip a held row until the hold
+    has passed, and erasure counts it as kept and leaves it unchanged. A
+    value set at write time is cleared.
+  - `actor_principal_public_id` and `owner_principal_public_id` (nullable
+    uuid, indexed), written from the new `AuditActorData`
+    `actorPrincipalPublicId` / `ownerPrincipalPublicId` for "agent acting on
+    behalf of" and ownership. Export and erasure select a person's rows
+    through these indexes; the erasure report counts the UUIDs kept.
+  - A tamper-evident hash chain per organisation (`chain_key`, null = the
+    instance, index (`chain_key`, `id`)): the hourly `audit:seal` links rows
+    older than five minutes with tagged hashes (`hmac-sha256:v1:<key id>:<hex>` by default,
+    `ActivityHashFormatEnum`), and `audit:verify` walks every chain end to
+    end, exits non-zero on the first break and warns about unsealed rows
+    older than 65 minutes. Personal columns enter through a salted
+    `personal_digest`; erasure deletes the salt and records itself in the
+    chain, so every link stays verifiable after erasure. New config key
+    `audit.chain.schedule`.
+- Settings history: when `qiick/laravel-settings` is installed, its `SettingsChangeRecorderContract` is bound to `SettingsChangeLogService`, which logs every settings write in the `settings` log inside the write transaction (operation, old and new value with secrets masked, natural key, organisation, and the user as subject for a user's setting).
+
+- `blank_line_before_statement` in `pint.json`, so the fleet blank-line rule
+  is enforced by the formatter instead of being left to review.
+- `Qiick\Audit\Export\AuditExporter`, the fleet F37 GDPR Art. 15 / 20 export of
+  the one store the package holds. It selects the same rows as erasure, is
+  read-only, never exposes the internal bigint id and returns JSON-encodable
+  UTC rows. The store basis is `observed`; each row overrides it with a scalar
+  `basis` (`provided` when the person caused or created it, `observed`
+  otherwise). Scope uses the eraser's ownership rule: rows about the person,
+  and rows they caused with no other subject, are `scope: own` with full data,
+  minus another actor's request context (IP address, user agent, credential
+  and impersonator links) and causer id; rows the person only caused for
+  another subject (also through their API key) or whose credential they only
+  created are `scope: reference` with only the type, public id, action and
+  time, never another person's morph ids or values.
+  Secrets the person set are exported as
+  `{"value":null,"secret":true}`; internal digests and signing material are
+  omitted. Package-owned conformance checks cover the store, selection,
+  organisation scope, ownership, secret handling, validation and failure path.
+- `audit:prune --dry-run` previews both retention passes without deleting any
+  row, with the same floors and chunked read as the real run.
+- Indexes on `content_hash`, `previous_hash` and `batch_uuid` for the planned
+  hash-chain and batch lookups, and case-exact NO PAD binary collations on
+  MySQL 8 and MariaDB, with a per-engine schema test. The internal `id` is
+  documented as the tie-breaker for cursor pagination.
+
+### Changed
+
+- Erasure keeps another causer's IP address and user agent on rows about the
+  person, matching the ownership rule used by export. Rows without a causer
+  are scrubbed as a privacy precaution. The [pre-RC erasure decision](docs/decisions/2026-12-13-erasure-request-context-and-chain-evidence.md)
+  records the reason for the exception.
+- Authenticated erasure records now include a post-scrub digest for each row.
+  Verification checks the retained evidence without preserving the original
+  personal salt. See the [pre-RC erasure decision](docs/decisions/2026-12-13-erasure-request-context-and-chain-evidence.md).
+- Activity URLs and implicit route binding use `public_id`. The original
+  migration now gives both morph indexes table-specific names.
+- The write path redacts sensitive keys and credential-shaped strings in
+  `properties`, including buffered writes.
+- `audit:seal` reports failed heads, continues sealing healthy chains and
+  exits non-zero after the run. Blank previous-key entries are ignored.
+- Composer declares the `intl` and `mbstring` extensions and Composer runtime API.
+
+- **Beta reset for keyed verification.** New chains use tagged HMAC-SHA-256.
+  The signer derives its key from `APP_KEY` using HKDF unless a dedicated
+  key is configured. Previous keys verify older evidence during rotation.
+  Erasure evidence is authenticated in its own transaction. Unkeyed mode
+  requires explicit configuration. Follow `UPGRADING.md` to reset disposable
+  beta databases before enabling keyed verification.
+- **Beta table reset required.** The original `activity_log` migration now
+  includes seal positions, indexed ownership in schema version 2,
+  255-character tagged hashes and 64-character salt storage. Reset disposable
+  beta databases using the steps in `UPGRADING.md`. Products with retained
+  evidence add the columns in their own adoption migration. `audit:check`
+  validates the resulting schema and hash tags.
+- `audit:seal` appends late commits in seal order. New activity timestamps
+  come from the server in UTC, including in applications using another time
+  zone. `audit:verify --json` reports breaks and warnings for monitoring.
+- Erasure records are reserved to the package and survive retention pruning.
+  The direct `ActivityAnonymisedEvent` payload now contains only `rows`.
+- **Breaking before the RC:** `CleanActivityLogAction::execute()` is final,
+  and `AuditEraser` rolls back an erasure whose anonymiser changed a row
+  under legal hold.
+- A delegated row (`owner_principal_public_id` set) is exported to and erased
+  for its owner only; a row the person acted on through their own principal
+  exports with `basis: provided`.
+
+- **Breaking before the RC:** the retention command is renamed `audit:purge` →
+  `audit:prune` (class `PurgeActivityLogCommand` → `PruneActivityLogCommand`),
+  the fleet `prune` verb. No alias ships: a product that schedules or calls
+  `audit:purge` itself must switch to `audit:prune`.
+- **Breaking before the RC:** the `audit.purge.*` config keys are renamed
+  `audit.prune.*` (`schedule`, `time`, `chunk_size`), so the config matches the
+  command. No alias: boot stops while a published config still has an
+  `audit.purge` block, instead of ignoring it.
+- `audit.migrations.load` reads `AUDIT_MIGRATIONS_LOAD` (default `true`).
+- **Breaking before the RC:** all 29/11 deprecated aliases and trait wrappers
+  are removed. `AuditAnonymiserContract` is the one anonymiser contract and
+  declares `anonymise()`, `anonymiseForErasure()` and `ownedRowsForExport()`.
+  `UPGRADING.md` has the beta-to-1.0 rename table and the contract-evolution
+  policy.
+- **Breaking export shape before the RC:** rows now carry `scope` (`own` or
+  `reference`); a person's secrets use a marker instead of `[redacted]`, and
+  internal security digests are absent. Consumers must read the new wire shape
+  before 1.0 freezes it.
+- **Breaking schema change before the RC:** edit the create migration in
+  place and recreate beta databases; there is no `alter_` migration. Every
+  date column is DATETIME (never MySQL `TIMESTAMP`) and `created_at` is
+  written in UTC from PHP with no database default.
+- **Breaking before 1.0:** the published config key `audit.user_agent_max` is
+  now `audit.user_agent_max_length`, which names the unit. Boot stops with a
+  message naming both keys while a published config still has the old one, so
+  a changed length is never silently replaced by the default.
+- Public names now follow the fleet role suffixes, with no behaviour change.
+  `Support/` classes moved to `Services/` (`ActivityAttributionService`,
+  `ActivityLoggerService`, `AuditCommitService`, `RetentionPurgeService` and
+  `SecretAttributeFloorService`); the value objects moved from `Contracts/`
+  to `Data/` (`AuditActorData`, `AnonymisationReportData`,
+  `MorphReferenceData` and `ErasureSubjectData`); interfaces gained
+  `Contract`; and the three Spatie-compatible traits gained `Trait`.
+- The service provider binds only the canonical contracts. An alias does not
+  merge container keys, so a product binding under a removed 0.x name is no
+  longer read; `UPGRADING.md` lists every rename.
+- The service provider's `register()` and `boot()` are split into one private
+  method per feature. `ActivityAnonymiser::scrubRows()` is split into query
+  and per-row helpers so the scan can be read and tested in pieces. Comments
+  moved with the code they describe.
+
+### Fixed
+
+- Restored compatibility with optional `qiick/laravel-access` attribution.
+  `RequestAttributeActorResolver` uses its `ActorResolverContract` to resolve
+  the actor and fails explicitly if the installed package has no resolver
+  binding. [#63](https://github.com/qiick-io/laravel-audit/pull/63)
+
 ## [0.1.0-beta.2] - 2026-11-27
 
 Second pre-release, the 1.0 release candidate contract: what freezes at
@@ -246,6 +399,7 @@ First pre-release. Before `1.0.0` any minor version may break the public API
   `composer.json` `require` entry with constraint rationale, usage,
   maintainer, license, known risk and an in-package exit plan.
 
-[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v0.1.0-beta.2...HEAD
+[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.1...HEAD
+[1.0.0-rc.1]: https://github.com/qiick-io/laravel-audit/compare/v0.1.0-beta.2...v1.0.0-rc.1
 [0.1.0-beta.2]: https://github.com/qiick-io/laravel-audit/compare/v0.1.0-beta.1...v0.1.0-beta.2
 [0.1.0-beta.1]: https://github.com/qiick-io/laravel-audit/releases/tag/v0.1.0-beta.1

@@ -10,13 +10,18 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
-use Qiick\Audit\Contracts\AuditAnonymiser;
+use Qiick\Audit\AuditContext;
+use Qiick\Audit\Contracts\AuditAnonymiserContract;
+use Qiick\Audit\Data\AuditActorData;
+use Qiick\Audit\Data\ErasureSubjectData;
+use Qiick\Audit\Data\MorphReferenceData;
 use Qiick\Audit\Erasure\AuditEraser;
 use Qiick\Audit\Erasure\ErasureReport;
 use Qiick\Audit\Erasure\OrganisationScopeUnsupportedException;
 use Qiick\Audit\Events\ActivityAnonymisedEvent;
 use Qiick\Audit\Events\SubjectErasedEvent;
 use Qiick\Audit\Tests\Support\Models\AuthenticatableRecord;
+use Qiick\Audit\Tests\Support\Models\UuidKeyedRecord;
 
 uses(DatabaseMigrations::class);
 
@@ -96,6 +101,10 @@ it('reports exactly which evidence it touched and which cleartext references it 
             'activity_log' => ['deleted' => 0, 'anonymised' => 4, 'kept' => 4, 'reason' => 'legal_obligation'],
             'cleartext:activity_log.subject_id' => ['deleted' => 0, 'anonymised' => 0, 'kept' => 2, 'reason' => 'legal_obligation'],
             'cleartext:activity_log.causer_id' => ['deleted' => 0, 'anonymised' => 0, 'kept' => 3, 'reason' => 'legal_obligation'],
+            'cleartext:activity_log.subject_morph_uuid' => ['deleted' => 0, 'anonymised' => 0, 'kept' => 0, 'reason' => null],
+            'cleartext:activity_log.causer_morph_uuid' => ['deleted' => 0, 'anonymised' => 0, 'kept' => 0, 'reason' => null],
+            'cleartext:activity_log.actor_principal_public_id' => ['deleted' => 0, 'anonymised' => 0, 'kept' => 0, 'reason' => null],
+            'cleartext:activity_log.owner_principal_public_id' => ['deleted' => 0, 'anonymised' => 0, 'kept' => 0, 'reason' => null],
         ])
         ->and(DB::table('activity_log')->whereNotNull('anonymised_at')->orderBy('id')->pluck('id')->all())->toBe([$historical, $current, $principalOnly, $subjectOnly])
         ->and(DB::table('activity_log')->where('id', $historical)->value('description'))->toBe('erased used erased')
@@ -357,17 +366,12 @@ it('writes the shared tombstone literally in text and JSON', function (): void {
         ->and(json_decode($activity->properties, true, flags: JSON_THROW_ON_ERROR))->toBe(['first_name' => '[erased-$1]']);
 });
 
-it('fails closed with a binding that supports only direct anonymisation', function (): void {
-    $anonymiser = Mockery::mock(AuditAnonymiser::class);
-    $anonymiser->shouldNotReceive('anonymise');
-    app()->instance(AuditAnonymiser::class, $anonymiser);
-    $eraser = app(AuditEraser::class);
-    $publicId = (string) Str::uuid();
+it('requires direct, fleet and export selection on the one public contract', function (): void {
+    $contract = new ReflectionClass(AuditAnonymiserContract::class);
 
-    expect(fn () => $eraser->erase('420000', $publicId, AuditEraser::DELETE, organisationId: (string) Str::uuid()))
-        ->toThrow(OrganisationScopeUnsupportedException::class)
-        ->and(fn () => $eraser->erase('420000', $publicId, AuditEraser::DELETE))
-        ->toThrow(LogicException::class, 'The bound audit anonymiser does not support fleet erasure.');
+    expect($contract->hasMethod('anonymise'))->toBeTrue()
+        ->and($contract->hasMethod('anonymiseForErasure'))->toBeTrue()
+        ->and($contract->hasMethod('ownedRowsForExport'))->toBeTrue();
 });
 
 it('validates the snapshot and deployment configuration before reading audit rows', function (): void {
@@ -437,4 +441,138 @@ it('reports deleted and anonymised counts together', function (): void {
     ]);
 
     expect($report->changed())->toBe(11);
+});
+
+it('finds the person\'s rows by the principal columns and reports the principal ids it kept', function (): void {
+    $userId = '420000';
+    $publicId = (string) Str::uuid();
+    $agentPrincipal = '0193a3b0-7c1d-7000-8000-00000000a6e7';
+    $actedThroughAgent = seedFleetActivity([
+        'actor_principal_public_id' => $agentPrincipal,
+        'description' => 'Ada Lovelace asked the agent',
+    ]);
+    $ownedAgent = seedFleetActivity([
+        'actor_principal_public_id' => '0193a3b0-7c1d-7000-8000-0000000000b0',
+        'owner_principal_public_id' => strtolower($publicId),
+        'description' => 'Ada Lovelace agent ran',
+    ]);
+    // The same agent, shared, acting for somebody else: never the person's row.
+    $sharedAgentForAnotherOwner = seedFleetActivity([
+        'actor_principal_public_id' => $agentPrincipal,
+        'owner_principal_public_id' => '0193a3b0-7c1d-7000-8000-0000000000b1',
+        'description' => 'Bob asked the agent',
+        'properties' => json_encode(['email' => 'bob@example.com'], JSON_THROW_ON_ERROR),
+    ]);
+    $unrelated = seedFleetActivity([
+        'actor_principal_public_id' => '0193a3b0-7c1d-7000-8000-0000000000b0',
+        'description' => 'Ada Lovelace is only named',
+    ]);
+
+    $report = app(AuditEraser::class)->erase($userId, strtoupper($publicId), AuditEraser::ANONYMISE, [strtoupper($agentPrincipal)], ['Ada Lovelace']);
+
+    expect($report->stores['cleartext:activity_log.actor_principal_public_id'])->toBe(['deleted' => 0, 'anonymised' => 0, 'kept' => 1, 'reason' => 'legal_obligation'])
+        ->and($report->stores['cleartext:activity_log.owner_principal_public_id'])->toBe(['deleted' => 0, 'anonymised' => 0, 'kept' => 1, 'reason' => 'legal_obligation'])
+        ->and(DB::table('activity_log')->where('id', $actedThroughAgent)->first(['description', 'actor_principal_public_id']))
+        ->toEqual((object) ['description' => 'erased asked the agent', 'actor_principal_public_id' => $agentPrincipal])
+        ->and(DB::table('activity_log')->where('id', $ownedAgent)->value('description'))->toBe('erased agent ran')
+        ->and(DB::table('activity_log')->where('id', $unrelated)->value('description'))->toBe('Ada Lovelace is only named')
+        ->and(DB::table('activity_log')->where('id', $sharedAgentForAnotherOwner)->first(['description', 'anonymised_at']))
+        ->toEqual((object) ['description' => 'Bob asked the agent', 'anonymised_at' => null])
+        ->and(json_decode((string) DB::table('activity_log')->where('id', $sharedAgentForAnotherOwner)->value('properties'), true))->toBe(['email' => 'bob@example.com']);
+});
+
+it('matches the user by morph alias and class name once each', function (bool $hasMorphMap, array $expectedMorphTypes): void {
+    if (! $hasMorphMap) {
+        Relation::morphMap([], false);
+    }
+
+    $capturedMorphTypes = [];
+    $anonymiser = Mockery::mock(AuditAnonymiserContract::class);
+    $anonymiser->shouldReceive('anonymiseForErasure')->once()->andReturnUsing(
+        function (mixed $activityModel, ErasureSubjectData $subject) use (&$capturedMorphTypes): ErasureReport {
+            $capturedMorphTypes = array_map(fn (MorphReferenceData $ref): string => $ref->type, $subject->refs);
+
+            return new ErasureReport('qiick/laravel-audit', AuditEraser::ANONYMISE, false, []);
+        },
+    );
+    app()->instance(AuditAnonymiserContract::class, $anonymiser);
+    app()->forgetInstance(AuditEraser::class);
+
+    app(AuditEraser::class)->erase('420000', (string) Str::uuid(), AuditEraser::ANONYMISE);
+
+    expect($capturedMorphTypes)->toBe($expectedMorphTypes);
+})->with([
+    'with a morph map' => [true, ['user', AuthenticatableRecord::class]],
+    'without one, the class name only once' => [false, [AuthenticatableRecord::class]],
+]);
+
+it('looks up ownership without reading unrelated current rows or locking their holds (P6)', function (): void {
+    $credentialId = (string) Str::uuid7();
+    $personPublicId = (string) Str::uuid7();
+    AuditContext::bindCredential(new AuditActorData((new AuthenticatableRecord)->forceFill(['id' => 17]), 'api_key', $credentialId, apiKeyCreatedBy: $personPublicId));
+    $activity = activity()->log('credential activity');
+    AuditContext::clear();
+    $stored = $activity->fresh();
+    expect($stored->getRawOriginal('api_key_id'))->toBe($credentialId)
+        ->and($stored->getRawOriginal('api_key_created_by'))->toBe($personPublicId);
+
+    foreach (range(1, 25) as $rowNumber) {
+        activity()->log("Unrelated activity {$rowNumber}");
+    }
+
+    DB::table('activity_log')->where('id', '<>', $activity->getKey())->update(['retain_until' => now('UTC')->addDay()]);
+
+    $ownershipReads = [];
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$ownershipReads): void {
+        if (str_starts_with($query->sql, 'select') && str_contains($query->sql, 'activity_log')) {
+            $ownershipReads[] = [$query->sql, $query->bindings];
+        }
+    });
+
+    $eraser = app(AuditEraser::class);
+    expect($eraser->erase('42', $personPublicId, AuditEraser::ANONYMISE, [$credentialId])->changed())->toBe(1)
+        ->and($activity->fresh()->getProperty('api_key_id'))->toBe('erased')
+        ->and($activity->fresh()->getProperty('api_key_created_by'))->toBe('erased')
+        ->and($activity->fresh()->getRawOriginal('api_key_id'))->toBeNull()
+        ->and($activity->fresh()->getRawOriginal('api_key_created_by'))->toBeNull();
+
+    $candidateRead = collect($ownershipReads)->first(fn (array $query): bool => str_contains($query[0], 'subject_type'));
+    expect($candidateRead[0])->toContain('api_key_id', 'api_key_created_by', 'schema_version')
+        ->and($candidateRead[1])->toContain($credentialId, $personPublicId, 1)
+        ->and(collect($ownershipReads)->pluck(0)->implode(' '))->not->toMatch('/select.+where [^a-z]*retain_until[^a-z]*>/');
+});
+
+it('matches current morph UUIDs in any case while retaining their exact stored key', function (): void {
+    $publicId = 'adaDEFad-cafe-401a-8cfa-00badca11ded';
+    $subject = (new UuidKeyedRecord)->forceFill(['id' => $publicId]);
+    $activity = activity()->performedOn($subject)->causedBy($subject)->log('UUID-keyed activity');
+
+    $report = app(AuditEraser::class)->erase('42', strtolower($publicId), AuditEraser::ANONYMISE);
+    $stored = $activity->fresh();
+
+    expect($report->changed())->toBe(1)
+        ->and($stored->getRawOriginal('subject_id'))->toBe($publicId)
+        ->and($stored->getRawOriginal('causer_id'))->toBe($publicId)
+        ->and($stored->getRawOriginal('subject_morph_uuid'))->toBe(strtolower($publicId))
+        ->and($stored->getRawOriginal('causer_morph_uuid'))->toBe(strtolower($publicId))
+        ->and($report->stores['cleartext:activity_log.subject_morph_uuid']['kept'])->toBe(1)
+        ->and($report->stores['cleartext:activity_log.causer_morph_uuid']['kept'])->toBe(1);
+});
+
+it('retains the indexed credential for its owner when only the subject erases', function (): void {
+    $credentialId = (string) Str::uuid7();
+    $creatorId = (string) Str::uuid7();
+    $subject = (new AuthenticatableRecord)->forceFill(['id' => 42]);
+    $actor = (new AuthenticatableRecord)->forceFill(['id' => 17]);
+    AuditContext::bindCredential(new AuditActorData($actor, 'api_key', $credentialId, apiKeyCreatedBy: $creatorId));
+    $activity = activity()->performedOn($subject)->withProperties(['email' => 'subject@example.test'])->log('subject activity');
+    AuditContext::clear();
+
+    $report = app(AuditEraser::class)->erase('42', (string) Str::uuid7(), AuditEraser::ANONYMISE);
+    $stored = $activity->fresh();
+
+    expect($report->changed())->toBe(1)
+        ->and($stored->getProperty('email'))->toBe('erased')
+        ->and($stored->getRawOriginal('api_key_id'))->toBe($credentialId)
+        ->and($stored->getRawOriginal('api_key_created_by'))->toBe($creatorId);
 });

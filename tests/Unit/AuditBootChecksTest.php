@@ -13,8 +13,8 @@ use Spatie\Activitylog\Actions\LogActivityAction as SpatieLogActivityAction;
 use Spatie\Activitylog\Models\Activity as SpatieActivity;
 
 /*
- * Boot checks (design §4): the package model and action are in use, time is
- * UTC (A13), and in production the log can be neither turned off nor
+ * Boot checks (design §4): the package model and action are in use,
+ * and in production the log can be neither turned off nor
  * buffered after the response (A9, OWASP: security events must not be lost
  * or turned off by one env variable).
  */
@@ -55,12 +55,13 @@ it('fails when the logging action does not extend the package action', function 
         ->toThrow(RuntimeException::class, 'activitylog.actions.log_activity must extend '.LogActivityAction::class.': it writes the server-side attribution.');
 })->with(['spatie action' => [SpatieLogActivityAction::class], 'null' => [null]]);
 
-it('fails when the application timezone is not UTC (A13)', function (mixed $timezone): void {
-    config()->set('app.timezone', $timezone);
+it('keeps production boot checks active in a non-UTC application (A13)', function (): void {
+    config()->set('app.timezone', 'Europe/Rome');
+    config()->set('activitylog.enabled', false);
 
-    expect(fn () => bootChecks()->assert())
-        ->toThrow(RuntimeException::class, 'app.timezone must be UTC: audit timestamps are stored and exported in UTC.');
-})->with(['Europe/Rome', 'utc', 'Etc/UTC', null]);
+    expect(fn () => bootChecks('production')->assert())
+        ->toThrow(RuntimeException::class, 'activitylog.enabled must be true in production:');
+});
 
 it('fails in production when the log is turned off (A9)', function (mixed $enabled): void {
     config()->set('activitylog.enabled', $enabled);
@@ -91,3 +92,17 @@ it('fails when the clean action does not extend the package clean action', funct
     expect(fn () => bootChecks()->assert())
         ->toThrow(RuntimeException::class, 'activitylog.actions.clean_log must extend '.CleanActivityLogAction::class.': it applies the two retention floors.');
 })->with(['spatie action' => [Spatie\Activitylog\Actions\CleanActivityLogAction::class], 'null' => [null]]);
+
+it('stops on the user agent length key renamed before 1.0', function (): void {
+    config()->set('audit.user_agent_max', 256);
+
+    expect(fn () => bootChecks()->assert())
+        ->toThrow(RuntimeException::class, 'audit.user_agent_max was renamed to audit.user_agent_max_length: rename the key in config/audit.php.');
+});
+
+it('stops on the purge config block renamed to prune before 1.0', function (): void {
+    config()->set('audit.purge', ['schedule' => false]);
+
+    expect(fn () => bootChecks()->assert())
+        ->toThrow(RuntimeException::class, 'audit.purge was renamed to audit.prune: rename the block in config/audit.php.');
+});

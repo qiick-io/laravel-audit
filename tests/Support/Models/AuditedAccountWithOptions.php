@@ -6,7 +6,7 @@ namespace Qiick\Audit\Tests\Support\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
-use Qiick\Audit\Concerns\LogsActivity;
+use Qiick\Audit\Concerns\LogsActivityTrait;
 use Spatie\Activitylog\Support\LogOptions;
 
 /**
@@ -15,7 +15,7 @@ use Spatie\Activitylog\Support\LogOptions;
  */
 final class AuditedAccountWithOptions extends Model
 {
-    use LogsActivity;
+    use LogsActivityTrait;
 
     protected $table = 'audited_accounts';
 

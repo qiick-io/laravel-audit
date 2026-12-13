@@ -6,13 +6,13 @@ namespace Qiick\Audit\Tests\Support\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
-use Qiick\Audit\Concerns\LogsActivity;
+use Qiick\Audit\Concerns\LogsActivityTrait;
 use Spatie\Activitylog\Support\LogOptions;
 
 /** A model whose logged attribute paths each test chooses. */
 final class AuditedAccountLoggingPaths extends Model
 {
-    use LogsActivity;
+    use LogsActivityTrait;
 
     /** @var list<string> */
     public static array $paths = ['name'];

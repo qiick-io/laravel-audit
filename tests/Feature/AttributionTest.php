@@ -9,15 +9,16 @@ use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
-use Qiick\Access\Contracts\ActorContext;
-use Qiick\Access\Contracts\ActorKind;
-use Qiick\Access\Contracts\ActorResolver;
+use Qiick\Access\Contracts\ActorResolverContract;
 use Qiick\Audit\Audit;
 use Qiick\Audit\AuditContext;
-use Qiick\Audit\Contracts\AuditActor;
-use Qiick\Audit\Contracts\OrganisationResolver;
+use Qiick\Audit\Contracts\OrganisationResolverContract;
+use Qiick\Audit\Data\AuditActorData;
 use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Resolvers\NullOrganisationResolver;
+use Qiick\Audit\Testing\FakeOrganisationResolver;
+use Qiick\Audit\Tests\Support\AccessActorKindEnum;
+use Qiick\Audit\Tests\Support\AccessActorResolverFake;
 use Qiick\Audit\Tests\Support\CreatesKeyedRecordTables;
 use Qiick\Audit\Tests\Support\Models\AuthenticatableRecord;
 use Qiick\Audit\Tests\Support\Models\IntegerKeyedRecord;
@@ -56,7 +57,7 @@ function loggedProperties(): array
 
 function bindApiKey(IntegerKeyedRecord $owner): void
 {
-    AuditContext::bindCredential(new AuditActor($owner, 'api_key', API_KEY_UUID, 'qk_live_ab12', 'usr_01JDZCREATOR'));
+    AuditContext::bindCredential(new AuditActorData($owner, 'api_key', API_KEY_UUID, 'qk_live_ab12', 'usr_01JDZCREATOR'));
 }
 
 function registerLoggingRoute(Closure $logActivity): void
@@ -88,13 +89,22 @@ it('records the request ip, the user agent and the actor kind of a web request',
     expect($activity->causer?->is($user))->toBeTrue();
 });
 
-it('truncates the user agent to audit.user_agent_max characters', function (): void {
-    config()->set('audit.user_agent_max', 10);
+it('truncates the user agent to audit.user_agent_max_length characters', function (): void {
+    config()->set('audit.user_agent_max_length', 10);
     registerLoggingRoute(fn () => activity()->log('long agent'));
 
     $this->withHeader('User-Agent', 'é'.str_repeat('a', 600))->post('/audit-test');
 
     expect(loggedProperties()['user_agent'])->toBe('é'.str_repeat('a', 9));
+});
+
+it('A1: redacts a credential in the user agent before truncating it', function (): void {
+    config()->set('audit.user_agent_max_length', 10);
+    registerLoggingRoute(fn () => activity()->log('request with credential-shaped user agent'));
+
+    $this->withHeader('User-Agent', 'Browser/1.0 Bearer sample-credential')->post('/audit-test')->assertNoContent();
+
+    expect(loggedProperties()['user_agent'])->toBe('[redacted]');
 });
 
 it('cuts the user agent at 512 characters by default', function (): void {
@@ -129,9 +139,34 @@ it('attributes a bound API key to its owner principal and the key (causer rule)'
         ]);
 });
 
+it('records the acting and owning principals in their indexed columns, never from the caller', function (): void {
+    $agentPrincipal = '0193a3b0-7c1d-7000-8000-00000000a6e7';
+    $ownerPrincipal = '0193a3b0-7c1d-7000-8000-00000000013e';
+    $agent = IntegerKeyedRecord::query()->create(['name' => 'agent principal']);
+    AuditContext::bindCredential(new AuditActorData($agent, 'oauth_grant', oauthClientId: OAUTH_CLIENT_UUID, actorPrincipalPublicId: $agentPrincipal, ownerPrincipalPublicId: $ownerPrincipal));
+
+    activity()->tap(function (Activity $activity): void {
+        $activity->actor_principal_public_id = OAUTH_CLIENT_UUID;
+        $activity->owner_principal_public_id = OAUTH_CLIENT_UUID;
+    })->log('agent drafted a reply');
+
+    expect(Activity::query()->sole()->only(['actor_principal_public_id', 'owner_principal_public_id']))
+        ->toBe(['actor_principal_public_id' => $agentPrincipal, 'owner_principal_public_id' => $ownerPrincipal]);
+});
+
+it('clears forged principal columns when the actor has none', function (): void {
+    activity()->tap(function (Activity $activity): void {
+        $activity->actor_principal_public_id = OAUTH_CLIENT_UUID;
+        $activity->owner_principal_public_id = OAUTH_CLIENT_UUID;
+    })->log('unattended');
+
+    expect(Activity::query()->sole()->only(['actor_principal_public_id', 'owner_principal_public_id']))
+        ->toBe(['actor_principal_public_id' => null, 'owner_principal_public_id' => null]);
+});
+
 it('records the OAuth client of a bound grant', function (): void {
     $owner = UuidKeyedRecord::query()->create(['name' => 'grant owner']);
-    AuditContext::bindCredential(new AuditActor($owner, 'oauth_grant', oauthClientId: OAUTH_CLIENT_UUID));
+    AuditContext::bindCredential(new AuditActorData($owner, 'oauth_grant', oauthClientId: OAUTH_CLIENT_UUID));
 
     activity()->log('grant action');
 
@@ -221,27 +256,14 @@ it('stamps an explicit organisation (A3)', function (): void {
     expect(Activity::query()->sole()->organisation_id)->toBe($organisationId);
 });
 
-it('asks the bound OrganisationResolver with the subject and the causer (A4)', function (): void {
+it('asks the bound OrganisationResolverContract with the subject and the causer (A4)', function (): void {
     $activeOrganisation = (string) Str::uuid7();
     $subject = IntegerKeyedRecord::query()->create(['name' => 'subject']);
     $owner = IntegerKeyedRecord::query()->create(['name' => 'owner']);
     bindApiKey($owner);
 
-    $resolver = new class($activeOrganisation) implements OrganisationResolver
-    {
-        /** @var list<array{?Model, ?Model}> */
-        public array $calls = [];
-
-        public function __construct(private string $activeOrganisation) {}
-
-        public function resolve(?Model $subject, ?Model $causer): ?string
-        {
-            $this->calls[] = [$subject, $causer];
-
-            return strtoupper($this->activeOrganisation);
-        }
-    };
-    app()->instance(OrganisationResolver::class, $resolver);
+    $resolver = new FakeOrganisationResolver(strtoupper($activeOrganisation));
+    app()->instance(OrganisationResolverContract::class, $resolver);
 
     activity()->performedOn($subject)->log('resolved tenant');
 
@@ -253,7 +275,7 @@ it('asks the bound OrganisationResolver with the subject and the causer (A4)', f
 
 it('prefers the explicit organisation over the resolver', function (): void {
     $explicit = (string) Str::uuid7();
-    app()->instance(OrganisationResolver::class, new class implements OrganisationResolver
+    app()->instance(OrganisationResolverContract::class, new class implements OrganisationResolverContract
     {
         public function resolve(?Model $subject, ?Model $causer): ?string
         {
@@ -267,7 +289,7 @@ it('prefers the explicit organisation over the resolver', function (): void {
 });
 
 it('refuses an organisation that is not a UUID, wherever it comes from', function (): void {
-    app()->instance(OrganisationResolver::class, new class implements OrganisationResolver
+    app()->instance(OrganisationResolverContract::class, new class implements OrganisationResolverContract
     {
         public function resolve(?Model $subject, ?Model $causer): ?string
         {
@@ -284,7 +306,7 @@ it('refuses an organisation that is not a UUID, wherever it comes from', functio
 });
 
 it('defaults to the NullOrganisationResolver', function (): void {
-    expect(app(OrganisationResolver::class))->toBeInstanceOf(NullOrganisationResolver::class);
+    expect(app(OrganisationResolverContract::class))->toBeInstanceOf(NullOrganisationResolver::class);
 
     activity()->log('no tenant');
 
@@ -367,15 +389,10 @@ it('keeps the caller\'s causer when the actor has none', function (): void {
 it('keeps the job\'s causer when laravel-access reports an unattended actor with a user', function (): void {
     $accessUser = AuthenticatableRecord::query()->create(['name' => 'access user']);
     $jobCauser = IntegerKeyedRecord::query()->create(['name' => 'job causer']);
-    app()->instance(ActorResolver::class, new readonly class($accessUser) implements ActorResolver
-    {
-        public function __construct(private AuthenticatableRecord $user) {}
-
-        public function current(): ActorContext
-        {
-            return new ActorContext(ActorKind::Unattended, $this->user);
-        }
-    });
+    app()->instance(ActorResolverContract::class, new AccessActorResolverFake((object) [
+        'kind' => AccessActorKindEnum::Unattended,
+        'user' => $accessUser,
+    ]));
 
     activity()->causedBy($jobCauser)->log('job');
 
@@ -383,7 +400,7 @@ it('keeps the job\'s causer when laravel-access reports an unattended actor with
 });
 
 it('accepts a user agent limit of one character', function (): void {
-    config()->set('audit.user_agent_max', 1);
+    config()->set('audit.user_agent_max_length', 1);
     registerLoggingRoute(fn () => activity()->log('short agent'));
 
     $this->withHeader('User-Agent', 'Browser')->post('/audit-test');
@@ -392,13 +409,13 @@ it('accepts a user agent limit of one character', function (): void {
 });
 
 it('refuses a user agent limit that is not a positive integer', function (mixed $userAgentMax): void {
-    config()->set('audit.user_agent_max', $userAgentMax);
+    config()->set('audit.user_agent_max_length', $userAgentMax);
     registerLoggingRoute(fn () => activity()->log('bad limit'));
 
     $this->withoutExceptionHandling();
 
     expect(fn () => $this->withHeader('User-Agent', 'Browser')->post('/audit-test'))
-        ->toThrow(InvalidArgumentException::class, 'audit.user_agent_max must be a positive integer.');
+        ->toThrow(InvalidArgumentException::class, 'audit.user_agent_max_length must be a positive integer.');
 })->with(['zero' => [0], 'negative' => [-1], 'string' => ['512'], 'null' => [null]]);
 
 it('keeps an explicit causer in a web session, as an impersonation stop needs (review B6)', function (): void {

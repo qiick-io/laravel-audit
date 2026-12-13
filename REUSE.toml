@@ -1,0 +1,8 @@
+version = 1
+
+[[annotations]]
+path = ["**"]
+# File-specific SPDX notices take precedence over the repository default.
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 qiick.io"
+SPDX-License-Identifier = "MIT"

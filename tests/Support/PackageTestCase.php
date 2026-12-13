@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Qiick\Audit\Tests\Support;
 
 use Illuminate\Foundation\Application;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Process;
 use Orchestra\Testbench\TestCase;
 use Qiick\Audit\Laravel\AuditServiceProvider;
 use Spatie\Activitylog\ActivitylogServiceProvider;
@@ -16,6 +18,14 @@ use Spatie\Activitylog\ActivitylogServiceProvider;
  */
 abstract class PackageTestCase extends TestCase
 {
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        Http::preventStrayRequests();
+        Process::preventStrayProcesses();
+    }
+
     /**
      * @param  Application  $app
      * @return list<class-string>

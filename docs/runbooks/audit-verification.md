@@ -1,0 +1,65 @@
+# Verify the audit chain
+
+Run `php artisan audit:verify --json` from monitoring against the audit
+write connection after the hourly seal. It emits one JSON object. `verified`
+is the number of verified rows, `gaps` is the number of gaps consistent with
+retention, `breaks` maps each affected organisation UUID or `instance` to
+its first verification problem, and `warnings` lists overdue unsealed rows.
+An empty `breaks` object yields exit 0. A chain break yields exit 1. Alert
+on non-empty warnings independently of the exit code. Treat an absent or
+invalid report as a failed monitoring run.
+
+## Overdue unsealed rows
+
+Check whether `audit:seal` ran successfully in the last hour. Confirm the
+scheduler is active and only one host owns the scheduled run. Check the
+scheduler lock, database connection and recent transaction failures. Once
+any active seal finishes, run `php artisan audit:seal` using the sealing role,
+then run verification again. Escalate persistent warnings with the affected
+chain and the times and results of the last successful seal and verification.
+
+## Chain break or unexpected gaps
+
+When a chain head fails verification, `audit:seal` leaves that chain alone
+and continues sealing healthy chains. It lists blocked chains and exits 1.
+
+When `audit:seal` encounters an unauthenticated erasure record, it leaves the
+record unsealed and continues sealing eligible rows. It warns on the console
+and logs the number of skipped records. `audit:verify` identifies the affected
+chains and reports the first invalid proof per chain as a break.
+
+Preserve the report, scheduler and deploy logs, and a protected database
+snapshot. Check for pruning, erasure or schema changes around the reported
+chain and public row UUID. Re-run verification after any active maintenance
+finishes. Follow the product’s incident runbook if the break persists or the
+recorded retention runs do not explain the gaps. Compare the affected chain
+with protected backups or externally retained evidence. Keep the original
+rows and hashes intact while investigating.
+
+The [reference schema](../reference-schema.md#hash-chain) describes what the
+in-database chain can verify and where independent evidence is required.
+
+
+## Key rotation
+
+The active key signs new links and erasure proofs. Verification uses the
+key ID in each stored tag to select the active or a previous key.
+
+1. Provision the next key in the application’s secret store. Add it to the
+   verification list on every host before it starts signing. Use
+   `APP_PREVIOUS_KEYS` for an APP_KEY-derived chain, or
+   `AUDIT_CHAIN_PREVIOUS_KEYS` for a dedicated chain. Rebuild cached config
+   and restart processes that retain configuration.
+2. Promote the next key to `APP_KEY` or `AUDIT_CHAIN_KEY` and move the
+   outgoing key into the respective previous list. Refresh configuration on
+   each host. Hosts can verify both generations during the rollout.
+3. Run `php artisan audit:check` and `php artisan audit:verify --json`.
+   Resolve missing verification keys before running the next seal.
+4. Keep each previous key while its tags remain in retained links, personal
+   digests, or erasure proofs. Erasure records are excluded from pruning.
+   Treat old signing keys as sensitive for the lifetime of those records.
+
+Switching from APP_KEY derivation to a dedicated key changes the key source.
+To preserve verified history, include the former **derived signing keys** as
+previous dedicated keys. Dedicated mode takes its verification keys only
+from the dedicated settings.

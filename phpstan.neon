@@ -9,6 +9,7 @@ parameters:
         # Use the package traits, so PHPStan analyses them.
         - tests/Support/Models/AuditedIntegerRecord.php
         - tests/Support/Models/ActiveIntegerRecord.php
+        - tests/Support/Models/CausesActivityRecord.php
     tmpDir: build/phpstan
     treatPhpDocTypesAsCertain: false
     bootstrapFiles:

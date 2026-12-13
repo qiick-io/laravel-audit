@@ -4,18 +4,20 @@ declare(strict_types=1);
 
 namespace Qiick\Audit\Anonymisation;
 
+use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Carbon;
 use InvalidArgumentException;
 use JsonException;
-use Qiick\Audit\Contracts\AnonymisationReport;
-use Qiick\Audit\Contracts\ErasureSubject;
-use Qiick\Audit\Contracts\FleetAuditAnonymiserContract;
+use Qiick\Audit\Contracts\AuditAnonymiserContract;
+use Qiick\Audit\Data\AnonymisationReportData;
+use Qiick\Audit\Data\ErasureSubjectData;
 use Qiick\Audit\Erasure\ErasureReport;
 use Qiick\Audit\Events\ActivityAnonymisedEvent;
 use Qiick\Audit\Models\Activity;
-use Qiick\Audit\Support\AuditCommitService;
-use Qiick\Audit\Support\SecretAttributeFloor;
+use Qiick\Audit\Services\ActivityChainService;
+use Qiick\Audit\Services\AuditCommitService;
+use Qiick\Audit\Services\SecretAttributeFloorService;
 use RuntimeException;
 use stdClass;
 use UnexpectedValueException;
@@ -35,15 +37,19 @@ use UnexpectedValueException;
  *   match, or the value becomes the tombstone;
  * - `anonymised_at` is set.
  *
+ * A row under legal hold (`retain_until` still ahead, UTC) is counted as
+ * kept and left unchanged: erasure runs again after the hold, or the
+ * retention prune deletes the row once hold and floor have passed.
+ *
  * It never deletes a row and never changes the event, the log, the
- * timestamps or the morphs (A8). It never throws on stored JSON or free text.
+ * timestamps, the morphs or the principal columns (A8). It never throws on stored JSON or free text.
  * It is idempotent: a row whose content does not change and that is already
  * marked is skipped. Rows are read lazily in chunks by id, inside one
  * transaction.
  *
  * @api The default AuditAnonymiser binding.
  */
-final class ActivityAnonymiser implements FleetAuditAnonymiserContract
+final class ActivityAnonymiser implements AuditAnonymiserContract
 {
     /**
      * Mailboxes with Unicode local-parts and letter-aware edges (A14).
@@ -65,7 +71,7 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
     private const string PHONE_PATTERN = '/(?<![\w\/:-]|\d\.)\+?\d(?:[ ().-]{0,2}\d){7,14}(?![\w\/:-]|\.\d)/u';
 
     /**
-     * The keys every erasure scrubs, before `audit.personal_keys`.
+     * The built-in personal keys, before `audit.personal_keys`.
      *
      * @return list<string>
      */
@@ -74,22 +80,28 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
         return ['ip', 'ip_address', 'user_agent', 'email', 'username', 'name', 'first_name', 'last_name'];
     }
 
-    public function anonymise(ErasureSubject $subject): AnonymisationReport
+    /** @return list<string> Normalised request-context keys shared by erasure and export. */
+    public static function requestContextKeys(): array
+    {
+        return ['ip', 'ipaddress', 'useragent'];
+    }
+
+    public function anonymise(ErasureSubjectData $subject): AnonymisationReportData
     {
         $activityModel = Activity::newConfiguredModel();
         $connection = $activityModel->getConnection();
 
-        return $connection->transaction(function () use ($activityModel, $connection, $subject): AnonymisationReport {
+        return $connection->transaction(function () use ($activityModel, $connection, $subject): AnonymisationReportData {
             $counts = $this->scrubRows($activityModel, $subject);
-            AuditCommitService::afterCommit($connection, fn () => event(new ActivityAnonymisedEvent($counts['anonymised'], $subject->refs)));
+            AuditCommitService::afterCommit($connection, fn () => event(new ActivityAnonymisedEvent($counts['anonymised'])));
 
-            return new AnonymisationReport($counts['anonymised']);
+            return new AnonymisationReportData($counts['anonymised']);
         });
     }
 
     public function anonymiseForErasure(
         Activity $activityModel,
-        ErasureSubject $subject,
+        ErasureSubjectData $subject,
         array $publicIds,
         ?string $organisationId,
         string $mode,
@@ -102,7 +114,41 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
             $table => self::storeCounts($counts['anonymised'], $counts['kept']),
             'cleartext:'.$table.'.'.Activity::idColumn('subject_id') => self::storeCounts(0, $counts['subjectIds']),
             'cleartext:'.$table.'.'.Activity::idColumn('causer_id') => self::storeCounts(0, $counts['causerIds']),
+            'cleartext:'.$table.'.subject_morph_uuid' => self::storeCounts(0, $counts['subjectMorphUuids']),
+            'cleartext:'.$table.'.causer_morph_uuid' => self::storeCounts(0, $counts['causerMorphUuids']),
+            'cleartext:'.$table.'.actor_principal_public_id' => self::storeCounts(0, $counts['actorPrincipalIds']),
+            'cleartext:'.$table.'.owner_principal_public_id' => self::storeCounts(0, $counts['ownerPrincipalIds']),
         ]);
+    }
+
+    /**
+     * The rows GDPR Art. 15 / 20 exports for this subject: exactly the rows
+     * selected for erasure, with the same organisation scope. Read-only; the
+     * export service decides which columns leave the package.
+     *
+     * @param  list<string>  $publicIds
+     * @return list<array<array-key, mixed>> raw database rows, keyed by column name
+     *
+     * @internal
+     */
+    public function ownedRowsForExport(
+        Activity $activityModel,
+        ErasureSubjectData $subject,
+        array $publicIds,
+        ?string $organisationId,
+    ): array {
+        $candidateQuery = $this->candidateQuery($activityModel, $subject, $publicIds, $organisationId);
+        $subjectIdColumn = Activity::idColumn('subject_id');
+        $causerIdColumn = Activity::idColumn('causer_id');
+        $exportRows = [];
+
+        foreach ($candidateQuery->select('*')->lazyById() as $candidate) {
+            if (self::rowOwnership($candidate, $subject, $publicIds, $subjectIdColumn, $causerIdColumn) !== null) {
+                $exportRows[] = get_object_vars((object) $candidate);
+            }
+        }
+
+        return $exportRows;
     }
 
     /** @return array{deleted: int, anonymised: int, kept: int, reason: ?string} */
@@ -122,11 +168,11 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
      * avoid InnoDB range locks during the candidate scan at REPEATABLE READ.
      *
      * @param  list<string>  $publicIds  Empty for the original anonymiser API.
-     * @return array{anonymised: int, kept: int, subjectIds: int, causerIds: int}
+     * @return array{anonymised: int, kept: int, subjectIds: int, causerIds: int, subjectMorphUuids: int, causerMorphUuids: int, actorPrincipalIds: int, ownerPrincipalIds: int}
      */
     private function scrubRows(
         Activity $activityModel,
-        ErasureSubject $subject,
+        ErasureSubjectData $subject,
         array $publicIds = [],
         ?string $organisationId = null,
         bool $isDryRun = false,
@@ -139,13 +185,68 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
         $personalKeys = $this->personalKeys();
         // identifierForms() sorts scrub tokens; identifier order itself does not matter.
         $identifiers = $subject->identifiers;
+        $query = $this->candidateQuery($activityModel, $subject, $publicIds, $organisationId);
+        $counts = ['anonymised' => 0, 'kept' => 0, 'subjectIds' => 0, 'causerIds' => 0, 'subjectMorphUuids' => 0, 'causerMorphUuids' => 0, 'actorPrincipalIds' => 0, 'ownerPrincipalIds' => 0];
+        $anonymisedPublicIds = [];
 
-        $connection = $activityModel->getConnection();
-        $table = $activityModel->getTable();
+        // Unlocked, chunked scan by id: decide ownership from the page row, then
+        // lock and recheck only eligible ids. Locking every properties-bearing
+        // candidate would wait on unrelated rows held by other sessions.
+        foreach ($query->lazyById() as $scanned) {
+            $rowCounts = $this->scrubCandidate(
+                $activityModel,
+                $query,
+                $scanned,
+                $subject,
+                $publicIds,
+                $personalKeys,
+                $identifiers,
+                $isDryRun,
+            );
+
+            if ($rowCounts === null) {
+                continue;
+            }
+
+            foreach ($rowCounts as $countName => $rowCount) {
+                $counts[$countName] += $rowCount;
+            }
+
+            if ($rowCounts['anonymised'] === 1 && is_string($scanned->public_id)) {
+                $anonymisedPublicIds[] = $scanned->public_id;
+            }
+        }
+
+        // The proof authenticates what survives after the personal salt is gone.
+        if (! $isDryRun && $anonymisedPublicIds !== []) {
+            ActivityChainService::recordErasure($activityModel->getConnection(), $activityModel->getTable(), app(ConfigRepository::class), $anonymisedPublicIds);
+        }
+
+        return $counts;
+    }
+
+    /**
+     * Rows that can belong to the person: their morph refs, their public ids
+     * in an indexed ownership column. Imported rows use their original morph
+     * ids and decoded properties, which may contain escaped JSON keys.
+     *
+     * @param  list<string>  $publicIds
+     */
+    private function candidateQuery(
+        Activity $activityModel,
+        ErasureSubjectData $subject,
+        array $publicIds,
+        ?string $organisationId,
+    ): Builder {
         $subjectIdColumn = Activity::idColumn('subject_id');
         $causerIdColumn = Activity::idColumn('causer_id');
-        $query = $connection->table($table)
-            ->select(['id', 'description', 'properties', 'attribute_changes', 'anonymised_at', 'subject_type', 'causer_type', $subjectIdColumn, $causerIdColumn])
+        $query = $activityModel->getConnection()
+            ->table($activityModel->getTable())
+            ->select([
+                'id', 'public_id', 'description', 'properties', 'attribute_changes', 'anonymised_at', 'retain_until',
+                'subject_type', 'causer_type', $subjectIdColumn, $causerIdColumn,
+                'actor_principal_public_id', 'owner_principal_public_id', 'subject_morph_uuid', 'causer_morph_uuid',
+            ])
             ->where(function (Builder $query) use ($subject, $subjectIdColumn, $causerIdColumn, $publicIds): void {
                 foreach ($subject->refs as $ref) {
                     $query
@@ -154,17 +255,18 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
                 }
 
                 if ($publicIds !== []) {
-                    // Morph id columns, plus every row that has properties.
-                    // Never prefilter on raw key-name text: JSON may escape any
-                    // letter (`api_key_\u0069d`) so LIKE cannot be a sound
-                    // superset. JSON path operators abort on PostgreSQL when a
-                    // sibling key holds `\u0000`. Ownership is decided only in
-                    // PHP after propertiesMap() (top-level decoded keys).
-                    foreach ([$subjectIdColumn, $causerIdColumn] as $selector) {
-                        $query->orWhereIn(new LowercaseAuditColumnExpression($selector), $publicIds);
-                    }
-
-                    $query->orWhereNotNull('properties');
+                    $query->orWhereIn('subject_morph_uuid', $publicIds)
+                        ->orWhereIn('causer_morph_uuid', $publicIds)
+                        ->orWhereIn('actor_principal_public_id', $publicIds)
+                        ->orWhereIn('owner_principal_public_id', $publicIds)
+                        ->orWhereIn('api_key_id', $publicIds)
+                        ->orWhereIn('api_key_created_by', $publicIds)
+                        ->orWhere(fn (Builder $historical) => $historical
+                            ->whereIn('schema_version', [0, 1])
+                            ->where(fn (Builder $ownership) => $ownership
+                                ->whereIn(new LowercaseAuditColumnExpression($subjectIdColumn), $publicIds)
+                                ->orWhereIn(new LowercaseAuditColumnExpression($causerIdColumn), $publicIds)
+                                ->orWhereNotNull('properties')));
                 }
             });
 
@@ -172,85 +274,131 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
             $query->where('organisation_id', $organisationId);
         }
 
-        // Unlocked, chunked scan by id: decide ownership from the page row, then
-        // lock and recheck only eligible ids. Locking every properties-bearing
-        // candidate would wait on unrelated rows held by other sessions.
-        $counts = ['anonymised' => 0, 'kept' => 0, 'subjectIds' => 0, 'causerIds' => 0];
+        return $query;
+    }
 
-        foreach ($query->lazyById() as $scanned) {
-            $ownership = self::rowOwnership($scanned, $subject, $publicIds, $subjectIdColumn, $causerIdColumn);
+    /**
+     * Decide ownership of one candidate, scrub it, and write it unless this is
+     * a dry run. Null means the row was skipped before it was counted.
+     *
+     * @param  list<string>  $publicIds
+     * @param  list<string>  $personalKeys
+     * @param  list<string>  $identifiers
+     * @return array{anonymised: int, kept: int, subjectIds: int, causerIds: int, subjectMorphUuids: int, causerMorphUuids: int, actorPrincipalIds: int, ownerPrincipalIds: int}|null
+     */
+    private function scrubCandidate(
+        Activity $activityModel,
+        Builder $query,
+        stdClass $scanned,
+        ErasureSubjectData $subject,
+        array $publicIds,
+        array $personalKeys,
+        array $identifiers,
+        bool $isDryRun,
+    ): ?array {
+        $subjectIdColumn = Activity::idColumn('subject_id');
+        $causerIdColumn = Activity::idColumn('causer_id');
+        $ownership = self::rowOwnership($scanned, $subject, $publicIds, $subjectIdColumn, $causerIdColumn);
+
+        if ($ownership === null) {
+            return null;
+        }
+
+        $row = $scanned;
+
+        if (! $isDryRun) {
+            $row = (clone $query)->where('id', $scanned->id)->lockForUpdate()->first();
+
+            if ($row === null) {
+                return null;
+            }
+
+            $ownership = self::rowOwnership($row, $subject, $publicIds, $subjectIdColumn, $causerIdColumn);
 
             if ($ownership === null) {
-                continue;
+                return null;
             }
-
-            $row = $scanned;
-
-            if (! $isDryRun) {
-                $row = (clone $query)->where('id', $scanned->id)->lockForUpdate()->first();
-
-                if ($row === null) {
-                    continue;
-                }
-
-                $ownership = self::rowOwnership($row, $subject, $publicIds, $subjectIdColumn, $causerIdColumn);
-
-                if ($ownership === null) {
-                    continue;
-                }
-            }
-
-            ['hasSubjectRef' => $hasSubjectRef, 'hasCauserRef' => $hasCauserRef, 'hasCredential' => $hasCredential, 'isOwnActivity' => $isOwnActivity] = $ownership;
-
-            $counts['kept']++;
-            $counts['subjectIds'] += $hasSubjectRef ? 1 : 0;
-            $counts['causerIds'] += $hasCauserRef ? 1 : 0;
-            // A row the person only caused about another subject is evidence
-            // about that subject: `properties` (the request's context) lose
-            // every personal key; the subject's `attribute_changes` keep their
-            // keys and only the person's identifiers (including encoded forms
-            // and numeric phones) are replaced — never generic email/phone
-            // patterns, which would wipe the other subject's contacts
-            // (decision 2026-11-27). Acting through their API key is still
-            // "only caused": the credential links them as actor, not as subject.
-            // Both morph columns must be present: a legacy type without an id
-            // is not "another subject".
-            $hasOtherSubject = $row->subject_type !== null && $row->{$subjectIdColumn} !== null;
-            $isCauserOnly = ! $hasSubjectRef
-                && $hasOtherSubject
-                && ($hasCauserRef || $hasCredential);
-            $propertyKeys = $isOwnActivity ? $personalKeys : [];
-
-            // The request credential prefix names the actor. Scrub it when this
-            // person caused the row or acted through their key — not when they
-            // are only the subject and someone else's key is on the request.
-            if ($hasCauserRef || $hasCredential) {
-                $propertyKeys = [...$propertyKeys, 'apikeyprefix'];
-            }
-
-            $properties = self::tryDecodeJsonColumn($row, 'properties');
-            $updates = $this->rowUpdates(
-                $row,
-                $properties,
-                $subject->tombstone,
-                $propertyKeys,
-                $isCauserOnly ? [] : $propertyKeys,
-                $identifiers,
-                shouldScrubPropertyPatterns: $isOwnActivity,
-                shouldScrubChangePatterns: $isOwnActivity && ! $isCauserOnly,
-            );
-
-            if ($updates === [] && $row->anonymised_at !== null) {
-                continue;
-            }
-
-            if (! $isDryRun) {
-                $updates['anonymised_at'] = $activityModel->fromDateTime(Carbon::now('UTC'));
-                $connection->table($table)->where('id', $row->id)->update($updates);
-            }
-
-            $counts['anonymised']++;
         }
+
+        [
+            'hasSubjectRef' => $hasSubjectRef,
+            'hasCauserRef' => $hasCauserRef,
+            'hasCredential' => $hasCredential,
+            'isOwnActivity' => $isOwnActivity,
+            'isCauserOnly' => $isCauserOnly,
+        ] = $ownership;
+        $counts = [
+            'anonymised' => 0,
+            'kept' => 1,
+            'subjectIds' => $hasSubjectRef ? 1 : 0,
+            'causerIds' => $hasCauserRef ? 1 : 0,
+            'subjectMorphUuids' => $hasSubjectRef && $row->subject_morph_uuid !== null ? 1 : 0,
+            'causerMorphUuids' => $hasCauserRef && $row->causer_morph_uuid !== null ? 1 : 0,
+            'actorPrincipalIds' => self::hasPublicId($row->actor_principal_public_id, $publicIds) ? 1 : 0,
+            'ownerPrincipalIds' => self::hasPublicId($row->owner_principal_public_id, $publicIds) ? 1 : 0,
+        ];
+
+        // Legal hold: the evidence stays exactly as it is until the hold
+        // passes. Read from the locked row, so a hold set meanwhile counts.
+        if ($row->retain_until !== null && Carbon::parse(self::stringColumn($row, 'retain_until'), 'UTC')->isAfter(Carbon::now('UTC'))) {
+            return $counts;
+        }
+
+        // A row the person only caused about another subject is evidence
+        // about that subject: `properties` (the request's context) lose
+        // every personal key; the subject's `attribute_changes` keep their
+        // keys and only the person's identifiers (including encoded forms
+        // and numeric phones) are replaced — never generic email/phone
+        // patterns, which would wipe the other subject's contacts
+        // (decision 2026-11-27).
+        $propertyKeys = $isOwnActivity ? $personalKeys : [];
+
+        // The request credential prefix names the actor. Scrub it when this
+        // person caused the row or acted through their key — not when they
+        // are only the subject and someone else's key is on the request.
+        $hasOwnRequestContext = $hasCauserRef || $hasCredential;
+
+        if ($hasOwnRequestContext) {
+            $propertyKeys = [...$propertyKeys, 'apikeyprefix'];
+        }
+
+        // A complete foreign causer identifies whose request this was. With
+        // no causer, scrub the context because it may belong to the subject.
+        $hasForeignCauser = ! $hasOwnRequestContext && $row->causer_type !== null && $row->{$causerIdColumn} !== null;
+
+        $properties = self::tryDecodeJsonColumn($row, 'properties');
+        $updates = $this->rowUpdates(
+            $row,
+            $properties,
+            $subject->tombstone,
+            $propertyKeys,
+            $isCauserOnly ? [] : $propertyKeys,
+            $identifiers,
+            shouldScrubPropertyPatterns: $isOwnActivity,
+            shouldScrubChangePatterns: $isOwnActivity && ! $isCauserOnly,
+            preservedPropertyKeys: $hasForeignCauser ? self::requestContextKeys() : [],
+        );
+
+        if ($updates === [] && $row->anonymised_at !== null) {
+            return $counts;
+        }
+
+        if (! $isDryRun) {
+            if (isset($updates['properties'])) {
+                // The indexed copy must lose a credential identifier when its property is scrubbed.
+                $updatedProperties = self::propertiesMap($updates['properties']);
+                $updates['api_key_id'] = Activity::lookupUuid($updatedProperties['api_key_id'] ?? null);
+                $updates['api_key_created_by'] = Activity::lookupUuid($updatedProperties['api_key_created_by'] ?? null);
+            }
+
+            $updates['anonymised_at'] = $activityModel->fromDateTime(Carbon::now('UTC'));
+            // Crypto-shredding: without its salt the sealed personal digest
+            // can no longer confirm a guess about the scrubbed values.
+            $updates['personal_salt'] = null;
+            $activityModel->getConnection()->table($activityModel->getTable())->where('id', $row->id)->update($updates);
+        }
+
+        $counts['anonymised'] = 1;
 
         return $counts;
     }
@@ -259,12 +407,21 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
      * Whether this scanned row belongs to the erasure subject. Null means skip
      * without locking. Top-level credential/creator keys only.
      *
+     * Erasure and AuditExporter share this one decision, so the rows a person
+     * receives in full are exactly the rows erasure scrubs as theirs.
+     * `isCauserOnly`: the person acted (as causer or through their API key —
+     * the credential links them as actor, not as subject) on another subject.
+     * Both morph columns must be present: a legacy type without an id is not
+     * "another subject".
+     *
      * @param  list<string>  $publicIds
-     * @return array{hasSubjectRef: bool, hasCauserRef: bool, hasCredential: bool, isOwnActivity: bool}|null
+     * @return array{hasSubjectRef: bool, hasCauserRef: bool, hasCredential: bool, hasActingPrincipal: bool, hasCreator: bool, isOwnActivity: bool, isCauserOnly: bool}|null
+     *
+     * @internal
      */
-    private static function rowOwnership(
+    public static function rowOwnership(
         stdClass $row,
-        ErasureSubject $subject,
+        ErasureSubjectData $subject,
         array $publicIds,
         string $subjectIdColumn,
         string $causerIdColumn,
@@ -276,7 +433,16 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
         // collation can return broader morph matches.
         $hasMorph = $publicIds === [] || $hasSubjectRef || $hasCauserRef;
         $propertiesMap = self::propertiesMap($propertiesRaw);
-        $hasCredential = self::hasPublicId($propertiesMap['api_key_id'] ?? null, $publicIds);
+        // A delegated row belongs to the principal it was done for: an agent
+        // several people share acts for one owner at a time, so matching the
+        // agent alone would hand one owner's row to another. Only a row with
+        // no owner falls back to the acting principal. Acting through one's
+        // principal counts as acting through a credential one holds.
+        $ownerPrincipal = $row->owner_principal_public_id ?? null;
+        $hasActingPrincipal = $ownerPrincipal !== null
+            ? self::hasPublicId($ownerPrincipal, $publicIds)
+            : self::hasPublicId($row->actor_principal_public_id ?? null, $publicIds);
+        $hasCredential = self::hasPublicId($propertiesMap['api_key_id'] ?? null, $publicIds) || $hasActingPrincipal;
         $hasCreator = self::hasPublicId($propertiesMap['api_key_created_by'] ?? null, $publicIds);
         $isOwnActivity = $hasMorph || $hasCredential;
 
@@ -284,16 +450,21 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
             return null;
         }
 
+        $hasOtherSubject = $row->subject_type !== null && $row->{$subjectIdColumn} !== null;
+
         return [
             'hasSubjectRef' => $hasSubjectRef,
             'hasCauserRef' => $hasCauserRef,
             'hasCredential' => $hasCredential,
+            'hasActingPrincipal' => $hasActingPrincipal,
+            'hasCreator' => $hasCreator,
             'isOwnActivity' => $isOwnActivity,
+            'isCauserOnly' => ! $hasSubjectRef && $hasOtherSubject && ($hasCauserRef || $hasCredential),
         ];
     }
 
     /** @param list<string> $publicIds */
-    private static function hasMorph(mixed $type, mixed $id, ErasureSubject $subject, array $publicIds): bool
+    private static function hasMorph(mixed $type, mixed $id, ErasureSubjectData $subject, array $publicIds): bool
     {
         $refs = array_map(fn ($ref): array => [$ref->type, $ref->id], $subject->refs);
 
@@ -357,9 +528,10 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
      * Scrub the supplied identifiers there without blanking the other
      * person's names, email addresses, IP address or user agent.
      *
-     * @param  list<string>  $propertyKeys  scrubbed in `properties`, normalised (SecretAttributeFloor::normalise())
+     * @param  list<string>  $propertyKeys  scrubbed in `properties`, normalised (SecretAttributeFloorService::normalise())
      * @param  list<string>  $changeKeys  scrubbed in `attribute_changes`, normalised
      * @param  list<string>  $identifiers  longest first
+     * @param  list<string>  $preservedPropertyKeys  normalised top-level properties belonging to another actor
      * @return array<string, string>
      */
     private function rowUpdates(
@@ -371,6 +543,7 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
         array $identifiers,
         bool $shouldScrubPropertyPatterns,
         bool $shouldScrubChangePatterns,
+        array $preservedPropertyKeys,
     ): array {
         $updates = [];
 
@@ -394,6 +567,7 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
             $identifiers,
             $tombstone,
             $shouldScrubPropertyPatterns,
+            $preservedPropertyKeys,
         );
 
         if ($scrubbedProperties !== null) {
@@ -424,6 +598,7 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
      *
      * @param  list<string>  $personalKeys
      * @param  list<string>  $identifiers
+     * @param  list<string>  $preservedKeys  normalised top-level keys
      */
     private function scrubJsonColumn(
         stdClass $row,
@@ -433,6 +608,7 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
         array $identifiers,
         string $tombstone,
         bool $shouldScrubPatterns,
+        array $preservedKeys = [],
     ): ?string {
         if ($row->{$column} === null) {
             return null;
@@ -445,7 +621,7 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
         }
 
         $isDirty = false;
-        $scrubbed = $this->scrubValue($decoded, $personalKeys, $identifiers, $tombstone, $shouldScrubPatterns, $isDirty);
+        $scrubbed = $this->scrubValue($decoded, $personalKeys, $identifiers, $tombstone, $shouldScrubPatterns, $isDirty, $preservedKeys);
 
         if (! $isDirty) {
             return null;
@@ -477,7 +653,7 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
             function (array $match) use ($personalKeys, $encodedTombstone, &$isDirty): string {
                 $key = json_decode($match[1]);
 
-                if (! is_string($key) || ! in_array(SecretAttributeFloor::normalise($key), $personalKeys, true)) {
+                if (! is_string($key) || ! in_array(SecretAttributeFloorService::normalise($key), $personalKeys, true)) {
                     return $match[0];
                 }
 
@@ -539,6 +715,7 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
     /**
      * @param  list<string>  $personalKeys
      * @param  list<string>  $identifiers
+     * @param  list<string>  $preservedKeys  normalised keys of the root JSON object only
      */
     private function scrubValue(
         mixed $value,
@@ -547,6 +724,7 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
         string $tombstone,
         bool $shouldScrubPatterns,
         bool &$isDirty,
+        array $preservedKeys = [],
     ): mixed {
         if (is_string($value)) {
             $scrubbed = $this->scrubText($value, $identifiers, $tombstone, $shouldScrubPatterns);
@@ -574,6 +752,12 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
             // get_object_vars yields int keys for {"42":…}; cast for comparisons.
             foreach (get_object_vars($value) as $key => $nestedValue) {
                 $keyName = is_string($key) ? $key : (string) $key;
+
+                if (in_array(SecretAttributeFloorService::normalise($keyName), $preservedKeys, true)) {
+                    $scrubbed->{$keyName} = $nestedValue;
+
+                    continue;
+                }
 
                 // Drop only map entries keyed by a full identity id (UUID). Never
                 // delete structural keys that happen to equal a username ("old").
@@ -639,7 +823,7 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
         bool $shouldScrubPatterns,
         bool &$isDirty,
     ): mixed {
-        if (in_array(SecretAttributeFloor::normalise($key), $personalKeys, true)) {
+        if (in_array(SecretAttributeFloorService::normalise($key), $personalKeys, true)) {
             if ($nestedValue !== $tombstone) {
                 $isDirty = true;
             }
@@ -690,7 +874,7 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
             $canonicalIdentifiers[] = $canonical;
         }
 
-        $forms = ErasureSubject::identifierForms($canonicalIdentifiers);
+        $forms = ErasureSubjectData::identifierForms($canonicalIdentifiers);
         $working = self::applyIdentifierForms($working, $forms, $tombstone);
 
         if ($shouldScrubPatterns) {
@@ -761,7 +945,7 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
                 $mailbox = $maskedMailboxes[$match[1]] ?? $match[0];
 
                 foreach ($forms as $form) {
-                    if (str_contains($form, '@') && ErasureSubject::sameToken($mailbox, $form)) {
+                    if (str_contains($form, '@') && ErasureSubjectData::sameToken($mailbox, $form)) {
                         return $tombstone;
                     }
                 }
@@ -776,7 +960,7 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
 
     private static function replaceIdentifierTokens(string $text, string $identifier, string $tombstone): string
     {
-        $pattern = ErasureSubject::tokenPattern($identifier);
+        $pattern = ErasureSubjectData::tokenPattern($identifier);
         $offset = 0;
         $out = '';
 
@@ -865,7 +1049,7 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
     private function isRemovableIdentityKey(string $key, array $identifiers): bool
     {
         foreach ($identifiers as $identifier) {
-            if (self::isUuidLike($identifier) && ErasureSubject::sameToken($key, $identifier)) {
+            if (self::isUuidLike($identifier) && ErasureSubjectData::sameToken($key, $identifier)) {
                 return true;
             }
         }
@@ -883,8 +1067,8 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
      */
     private function scalarMatchesIdentifier(string $value, array $identifiers): bool
     {
-        foreach (ErasureSubject::identifierForms($identifiers) as $identifier) {
-            if (ErasureSubject::sameToken($value, $identifier)) {
+        foreach (ErasureSubjectData::identifierForms($identifiers) as $identifier) {
+            if (ErasureSubjectData::sameToken($value, $identifier)) {
                 return true;
             }
         }
@@ -914,14 +1098,14 @@ final class ActivityAnonymiser implements FleetAuditAnonymiserContract
             throw new InvalidArgumentException('audit.personal_keys must be a list of property keys.');
         }
 
-        $personalKeys = array_map(SecretAttributeFloor::normalise(...), self::builtInPersonalKeys());
+        $personalKeys = array_map(SecretAttributeFloorService::normalise(...), self::builtInPersonalKeys());
 
         foreach ($configuredKeys as $configuredKey) {
             if (! is_string($configuredKey)) {
                 throw new InvalidArgumentException('audit.personal_keys must be a list of property keys.');
             }
 
-            $personalKeys[] = SecretAttributeFloor::normalise($configuredKey);
+            $personalKeys[] = SecretAttributeFloorService::normalise($configuredKey);
         }
 
         return $personalKeys;

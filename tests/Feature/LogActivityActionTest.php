@@ -20,7 +20,7 @@ it('fills public_id before the buffer takes the row', function (): void {
     app(LogActivityAction::class)->execute($activity, 'buffered');
 
     expect($activity->public_id)->toBeString()->toHaveLength(36)
-        ->and($activity->schema_version)->toBe(1)
+        ->and($activity->schema_version)->toBe(2)
         ->and(app(ActivityBuffer::class)->count())->toBe(1);
 });
 
@@ -38,7 +38,7 @@ it('writes the current schema_version over a caller value and the column default
         $activity->schema_version = 0;
     })->log('forged legacy shape');
 
-    expect(Activity::query()->sole()->schema_version)->toBe(1);
+    expect(Activity::query()->sole()->schema_version)->toBe(2);
 });
 
 it('replaces a public_id the caller set', function (): void {
@@ -51,6 +51,88 @@ it('replaces a public_id the caller set', function (): void {
     expect(Activity::query()->sole()->public_id)->not->toBe('0193a3b0-7c1d-7000-8000-00000000beef');
 });
 
+it('A1: redacts property secrets by key and value before saving or buffering', function (bool $isBuffered): void {
+    config()->set('activitylog.buffer.enabled', $isBuffered);
+
+    activity()->withProperties([
+        'password' => 'example password',
+        'nested' => (object) [
+            'api_token' => 'example token',
+            'dotted.clientSecret' => 'example client secret',
+            'p.a.s.s.w.o.r.d' => 'example password',
+            'adapter.pin' => 'example pin',
+            'headers' => ['received Bearer sample-credential.', 'Bearer abc', 'Basic '.base64_encode('sample:credential')],
+            'webhook' => 'whsec_c2FtcGxlLWtleS1tYXRlcmlhbA==',
+            'url' => 'https://user:example-password@example.test/path',
+            'key' => "-----BEGIN RSA PRIVATE KEY-----\nexample",
+            'attempt_count' => 3,
+        ],
+        'detail' => 'eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxIn0.example',
+        'ordinary' => 'Bearer authentication enabled',
+        'otherText' => 'Basic authentication enabled',
+    ])->log('received :properties.detail');
+    app(ActivityBuffer::class)->flush();
+
+    $stored = Activity::query()->sole();
+    expect($stored->description)->toBe('received :properties.detail')
+        ->and($stored->properties->all())->toEqual([
+            'password' => '[redacted]',
+            'nested' => [
+                'api_token' => '[redacted]',
+                'dotted.clientSecret' => '[redacted]',
+                'p.a.s.s.w.o.r.d' => '[redacted]',
+                'adapter.pin' => '[redacted]',
+                'headers' => ['[redacted]', '[redacted]', '[redacted]'],
+                'webhook' => '[redacted]',
+                'url' => '[redacted]',
+                'key' => '[redacted]',
+                'attempt_count' => 3,
+            ],
+            'detail' => '[redacted]',
+            'ordinary' => 'Bearer authentication enabled',
+            'otherText' => 'Basic authentication enabled',
+            'actor_kind' => 'unattended',
+        ]);
+})->with(['stored directly' => false, 'buffered' => true]);
+
+it('A1: keeps numeric, boolean and null property metadata under credential-related keys', function (): void {
+    config()->set('activitylog.buffer.enabled', false);
+
+    activity()->withProperties([
+        'revoked_access_token_count' => 12,
+        'revoked_refresh_token_count' => 0,
+        'revoked_authorization_code_count' => 7,
+        'context' => [
+            'session_duration' => 1.5,
+            'credential_revoked' => true,
+            'token_present' => false,
+            'authorization_id' => null,
+            'token_id' => 'example-identifier',
+            'session_id' => 'example-session',
+            'credential_label' => 'example-label',
+            'credential_values' => ['example'],
+            'authorization_header' => 'example-header',
+            'otp' => 123456,
+        ],
+    ])->log('Member credentials revoked');
+
+    $stored = Activity::query()->sole();
+    $context = $stored->properties->get('context');
+    expect($stored->properties->get('revoked_access_token_count'))->toBe(12)
+        ->and($stored->properties->get('revoked_refresh_token_count'))->toBe(0)
+        ->and($stored->properties->get('revoked_authorization_code_count'))->toBe(7)
+        ->and($context['session_duration'])->toBe(1.5)
+        ->and($context['credential_revoked'])->toBeTrue()
+        ->and($context['token_present'])->toBeFalse()
+        ->and($context['authorization_id'])->toBeNull()
+        ->and($context['token_id'])->toBe('[redacted]')
+        ->and($context['session_id'])->toBe('[redacted]')
+        ->and($context['credential_label'])->toBe('[redacted]')
+        ->and($context['credential_values'])->toBe('[redacted]')
+        ->and($context['authorization_header'])->toBe('[redacted]')
+        ->and($context['otp'])->toBe('[redacted]');
+});
+
 it('clears the reserved columns a caller set through tap() (issue #34)', function (bool $isBuffered): void {
     config()->set('activitylog.buffer.enabled', $isBuffered);
 
@@ -58,11 +140,45 @@ it('clears the reserved columns a caller set through tap() (issue #34)', functio
         $activity->trace_id = str_repeat('f', 32);
         $activity->content_hash = str_repeat('a', 64);
         $activity->previous_hash = str_repeat('b', 64);
+        $activity->chain_key = 'caller-chain';
+        $activity->chain_partition = 'caller-partition';
+        $activity->chain_position = 999;
+        $activity->is_erasure_record = true;
+        $activity->personal_digest = 'sha256:v1:'.str_repeat('c', 64);
+        $activity->personal_salt = str_repeat('d', 32);
         $activity->batch_uuid = '0193a3b0-7c1d-7000-8000-00000000babe';
+        // A row is never born under legal hold: a hold would keep it from erasure.
+        $activity->retain_until = '2099-01-01 00:00:00';
     })->log('forged reserved columns');
 
     app(ActivityBuffer::class)->flush();
 
-    expect(Activity::query()->sole()->only(['trace_id', 'content_hash', 'previous_hash', 'batch_uuid']))
-        ->toBe(['trace_id' => null, 'content_hash' => null, 'previous_hash' => null, 'batch_uuid' => null]);
+    $stored = Activity::query()->sole();
+    expect($stored->only(['trace_id', 'content_hash', 'previous_hash', 'chain_key', 'personal_digest', 'personal_salt', 'batch_uuid', 'retain_until', 'chain_position']))
+        ->toBe(['trace_id' => null, 'content_hash' => null, 'previous_hash' => null, 'chain_key' => null, 'personal_digest' => null, 'personal_salt' => null, 'batch_uuid' => null, 'retain_until' => null, 'chain_position' => null])
+        ->and((bool) $stored->getRawOriginal('is_erasure_record'))->toBeFalse()
+        ->and($stored->getRawOriginal('chain_partition'))->toBe('');
+})->with(['stored directly' => false, 'buffered' => true]);
+
+it('writes and serialises UTC timestamps in a non-UTC application (A13)', function (bool $isBuffered): void {
+    config()->set('activitylog.buffer.enabled', $isBuffered);
+    config()->set('app.timezone', 'Europe/Rome');
+    $previousTimezone = date_default_timezone_get();
+    date_default_timezone_set('Europe/Rome');
+
+    try {
+        $this->travelTo(now('UTC')->setDate(2026, 12, 1)->setTime(12, 0));
+        activity()->tap(function (Activity $activity): void {
+            $activity->updated_at = now('Europe/Rome')->addDay();
+        })->log('stored in UTC');
+        app(ActivityBuffer::class)->flush();
+
+        $activity = Activity::query()->sole();
+        expect($activity->getRawOriginal('created_at'))->toBe('2026-12-01 12:00:00')
+            ->and($activity->getRawOriginal('updated_at'))->toBe('2026-12-01 12:00:00')
+            ->and($activity->toArray()['created_at'])->toBe('2026-12-01T12:00:00.000000Z')
+            ->and($activity->toArray()['updated_at'])->toBe('2026-12-01T12:00:00.000000Z');
+    } finally {
+        date_default_timezone_set($previousTimezone);
+    }
 })->with(['stored directly' => false, 'buffered' => true]);

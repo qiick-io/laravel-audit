@@ -12,41 +12,64 @@ config key is missing below.
 
 Public means the name, the public methods and constructor, public constants
 and the public properties of readonly value objects. Internal on purpose:
-`AuditBootChecks`, `PurgeActivityLogCommand` (the command name is public, not
-the class), `StringKeyedMorphMany`, `ActivityAttributor`, `ActivityLogger`,
-`RetentionPurger` and `SecretAttributeFloor`. `AuditContext::rememberHttpRequest()`
+`AuditBootChecks`, `PruneActivityLogCommand` (the command name is public, not
+the class), `StringKeyedMorphMany`, `ActivityAttributionService`,
+`ActivityLoggerService`, `RetentionPurgeService`, `SettingsChangeLogService` (bound for laravel-settings, see the README) and
+`SecretAttributeFloorService`. `AuditContext::rememberHttpRequest()`
 and `AuditContext::httpRequest()` are `@internal` methods of a public class.
 
-- `Qiick\Audit\Audit` (class)
-- `Qiick\Audit\AuditContext` (class)
+`Qiick\Audit\Audit` is this package's organisation stamp; it is unrelated to
+the `Qiick\ApiKeys\Audit` helper, so import it by its full name where both
+packages are installed. The 29/11 aliases and wrapper names were removed before
+the RC; `UPGRADING.md` has the beta-to-1.0 rename table.
+
 - `Qiick\Audit\Actions\CleanActivityLogAction` (class)
 - `Qiick\Audit\Actions\LogActivityAction` (class)
 - `Qiick\Audit\Anonymisation\ActivityAnonymiser` (class)
-- `Qiick\Audit\Concerns\CausesActivity` (trait)
-- `Qiick\Audit\Concerns\HasActivity` (trait)
-- `Qiick\Audit\Concerns\LogsActivity` (trait)
-- `Qiick\Audit\Contracts\AnonymisationReport` (class)
-- `Qiick\Audit\Contracts\AuditActor` (class)
-- `Qiick\Audit\Contracts\AuditActorResolver` (interface)
-- `Qiick\Audit\Contracts\AuditAnonymiser` (interface)
-- `Qiick\Audit\Contracts\ErasureSubject` (class)
-- `Qiick\Audit\Contracts\FleetAuditAnonymiserContract` (interface)
-- `Qiick\Audit\Contracts\MorphRef` (class)
-- `Qiick\Audit\Contracts\OrganisationResolver` (interface)
+- `Qiick\Audit\Audit` (class)
+- `Qiick\Audit\AuditContext` (class)
+- `Qiick\Audit\Concerns\CausesActivityTrait` (trait)
+- `Qiick\Audit\Concerns\HasActivityTrait` (trait)
+- `Qiick\Audit\Concerns\LogsActivityTrait` (trait)
+- `Qiick\Audit\Contracts\AuditActorResolverContract` (interface)
+- `Qiick\Audit\Contracts\AuditAnonymiserContract` (interface)
+- `Qiick\Audit\Contracts\OrganisationResolverContract` (interface)
+- `Qiick\Audit\Data\AnonymisationReportData` (class)
+- `Qiick\Audit\Data\AuditActorData` (class)
+- `Qiick\Audit\Data\ErasureSubjectData` (class)
+- `Qiick\Audit\Data\MorphReferenceData` (class)
 - `Qiick\Audit\Erasure\AuditEraser` (class)
 - `Qiick\Audit\Erasure\ErasureReport` (class)
 - `Qiick\Audit\Erasure\OrganisationScopeUnsupportedException` (class)
 - `Qiick\Audit\Events\ActivityAnonymisedEvent` (class)
 - `Qiick\Audit\Events\SubjectErasedEvent` (class)
+- `Qiick\Audit\Export\AuditExporter` (class)
 - `Qiick\Audit\Laravel\AuditServiceProvider` (class)
 - `Qiick\Audit\Models\Activity` (class)
 - `Qiick\Audit\Resolvers\NullOrganisationResolver` (class)
 - `Qiick\Audit\Resolvers\RequestAttributeActorResolver` (class)
 
 Container bindings the provider registers with `bindIf` (a product binding
-wins): `AuditActorResolver` → `RequestAttributeActorResolver`,
-`OrganisationResolver` → `NullOrganisationResolver`, `AuditAnonymiser` →
-`ActivityAnonymiser`. `AuditContext` is scoped.
+wins): `AuditActorResolverContract` → `RequestAttributeActorResolver`,
+`OrganisationResolverContract` → `NullOrganisationResolver`,
+`AuditAnonymiserContract` → `ActivityAnonymiser`, `AuditEraser` → an eraser
+built with that anonymiser, and `AuditExporter` → an exporter built with the
+same contract. `AuditContext` is scoped. A product that replaces an
+anonymiser binds the one contract, which declares `anonymise()`,
+`anonymiseForErasure()` and `ownedRowsForExport()` (the exporter's selection).
+Adding a method to a contract implemented by products is a breaking change and
+requires a major version.
+
+## Product test fakes
+
+- `Qiick\Audit\Testing\FakeAuditActorResolver` (class)
+- `Qiick\Audit\Testing\FakeAuditAnonymiser` (class)
+- `Qiick\Audit\Testing\FakeOrganisationResolver` (class)
+
+Bind a fake to its contract in the test container. Supply an actor or a
+nullable organisation ID to the resolver fakes. The organisation fake records
+the subject and causer in `calls`. The anonymiser accepts a direct row count,
+fleet erasure store counts and raw export rows. Its default results are empty.
 
 ## Config keys
 
@@ -56,26 +79,35 @@ Every key sits in `config/audit.php`, which documents each one:
 - `audit.sensitive_parts`
 - `audit.personal_keys`
 - `audit.erasure_tombstone`
-- `audit.user_agent_max`
+- `audit.user_agent_max_length`
 - `audit.retention_days`
 - `audit.security_log_names`
 - `audit.security_retention_days`
-- `audit.purge.schedule`
-- `audit.purge.time`
-- `audit.purge.chunk_size`
-- `audit.migrations.load`
+- `audit.chain.schedule`
+- `audit.chain.keyed` (default `true`, explicit `false` enables unkeyed mode)
+- `audit.chain.key` (optional dedicated key from `AUDIT_CHAIN_KEY`)
+- `audit.chain.previous_keys` (verification-only dedicated keys from `AUDIT_CHAIN_PREVIOUS_KEYS`)
+- `audit.prune.schedule`
+- `audit.prune.time`
+- `audit.prune.chunk_size`
+- `audit.migrations.load` (env `AUDIT_MIGRATIONS_LOAD`)
 - `audit.columns`
 
 The package also sets and checks Spatie's keys: it fills
 `activitylog.activity_model`, `activitylog.actions.log_activity` and
 `activitylog.actions.clean_log` unless the product configured subclasses,
 writes `activitylog.clean_after_days` from `audit.retention_days`, and boot
-checks `activitylog.enabled`, `activitylog.buffer.enabled` (production) and
-`app.timezone`.
+checks `activitylog.enabled` and `activitylog.buffer.enabled` in production.
 
 ## Environment variables
 
-None of its own. Spatie's `ACTIVITYLOG_ENABLED` and
+`AUDIT_MIGRATIONS_LOAD` controls the package migration and defaults to true.
+`AUDIT_CHAIN_KEY` accepts a dedicated 32-byte key, raw or with a `base64:`
+prefix. `AUDIT_CHAIN_PREVIOUS_KEYS` accepts a comma-separated list in the
+same format. Surrounding whitespace and blank entries are ignored. Without
+a dedicated key, the chain derives keys from Laravel’s
+`APP_KEY` and `APP_PREVIOUS_KEYS`.
+Spatie's `ACTIVITYLOG_ENABLED` and
 `ACTIVITYLOG_BUFFER_ENABLED` must stay `true` / `false` in production, or boot
 fails.
 
@@ -83,7 +115,15 @@ fails.
 
 Written by the package on every row, never by callers (design §3.1): `ip`,
 `user_agent`, `actor_kind`, `api_key_id`, `api_key_prefix`,
-`api_key_created_by`, `oauth_client_id`, `impersonator_id`.
+`api_key_created_by`, `oauth_client_id`, `impersonator_id`,
+`anonymised_rows`. Only the erasure recorder writes `anonymised_rows`.
+The beta key `anonymised_public_ids` is reserved for historical records.
+
+The acting and owning principals are columns, not property keys:
+`AuditActorData` takes them as `actorPrincipalPublicId` and
+`ownerPrincipalPublicId` (public UUIDs, stored lower case) and the package
+writes them to `actor_principal_public_id` and `owner_principal_public_id`
+(`docs/reference-schema.md`, "Principal columns").
 
 `impersonator_id` is reserved for impersonation, which lands after 1.0: the
 package removes a caller's value and writes none yet. When it does, it will be
@@ -92,17 +132,28 @@ the impersonating principal's public id, and erasure will clear it like
 
 ## Events
 
-- `Qiick\Audit\Events\ActivityAnonymisedEvent` after a direct `AuditAnonymiser::anonymise()` call commits.
-- `Qiick\Audit\Events\SubjectErasedEvent` after a real `AuditEraser::erase()` call commits, with an `ErasureReport` containing counts and retention reasons.
+- `Qiick\Audit\Events\ActivityAnonymisedEvent` after a direct `AuditAnonymiserContract::anonymise()` call commits, with the anonymised row count `rows`.
+- `Qiick\Audit\Events\SubjectErasedEvent` after a real `AuditEraser::erase()` call commits, with an `ErasureReport` containing counts and retention reasons. Export dispatches neither event.
 
 ## Artisan commands
 
-- `audit:purge` (scheduled daily by the provider unless `audit.purge.schedule`
-  is false). Spatie's `activitylog:clean` stays available and goes through the
-  same retention floors.
+- `audit:prune` (scheduled daily by the provider unless `audit.prune.schedule`
+  is false). `--dry-run` counts what each of the two passes would delete and
+  leaves every row untouched. Spatie's `activitylog:clean` stays available and
+  goes through the same retention floors.
 - `audit:check` (the deploy check: exits non-zero when the retention floors,
-  the purge time of the package schedule or the `activity_log` columns, under
-  the configured morph names, are wrong).
+  the purge time of the package schedule, or the `activity_log` table, under
+  the configured morph names, is wrong: every column the package reads or
+  writes, the widths of the hash, chain and id columns, the indexes the
+  package queries by, and the format and key tags of every stored hash).
+- `audit:seal` (scheduled hourly by the provider unless `audit.chain.schedule`
+  is false): links rows older than five minutes into the hash chain of their
+  organisation (`docs/reference-schema.md`, "Hash chain"). It seals healthy
+  chains, reports each chain blocked by a failed head check and exits non-zero
+  if any head check fails.
+- `audit:verify`: walks every chain end to end; exits non-zero on the first
+  break of any chain and warns about unsealed rows older than 65 minutes.
+  `--json` emits the report documented in the [verification runbook](runbooks/audit-verification.md).
 
 ## Publish tags
 
@@ -112,14 +163,54 @@ the impersonating principal's public id, and erasure will clear it like
 
 - `2026_11_24_000000_create_activity_log_table.php`, loaded unless
   `audit.migrations.load` is false. The columns are in
-  `docs/reference-schema.md`.
+  `docs/reference-schema.md`. The first RC freezes the migration as described
+  in the [upgrade guide](../UPGRADING.md#after-the-rc).
 
 ## Wire and storage formats
 
-- `activity_log.schema_version`: `1` is the current row format, `0` the legacy
-  externa shape; readers branch on it.
-- `[redacted]` is the value of a secret in `attribute_changes`.
+- `activity_log.schema_version`: `2` is the format with indexed ownership.
+  Historical formats `0` (externa) and `1` use the legacy read path.
+- `[redacted]` is the stored value of a secret in `attribute_changes` or
+  `properties`.
+- An exported secret the person set is `{"value":null,"secret":true}`: its
+  existence is visible, its value never is. Internal security material —
+  token and key hashes (`*_hash`), replay keys, nonces, signatures and signing
+  keys — is omitted from the export entirely (fleet F37).
 - Log names are stored trimmed and lower-cased.
+- Activity route binding and route generation use `public_id`. The internal
+  bigint `id` is never exported. It is the tie-breaker for cursor
+  pagination (`ORDER BY created_at, id`) and for the hash chain, so two rows
+  with the same timestamp have one stable order on every engine.
+- `AuditExporter::export()` returns
+  `['activity_log' => ['basis' => 'observed', 'rows' => …]]`. The store basis
+  is the conservative floor for a mixed store; every row carries a scalar
+  `basis` that overrides it: `provided` when the person caused or created the
+  activity, `observed` when somebody else did.
+- Scope follows the same ownership decision as erasure. Both attribute the
+  top-level IP address and user agent to the causer or credential holder, with
+  one privacy exception. When an eligible row has no causer, erasure also
+  scrubs that context because it may belong to the subject. Export still
+  requires positive attribution to include it. A row with `scope: own` is about the
+  person (their subject ref or public id), or one they caused (as causer or
+  through their credential) with no other subject; it has every column of
+  `docs/reference-schema.md` except `id`, in that document's order. When
+  somebody else made the request behind an own row, that actor's data is
+  removed: `causer_id`, `actor_principal_public_id` and
+  `owner_principal_public_id` are null (a delegated row is the owner's: an
+  agent shared by several people never makes one owner's row another's) and the reserved request-context properties
+  (`ip`, `ip_address`, `user_agent`, `api_key_id`, `api_key_prefix`,
+  `api_key_created_by`, `oauth_client_id`, `impersonator_id`) are absent;
+  `causer_type` and `actor_kind` stay. A row with `scope: reference` is one
+  they only caused for another subject (as causer or through their API key),
+  or whose credential they only created: it carries `public_id`, `log_name`,
+  `event`, `subject_type`, `causer_type`, `schema_version` and `created_at` —
+  the type, public id, action and time — and never the other person's
+  `description`, `properties`, `attribute_changes`, morph ids, organisation or
+  request identifiers. JSON columns are re-encoded strings; dates are RFC
+  3339 UTC (`…Z`). The selection is the same one erasure uses: subject and
+  causer morph refs, supplied public UUIDs, credential keys in properties and
+  the optional organisation scope. `AuditExporter` reads only, writes nothing
+  and dispatches no event.
 
 ## Frozen at 1.0.0
 
@@ -133,19 +224,29 @@ migration, never in place:
   other column is configurable, and widening a column in place is excluded
   (design §6.2).
 - **Row formats.** `schema_version` `0` (legacy externa shape: bigint
-  `api_key_id`, attribution keys not guaranteed) and `1` (current: §3.1
-  reserved keys, UUID `api_key_id`, string morph refs). A value above `1` is a
-  future additive format; readers branch on the value and fail closed on one
-  they do not know. Rows are never rewritten from `0` to `1`.
+  `api_key_id`, attribution keys not guaranteed), `1` (historical audit
+  shape with reserved attribution keys, UUID `api_key_id` and string morph
+  refs) and `2` (current, with indexed ownership fields). Values above `2`
+  represent future additive formats. Consumers must reject unknown formats.
+  Historical rows keep their original version.
 - **Retention.** Two floors (`audit.retention_days`, default 365;
   `audit.security_retention_days`, default 730, never shorter) on `created_at`,
   the security logs named by `audit.security_log_names` (trimmed, lower case),
-  `audit:purge` as the deleting command, scheduled daily by the package unless
-  `audit.purge.schedule` is false, and `activitylog:clean` bound to the same
-  floors.
-- **Erasure interfaces.** `AuditEraser::erase()` with its named arguments and
-  `DELETE` / `ANONYMISE` modes and the optional organisation scope, `FleetAuditAnonymiserContract`, `ErasureReport`
-  and its counts, `SubjectErasedEvent` (counts only, after the outermost
-  commit), `AuditAnonymiser::anonymise()` with `ErasureSubject` and
-  `AnonymisationReport`, the erasure event for direct anonymiser calls, and
-  the constant `audit.erasure_tombstone`.
+  `audit:prune` as the deleting command, scheduled daily by the package unless
+  `audit.prune.schedule` is false, `audit:prune --dry-run` as the read-only
+  preview, and `activitylog:clean` bound to the same floors.
+- **Erasure and export interfaces.** `AuditEraser::erase()` with its named
+  arguments and `DELETE` / `ANONYMISE` modes and the optional organisation
+  scope, `AuditExporter::export()` with its named arguments and JSON shape,
+  `AuditAnonymiserContract`, `ErasureReport` and its counts,
+  `SubjectErasedEvent` (counts only, after the outermost commit),
+  `anonymise()` with `ErasureSubjectData` and `AnonymisationReportData`, the
+  erasure event for direct anonymiser calls, and the constant
+  `audit.erasure_tombstone`. A method added to a product-implemented contract
+  is breaking, so it lands only in a major version. The removed 0.x aliases
+  are not part of the frozen surface.
+
+## Deprecation policy
+
+See the [README deprecation policy](../README.md#deprecation-policy) for
+the support window and how removals are announced.

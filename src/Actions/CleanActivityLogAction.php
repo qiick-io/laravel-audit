@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Qiick\Audit\Actions;
 
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
-use Qiick\Audit\Support\RetentionPurger;
+use Qiick\Audit\Services\RetentionPurgeService;
 use Spatie\Activitylog\Actions\CleanActivityLogAction as SpatieCleanActivityLogAction;
 
 /**
@@ -17,12 +17,14 @@ use Spatie\Activitylog\Actions\CleanActivityLogAction as SpatieCleanActivityLogA
  * log it applies to.
  *
  * @api A product may extend it; boot fails unless the configured action does.
+ *       execute() is final: a subclass cannot route around the floors or the
+ *       legal hold.
  */
 class CleanActivityLogAction extends SpatieCleanActivityLogAction
 {
-    public function execute(int $maxAgeInDays, ?string $logName = null): int
+    final public function execute(int $maxAgeInDays, ?string $logName = null): int
     {
-        $deletedRows = RetentionPurger::fromConfig(app(ConfigRepository::class))->purge($maxAgeInDays, $logName);
+        $deletedRows = RetentionPurgeService::fromConfig(app(ConfigRepository::class))->purge($maxAgeInDays, $logName);
 
         return $deletedRows['general'] + $deletedRows['security'];
     }

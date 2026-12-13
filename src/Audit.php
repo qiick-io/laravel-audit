@@ -19,7 +19,7 @@ final class Audit
     /**
      * The explicit organisation of a row (design §4):
      * `activity()->tap(Audit::inOrganisation($uuid))->log(...)`. It wins over
-     * the OrganisationResolver; properties never set the column (A3).
+     * the OrganisationResolverContract; properties never set the column (A3).
      *
      * @return Closure(Activity): void
      */

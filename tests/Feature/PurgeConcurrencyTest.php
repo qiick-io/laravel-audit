@@ -11,7 +11,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
-use Qiick\Audit\Support\RetentionPurger;
+use Qiick\Audit\Services\RetentionPurgeService;
 
 /*
  * RC review M5: two purges can overlap (two servers, or a slow run and the
@@ -24,7 +24,7 @@ uses(DatabaseMigrations::class);
 
 beforeEach(function (): void {
     $this->travelTo(now('UTC')->setDate(2026, 11, 25)->setTime(12, 0));
-    config()->set('audit.purge.chunk_size', 3);
+    config()->set('audit.prune.chunk_size', 3);
 });
 
 function insertConcurrencyRow(string $logName, int $ageInDays): int
@@ -66,10 +66,10 @@ it('deletes every old row once when a second purge runs inside the first', funct
     $secondPurge = null;
 
     afterFirstIdSelect(function () use (&$secondPurge): void {
-        $secondPurge = RetentionPurger::fromConfig(config())->purge(365);
+        $secondPurge = RetentionPurgeService::fromConfig(config())->purge(365);
     });
 
-    $firstPurge = RetentionPurger::fromConfig(config())->purge(365);
+    $firstPurge = RetentionPurgeService::fromConfig(config())->purge(365);
 
     expect(DB::table('activity_log')->orderBy('id')->pluck('id')->map(fn (mixed $id): int => (int) $id)->all())->toBe($youngRows)
         ->and($firstPurge['general'] + $secondPurge['general'])->toBe(count($oldRows))
@@ -84,7 +84,7 @@ it('never deletes a row that is no longer past its floor when the delete runs', 
         DB::table('activity_log')->where('id', $rowMadeYoung)->update(['created_at' => now('UTC')]);
     });
 
-    $purge = RetentionPurger::fromConfig(config())->purge(365);
+    $purge = RetentionPurgeService::fromConfig(config())->purge(365);
 
     expect($purge['general'])->toBe(1)
         ->and(DB::table('activity_log')->pluck('id')->map(fn (mixed $id): int => (int) $id)->all())->toBe([$rowMadeYoung])
@@ -93,7 +93,7 @@ it('never deletes a row that is no longer past its floor when the delete runs', 
 
 it('schedules the purge on one server and without overlapping runs', function (): void {
     $purgeEvent = collect(app(Schedule::class)->events())
-        ->first(fn (ScheduledEvent $event): bool => str_contains((string) $event->command, 'audit:purge'));
+        ->first(fn (ScheduledEvent $event): bool => str_contains((string) $event->command, 'audit:prune'));
 
     expect($purgeEvent)->not->toBeNull()
         ->and($purgeEvent->withoutOverlapping)->toBeTrue()
@@ -118,6 +118,8 @@ it('reads the ids to delete from the write connection, so a stale replica cannot
             $table->id();
             $table->string('log_name')->nullable();
             $table->dateTime('created_at');
+            $table->dateTime('retain_until')->nullable();
+            $table->boolean('is_erasure_record')->default(false);
         });
     }
 
@@ -138,7 +140,7 @@ it('reads the ids to delete from the write connection, so a stale replica cannot
     DB::setDefaultConnection('split');
 
     try {
-        $purge = RetentionPurger::fromConfig(config())->purge(365);
+        $purge = RetentionPurgeService::fromConfig(config())->purge(365);
     } finally {
         DB::setDefaultConnection($defaultConnection);
         @unlink($readerPath);
@@ -181,13 +183,13 @@ it('honours both floors and finishes when two sessions purge the same rows (Code
         DB::setDefaultConnection('second_session');
 
         try {
-            $secondSession = RetentionPurger::fromConfig(config())->purge(365);
+            $secondSession = RetentionPurgeService::fromConfig(config())->purge(365);
         } finally {
             DB::setDefaultConnection($defaultConnection);
         }
     });
 
-    $firstSession = RetentionPurger::fromConfig(config())->purge(365);
+    $firstSession = RetentionPurgeService::fromConfig(config())->purge(365);
 
     expect(DB::table('activity_log')->orderBy('id')->pluck('id')->map(fn (mixed $id): int => (int) $id)->all())->toBe($kept)
         ->and($firstSession['general'] + $secondSession['general'])->toBe(count($generalOld))
@@ -230,7 +232,7 @@ it('finishes when the purge runs inside a repeatable-read transaction and anothe
             DB::setDefaultConnection('second_session');
 
             try {
-                $secondSession = RetentionPurger::fromConfig(config())->purge(365);
+                $secondSession = RetentionPurgeService::fromConfig(config())->purge(365);
             } finally {
                 DB::setDefaultConnection($defaultConnection);
             }
@@ -239,7 +241,7 @@ it('finishes when the purge runs inside a repeatable-read transaction and anothe
 
     // A product job calling the clean action inside its own transaction (InnoDB default: REPEATABLE READ).
     DB::statement('SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ');
-    $firstSession = DB::transaction(fn (): array => RetentionPurger::fromConfig(config())->purge(365));
+    $firstSession = DB::transaction(fn (): array => RetentionPurgeService::fromConfig(config())->purge(365));
 
     expect($firstSession)->toBe(['general' => 0, 'security' => 0])
         ->and($secondSession)->toBe(['general' => 7, 'security' => 7])

@@ -6,7 +6,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\Schema;
 use Qiick\Audit\Models\Activity;
-use Qiick\Audit\Support\SecretAttributeFloor;
+use Qiick\Audit\Services\SecretAttributeFloorService;
 use Qiick\Audit\Tests\Support\CreatesKeyedRecordTables;
 use Qiick\Audit\Tests\Support\Models\AuditedAccount;
 use Qiick\Audit\Tests\Support\Models\AuditedAccountLoggingPaths;
@@ -107,7 +107,7 @@ it('redacts encrypted, hashed and floor attributes on create (A1)', function ():
 
     expect($changes['attributes'])->toMatchArray(array_fill_keys(
         ['password', 'Remember_Token', 'secret', 'private_key', 'api_token', 'recovery_settings', 'pin'],
-        SecretAttributeFloor::REDACTED,
+        SecretAttributeFloorService::REDACTED,
     ));
     expectNoSecretValueIn($changes);
 });
@@ -124,7 +124,7 @@ it('records that a secret changed, never its old or new value (A1, review B5)', 
 
     $changes = loggedAttributeChanges('updated');
 
-    $redacted = SecretAttributeFloor::REDACTED;
+    $redacted = SecretAttributeFloorService::REDACTED;
 
     expect($changes['attributes'])->toEqual(['name' => 'Ada L.', 'password' => $redacted, 'api_token' => $redacted, 'pin' => $redacted])
         ->and($changes['old'])->toEqual(['name' => 'Ada', 'password' => $redacted, 'api_token' => $redacted, 'pin' => $redacted]);
@@ -137,8 +137,8 @@ it('logs a password change on its own, without the value (review B5)', function 
     $account->update(['password' => 'hunter3']);
 
     expect(loggedAttributeChanges('updated'))->toEqual([
-        'attributes' => ['password' => SecretAttributeFloor::REDACTED],
-        'old' => ['password' => SecretAttributeFloor::REDACTED],
+        'attributes' => ['password' => SecretAttributeFloorService::REDACTED],
+        'old' => ['password' => SecretAttributeFloorService::REDACTED],
     ]);
 });
 
@@ -155,7 +155,7 @@ it('logs a two-factor confirmation with its time (review B5)', function (): void
         'password_changed_at' => '2026-11-24 09:30:00',
         'token_estimate' => 5,
         // No cast says it is a number, so the secret part `session` redacts it (fail closed).
-        'session_lifetime' => SecretAttributeFloor::REDACTED,
+        'session_lifetime' => SecretAttributeFloorService::REDACTED,
     ])->and($changes['old'])->toMatchArray(['two_factor_confirmed_at' => null, 'token_estimate' => null]);
 });
 
@@ -168,7 +168,7 @@ it('keeps them out of old on delete (A1)', function (): void {
     expectNoSecretValueIn($changes);
 });
 
-it('uses the design defaults: default log, only dirty, no empty changes', function (): void {
+it('uses the package defaults: default log, only dirty, no empty changes', function (): void {
     $account = createAuditedAccount();
     $account->update(['name' => 'Ada']);
 
@@ -195,7 +195,7 @@ it('redacts secrets a model logs explicitly, by path or through a relation (A1)'
     $activity = Activity::query()->where('log_name', 'accounts')->sole();
     $changes = $activity->attribute_changes?->toArray() ?? [];
 
-    $redacted = SecretAttributeFloor::REDACTED;
+    $redacted = SecretAttributeFloorService::REDACTED;
 
     expect($changes['attributes'])->toEqual([
         'name' => 'Grace',
@@ -216,7 +216,7 @@ it('applies config additions to the floor', function (): void {
 
     $changes = loggedAttributeChanges('created');
 
-    expect($changes['attributes']['email'])->toEqual(SecretAttributeFloor::REDACTED)
+    expect($changes['attributes']['email'])->toEqual(SecretAttributeFloorService::REDACTED)
         ->and($changes['attributes']['name'])->toEqual('Ada');
 });
 
@@ -227,7 +227,7 @@ it('keeps the built-in floor when the config list is emptied (A1)', function ():
 
     $changes = loggedAttributeChanges('created');
 
-    expect($changes['attributes'])->toMatchArray(array_fill_keys(['password', 'Remember_Token', 'secret', 'private_key'], SecretAttributeFloor::REDACTED));
+    expect($changes['attributes'])->toMatchArray(array_fill_keys(['password', 'Remember_Token', 'secret', 'private_key'], SecretAttributeFloorService::REDACTED));
     expectNoSecretValueIn($changes);
 });
 
@@ -259,7 +259,7 @@ it('redacts secret keys nested at any depth in a JSON column (A1, review B2)', f
 
     $created = loggedAttributeChanges('created');
 
-    $redacted = SecretAttributeFloor::REDACTED;
+    $redacted = SecretAttributeFloorService::REDACTED;
     $createdSettings = ['theme' => 'dark', 'Password' => $redacted, 'nested' => ['secret' => $redacted, 'list' => [['private_key' => $redacted, 'label' => 'kept']]]];
 
     expect($created['attributes']['settings'])->toEqual($createdSettings);
@@ -286,8 +286,8 @@ it('redacts secret keys in collection and array object casts (A1)', function ():
 
     $changes = loggedAttributeChanges('created');
 
-    expect($changes['attributes']['options'])->toEqual(['secret' => SecretAttributeFloor::REDACTED, 'mode' => 'fast'])
-        ->and($changes['attributes']['flags'])->toEqual(['two_factor_secret' => SecretAttributeFloor::REDACTED, 'beta' => true]);
+    expect($changes['attributes']['options'])->toEqual(['secret' => SecretAttributeFloorService::REDACTED, 'mode' => 'fast'])
+        ->and($changes['attributes']['flags'])->toEqual(['two_factor_secret' => SecretAttributeFloorService::REDACTED, 'beta' => true]);
     expectNoSecretValueIn($changes);
 });
 
