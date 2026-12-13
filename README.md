@@ -19,15 +19,13 @@ Shared audit log for qiick Laravel products: the activity_log table, a secret-sa
 
 ## What it is / who it is for / not for
 
-**What it is.** A shared `activity_log` on top of [`spatie/laravel-activitylog`](https://github.com/spatie/laravel-activitylog) v5, with string morph ids, `public_id`, optional `organisation_id`, a secret-safe logging trait, server-side attribution, a GDPR anonymisation contract and a two-floor retention purge.
+**What it is.** A shared `activity_log` on top of [`spatie/laravel-activitylog`](https://github.com/spatie/laravel-activitylog) v5, with string morph ids, `public_id`, optional `organisation_id`, a secret-safe logging trait, server-side attribution, a GDPR anonymisation contract, a two-floor retention purge, and an authenticated hash chain (`audit:seal` / `audit:verify`, on by default).
 
 **Who it is for.** qiick Laravel 12–13 products that need one audit log, one attribution model and one erasure/retention contract.
 
 **Who it is not for.** Not an audit UI. Product-specific audit tables stay in the products. It is not a replacement for application logs (`Log::`), and it is not a drop-in for apps that only want Spatie's logger without fleet attribution, redaction or purge.
 
-Part of the qiick fleet. Binding design:
-`projects/qiick/packages/laravel-audit-design.md` in the knowledge base
-(decisions: `decisions/2026-11-23-pre-1-0-extractions.md`).
+Part of the qiick fleet.
 
 ## Status
 
