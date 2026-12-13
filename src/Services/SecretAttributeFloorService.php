@@ -42,6 +42,15 @@ final class SecretAttributeFloorService
     /** What a secret value is replaced with. */
     public const string REDACTED = '[redacted]';
 
+    /** Recognisable credential formats in values under otherwise harmless keys. */
+    private const string SECRET_VALUE_PATTERN = '~
+        \bBearer\s+(?:[-a-z0-9._+/=]{16,}|[-a-z0-9._+/=]+(?=\s*\z))
+        | \beyJ[-a-z0-9_]+\.(?:[-a-z0-9_]+\.|(?:[-a-z0-9_]*\.){3})[-a-z0-9_]+
+        | \bwhsec_[a-z0-9+/=_-]+
+        | -----BEGIN\ (?:[A-Z]+\ )*PRIVATE\ KEY-----
+        | \b[a-z][a-z0-9+.-]*://[^\s/@:]+:[^\s/@]+@
+    ~ix';
+
     /** @var list<string> normalised exact floor names */
     private readonly array $floorNames;
 
@@ -176,10 +185,10 @@ final class SecretAttributeFloorService
     /**
      * @param  list<string>  $keys
      */
-    public function namesAFloorKey(array $keys): bool
+    public function namesAFloorKey(array $keys, bool $shouldMatchNameParts = true): bool
     {
         foreach ($keys as $key) {
-            if ($this->isFloorName($key)) {
+            if ($this->isFloorName($key, shouldMatchNameParts: $shouldMatchNameParts)) {
                 return true;
             }
         }
@@ -222,25 +231,70 @@ final class SecretAttributeFloorService
     }
 
     /**
+     * Apply the floor to the caller's metadata before server attribution is added.
+     *
+     * @param  array<array-key, mixed>  $properties
+     * @return array<array-key, mixed>
+     */
+    public function redactProperties(array $properties): array
+    {
+        return $this->redactChangePaths($properties, null, shouldKeepScalarMetadata: true);
+    }
+
+    /** Detect a credential even when its surrounding key or text is harmless. */
+    public static function hasSecretValue(mixed $value): bool
+    {
+        if (! is_string($value)) {
+            return false;
+        }
+
+        if (preg_match(self::SECRET_VALUE_PATTERN, $value) === 1) {
+            return true;
+        }
+
+        preg_match_all('~\bBasic\s+([a-z0-9+/]+={0,2})(?![a-z0-9+/=])~i', $value, $candidates);
+
+        foreach ($candidates[1] as $candidate) {
+            $decoded = base64_decode($candidate, strict: true);
+
+            if ($decoded !== false && str_contains($decoded, ':')) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** Preserve numeric and flag metadata while protecting exact keys and structured credentials. */
+    private function isPropertySecret(string $key, mixed $value, bool $shouldKeepScalarMetadata): bool
+    {
+        $shouldMatchNameParts = $shouldKeepScalarMetadata
+            ? $value !== null && (! is_scalar($value) || is_string($value))
+            : ! is_bool($value);
+
+        return $this->namesAFloorKey([$key, ...explode('.', str_replace('->', '.', $key))], $shouldMatchNameParts);
+    }
+
+    /**
      * @param  array<array-key, mixed>  $valuesByPath
      * @return array<array-key, mixed>
      */
-    private function redactChangePaths(array $valuesByPath, mixed $subject): array
+    private function redactChangePaths(array $valuesByPath, mixed $subject, bool $shouldKeepScalarMetadata = false): array
     {
         $redactedSection = [];
 
         foreach ($valuesByPath as $attributePath => $value) {
             $isSecret = is_string($attributePath) && ($subject instanceof Model
                 ? $this->isSecret($subject, $attributePath)
-                : $this->namesAFloorKey(explode('.', str_replace('->', '.', $attributePath))));
+                : $this->isPropertySecret($attributePath, $value, $shouldKeepScalarMetadata));
 
-            $redactedSection[$attributePath] = $isSecret ? self::REDACTED : $this->redactNestedKeys($value);
+            $redactedSection[$attributePath] = $isSecret ? self::REDACTED : $this->redactNestedKeys($value, $shouldKeepScalarMetadata);
         }
 
         return $redactedSection;
     }
 
-    private function redactNestedKeys(mixed $value): mixed
+    private function redactNestedKeys(mixed $value, bool $shouldKeepScalarMetadata = false): mixed
     {
         // Collections, array objects and value objects reach the log as their
         // JSON form, so they are redacted in that form.
@@ -249,15 +303,15 @@ final class SecretAttributeFloorService
         }
 
         if (! is_array($value)) {
-            return $value;
+            return self::hasSecretValue($value) ? self::REDACTED : $value;
         }
 
         $redactedValue = [];
 
         foreach ($value as $key => $nestedValue) {
-            $redactedValue[$key] = is_string($key) && $this->isFloorName($key)
+            $redactedValue[$key] = is_string($key) && $this->isPropertySecret($key, $nestedValue, $shouldKeepScalarMetadata)
                 ? self::REDACTED
-                : $this->redactNestedKeys($nestedValue);
+                : $this->redactNestedKeys($nestedValue, $shouldKeepScalarMetadata);
         }
 
         return $redactedValue;
@@ -269,7 +323,7 @@ final class SecretAttributeFloorService
      * count (`two_factor_confirmed_at` records who enabled it, and its value
      * is a time, not a secret).
      */
-    private function isFloorName(string $name, ?string $castType = null): bool
+    private function isFloorName(string $name, ?string $castType = null, bool $shouldMatchNameParts = true): bool
     {
         $normalisedName = self::normalise($name);
 
@@ -277,7 +331,7 @@ final class SecretAttributeFloorService
             return true;
         }
 
-        if (self::holdsNoSecret($name, $castType)) {
+        if (! $shouldMatchNameParts || self::holdsNoSecret($name, $castType)) {
             return false;
         }
 

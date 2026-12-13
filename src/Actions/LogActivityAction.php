@@ -24,7 +24,7 @@ use Spatie\Activitylog\Actions\LogActivityAction as SpatieLogActivityAction;
  *
  * It writes the server-side attribution last, after every product
  * beforeLogging callback (ActivityAttributionService), so the server always wins. It
- * redacts secret values in attribute_changes, resolves description
+ * redacts secret values in properties and attribute_changes, resolves description
  * placeholders through the secret floor, and replaces any public_id a
  * caller set, clears the reserved and chain columns (trace_id, content_hash,
  * previous_hash, personal_digest, personal_salt, batch_uuid) and the legal
@@ -45,6 +45,8 @@ class LogActivityAction extends SpatieLogActivityAction
             throw new LogicException('activitylog.activity_model must extend '.Activity::class.'.');
         }
 
+        $secretFloor = SecretAttributeFloorService::configured();
+        $activity->properties = collect($secretFloor->redactProperties($activity->properties?->all() ?? []));
         app(ActivityAttributionService::class)->attribute($activity);
 
         // Server wins: a public_id a caller set through tap() is replaced.
@@ -80,7 +82,7 @@ class LogActivityAction extends SpatieLogActivityAction
         if (is_string($logName)) {
             $activity->setAttribute('log_name', RetentionPurgeService::normaliseLogName($logName));
         }
-        $this->redactSecretChanges($activity);
+        $this->redactSecretChanges($activity, $secretFloor);
 
         parent::save($activity);
     }
@@ -91,7 +93,7 @@ class LogActivityAction extends SpatieLogActivityAction
      * the change is recorded without its value (SecretAttributeFloorService). The
      * subject is read only when it is already set on the row.
      */
-    private function redactSecretChanges(Model $activity): void
+    private function redactSecretChanges(Model $activity, SecretAttributeFloorService $secretFloor): void
     {
         $attributeChanges = $activity->getAttribute('attribute_changes');
 
@@ -99,7 +101,7 @@ class LogActivityAction extends SpatieLogActivityAction
             return;
         }
 
-        $activity->setAttribute('attribute_changes', collect(SecretAttributeFloorService::configured()->redactChanges(
+        $activity->setAttribute('attribute_changes', collect($secretFloor->redactChanges(
             $attributeChanges->all(),
             $activity->relationLoaded('subject') ? $activity->getRelation('subject') : null,
         )));
@@ -132,7 +134,7 @@ class LogActivityAction extends SpatieLogActivityAction
                 ? self::loadedAttribute($target, $path, $secretFloor)
                 : ($secretFloor->namesAFloorKey(explode('.', $path)) ? null : data_get($target, $path));
 
-            return is_scalar($value) ? (string) $value : $placeholder;
+            return is_scalar($value) && ! SecretAttributeFloorService::hasSecretValue($value) ? (string) $value : $placeholder;
         }, $description) ?? $description;
     }
 

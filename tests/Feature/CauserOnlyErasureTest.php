@@ -94,7 +94,7 @@ it('scrubs the person\'s identifiers inside the other subject\'s attributes', fu
     ]);
 });
 
-it('scrubs every personal key where the person is the subject', function (): void {
+it('scrubs the subject’s personal keys and keeps the causer’s IP address', function (): void {
     $activityId = seedCausedActivity('user', '42', '1', ['ip' => '198.51.100.4'], [
         'attributes' => ['name' => 'Countess', 'username' => 'lovelace', 'role' => 'admin'],
     ]);
@@ -103,7 +103,7 @@ it('scrubs every personal key where the person is the subject', function (): voi
 
     expect(erasedActivityJson($activityId, 'attribute_changes'))->toEqual([
         'attributes' => ['name' => 'erased', 'username' => 'erased', 'role' => 'admin'],
-    ])->and(erasedActivityJson($activityId, 'properties'))->toEqual(['ip' => 'erased']);
+    ])->and(erasedActivityJson($activityId, 'properties'))->toEqual(['ip' => '198.51.100.4']);
 });
 
 it('keeps the other subject\'s attributes when the person only acted through their API key', function (): void {
@@ -410,7 +410,7 @@ it('does not scrub a longer email that only contains the person\'s address as a 
     ]);
 });
 
-it('keeps another person\'s api_key_prefix when the erased person is only the subject', function (): void {
+it('keeps the causer’s API key prefix and IP address when only the subject is erased', function (): void {
     $otherKeyId = (string) Str::uuid();
     $activityId = seedCausedActivity('user', '42', '1', [
         'api_key_id' => $otherKeyId,
@@ -425,7 +425,7 @@ it('keeps another person\'s api_key_prefix when the erased person is only the su
     expect(erasedActivityJson($activityId, 'properties'))->toEqual([
         'api_key_id' => $otherKeyId,
         'api_key_prefix' => 'exc_live_bob',
-        'ip' => 'erased',
+        'ip' => '203.0.113.9',
     ])->and(erasedActivityJson($activityId, 'attribute_changes'))->toEqual([
         'attributes' => ['name' => 'erased'],
     ]);

@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Str;
 use Qiick\Audit\Contracts\AuditAnonymiserContract;
+use Qiick\Audit\Erasure\AuditEraser;
 use Qiick\Audit\Events\ActivityAnonymisedEvent;
 use Qiick\Audit\Events\SubjectErasedEvent;
 use Qiick\Audit\Export\AuditExporter;
@@ -605,6 +606,30 @@ it('X18: removes another actor’s request context and causer id from a row abou
 })->with([
     'another user' => [['causer_type' => 'user', 'causer_id' => '990000']],
     'no causer' => [['causer_type' => null, 'causer_id' => null]],
+]);
+
+it('preserves foreign request context in erasure and withholds it in export', function (array $attribution, bool $isExported, bool $isScrubbed): void {
+    $context = ['ip' => '203.0.113.9', 'IP_Address' => '203.0.113.10', 'user_agent' => 'Example 202 555 0123'];
+    $row = seedExporterRow([
+        'causer_type' => $attribution['causer_type'],
+        'causer_id' => $attribution['causer_id'],
+        'properties' => json_encode([...$context, ...($attribution['properties'] ?? []), 'name' => 'Ada'], JSON_THROW_ON_ERROR),
+    ]);
+
+    $exported = app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID, [EXPORT_CREDENTIAL_ID])['activity_log']['rows'][0];
+    app(AuditEraser::class)->erase(EXPORT_USER_KEY, EXPORT_PUBLIC_ID, AuditEraser::ANONYMISE, [EXPORT_CREDENTIAL_ID], ['Example']);
+    $stored = DB::table('activity_log')->where('public_id', $row['public_id'])->sole();
+    $exportedProperties = json_decode((string) $exported['properties'], true, flags: JSON_THROW_ON_ERROR);
+    $storedProperties = json_decode($stored->properties, true, flags: JSON_THROW_ON_ERROR);
+
+    expect(array_intersect_key($exportedProperties, $context))->toEqual($isExported ? $context : [])
+        ->and(array_intersect_key($storedProperties, $context))->toEqual($isScrubbed ? array_fill_keys(array_keys($context), 'erased') : $context)
+        ->and($storedProperties['name'])->toBe('erased');
+})->with([
+    'other causer' => [['causer_type' => 'user', 'causer_id' => '990000'], false, false],
+    'no causer' => [['causer_type' => null, 'causer_id' => null], false, true],
+    'person caused the row' => [['causer_type' => 'user', 'causer_id' => EXPORT_USER_KEY], true, true],
+    'person holds the credential' => [['causer_type' => 'user', 'causer_id' => '990000', 'properties' => ['api_key_id' => EXPORT_CREDENTIAL_ID]], true, true],
 ]);
 
 it('X19: applies the shared ownership rule to rows a product anonymiser returns', function (): void {

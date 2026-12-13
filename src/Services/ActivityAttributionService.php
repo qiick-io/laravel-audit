@@ -75,6 +75,7 @@ final class ActivityAttributionService
     {
         $request = AuditContext::httpRequest();
         $userAgent = $request?->userAgent();
+        $userAgent = SecretAttributeFloorService::hasSecretValue($userAgent) ? SecretAttributeFloorService::REDACTED : $userAgent;
         $maxUserAgentLength = $this->configuredUserAgentMaxLength();
 
         // A reserved key is always removed: merge only the values the server
@@ -91,6 +92,7 @@ final class ActivityAttributionService
             // so a caller's value is always removed until then.
             'impersonator_id' => null,
             ActivityChainService::ERASED_IDS_PROPERTY => null,
+            ActivityChainService::ERASED_ROWS_PROPERTY => null,
         ];
 
         return collect($properties ?? [])

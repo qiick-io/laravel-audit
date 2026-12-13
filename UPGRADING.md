@@ -25,14 +25,21 @@ The package now signs new chains and erasure proofs with HMAC by default.
 The existing hash columns have room for the format, so this change adds no
 migration. Existing unkeyed sealed rows do not pass keyed verification.
 Reset a disposable beta database using the steps above before deploying
-keyed mode. Existing erasure records also need the beta reset because the verifier now
-requires a proof issued by the erasure transaction.
+keyed mode. UUID-only beta erasure records cannot verify the retained data on
+erased rows. New evidence includes a digest per scrubbed row, as explained in
+the [pre-RC erasure decision](docs/decisions/2026-12-13-erasure-request-context-and-chain-evidence.md).
 Preserve any populated audit store that must be retained and plan its
-transition separately. Avoid re-sealing historical evidence in place.
+transition separately. Avoid re-sealing historical evidence in place or
+signing existing erased rows as if the digest had been captured at erasure.
+If you supply a replacement anonymiser, stamp `anonymised_at` on every row
+the run scrubs. The package eraser records a proof even if an earlier run
+already removed the row's salt.
 
 Before the first seal, configure the signing key and run `audit:check`.
 The [verification runbook](docs/runbooks/audit-verification.md#key-rotation)
 explains how to keep evidence verifiable when keys rotate.
+If you published the beta configuration, copy the new parsing of
+`AUDIT_CHAIN_PREVIOUS_KEYS` so a blank value resolves to an empty list.
 
 ### Schema changes in the release candidate
 
@@ -41,6 +48,16 @@ records all columns and indexes. This includes 255-character tagged hashes,
 64-character salt capacity, unique positions within a chain, indexed
 ownership UUIDs, and an erasure marker. Fresh package writes use schema
 version 2. Run the beta reset above for a disposable database.
+
+Use the activity `public_id` in links and route parameters. The package uses
+it for implicit route binding. The package migration names the morph indexes
+`activity_log_subject` and `activity_log_causer`. Composer declares `ext-intl`,
+`ext-mbstring` and `composer-runtime-api` explicitly.
+
+Erasure now keeps the IP address and user agent on rows caused by another
+actor. A row without a causer can still carry the erased person's context,
+so erasure continues to scrub it. These rules apply to future erasure runs.
+See the [ownership decision](docs/decisions/2026-12-13-erasure-request-context-and-chain-evidence.md).
 
 The logging action supplies `created_at` and `updated_at` in UTC. Remove
 `createdAt()` and timestamp overrides from package logging calls. Existing
@@ -142,8 +159,8 @@ writes to the adopted table.
   break and warns about unsealed rows older than 65 minutes. The
   newest five to 65 minutes of rows are not yet sealed.
 - Erasure adds one `audit` / `anonymised` row per 1,000 scrubbed rows to the
-  instance chain. These records survive pruning and carry only public audit
-  row IDs.
+  instance chain. These records survive pruning and carry public audit row
+  IDs with their post-scrub digests.
 - A product anonymiser (`AuditAnonymiserContract`) must leave rows under legal
   hold unchanged: `AuditEraser` now rolls the erasure back with a
   `LogicException` when a held row changed. Rows it scrubs must get

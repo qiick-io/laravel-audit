@@ -51,6 +51,88 @@ it('replaces a public_id the caller set', function (): void {
     expect(Activity::query()->sole()->public_id)->not->toBe('0193a3b0-7c1d-7000-8000-00000000beef');
 });
 
+it('A1: redacts property secrets by key and value before saving or buffering', function (bool $isBuffered): void {
+    config()->set('activitylog.buffer.enabled', $isBuffered);
+
+    activity()->withProperties([
+        'password' => 'example password',
+        'nested' => (object) [
+            'api_token' => 'example token',
+            'dotted.clientSecret' => 'example client secret',
+            'p.a.s.s.w.o.r.d' => 'example password',
+            'adapter.pin' => 'example pin',
+            'headers' => ['received Bearer sample-credential.', 'Bearer abc', 'Basic '.base64_encode('sample:credential')],
+            'webhook' => 'whsec_c2FtcGxlLWtleS1tYXRlcmlhbA==',
+            'url' => 'https://user:example-password@example.test/path',
+            'key' => "-----BEGIN RSA PRIVATE KEY-----\nexample",
+            'attempt_count' => 3,
+        ],
+        'detail' => 'eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxIn0.example',
+        'ordinary' => 'Bearer authentication enabled',
+        'otherText' => 'Basic authentication enabled',
+    ])->log('received :properties.detail');
+    app(ActivityBuffer::class)->flush();
+
+    $stored = Activity::query()->sole();
+    expect($stored->description)->toBe('received :properties.detail')
+        ->and($stored->properties->all())->toEqual([
+            'password' => '[redacted]',
+            'nested' => [
+                'api_token' => '[redacted]',
+                'dotted.clientSecret' => '[redacted]',
+                'p.a.s.s.w.o.r.d' => '[redacted]',
+                'adapter.pin' => '[redacted]',
+                'headers' => ['[redacted]', '[redacted]', '[redacted]'],
+                'webhook' => '[redacted]',
+                'url' => '[redacted]',
+                'key' => '[redacted]',
+                'attempt_count' => 3,
+            ],
+            'detail' => '[redacted]',
+            'ordinary' => 'Bearer authentication enabled',
+            'otherText' => 'Basic authentication enabled',
+            'actor_kind' => 'unattended',
+        ]);
+})->with(['stored directly' => false, 'buffered' => true]);
+
+it('A1: keeps numeric, boolean and null property metadata under credential-related keys', function (): void {
+    config()->set('activitylog.buffer.enabled', false);
+
+    activity()->withProperties([
+        'revoked_access_token_count' => 12,
+        'revoked_refresh_token_count' => 0,
+        'revoked_authorization_code_count' => 7,
+        'context' => [
+            'session_duration' => 1.5,
+            'credential_revoked' => true,
+            'token_present' => false,
+            'authorization_id' => null,
+            'token_id' => 'example-identifier',
+            'session_id' => 'example-session',
+            'credential_label' => 'example-label',
+            'credential_values' => ['example'],
+            'authorization_header' => 'example-header',
+            'otp' => 123456,
+        ],
+    ])->log('Member credentials revoked');
+
+    $stored = Activity::query()->sole();
+    $context = $stored->properties->get('context');
+    expect($stored->properties->get('revoked_access_token_count'))->toBe(12)
+        ->and($stored->properties->get('revoked_refresh_token_count'))->toBe(0)
+        ->and($stored->properties->get('revoked_authorization_code_count'))->toBe(7)
+        ->and($context['session_duration'])->toBe(1.5)
+        ->and($context['credential_revoked'])->toBeTrue()
+        ->and($context['token_present'])->toBeFalse()
+        ->and($context['authorization_id'])->toBeNull()
+        ->and($context['token_id'])->toBe('[redacted]')
+        ->and($context['session_id'])->toBe('[redacted]')
+        ->and($context['credential_label'])->toBe('[redacted]')
+        ->and($context['credential_values'])->toBe('[redacted]')
+        ->and($context['authorization_header'])->toBe('[redacted]')
+        ->and($context['otp'])->toBe('[redacted]');
+});
+
 it('clears the reserved columns a caller set through tap() (issue #34)', function (bool $isBuffered): void {
     config()->set('activitylog.buffer.enabled', $isBuffered);
 

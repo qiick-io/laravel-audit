@@ -21,10 +21,10 @@ use Qiick\Audit\Models\Activity;
  * - a row under legal hold (`retain_until` after now, read from the locked
  *   row) is left exactly as it is; AuditEraser rolls an erasure back when a
  *   held row changed;
- * - every scrubbed row gets `anonymised_at`; AuditEraser then deletes its
- *   `personal_salt` and records it in the hash chain if the implementation
- *   did not, so audit:verify tells the erasure from tampering. A direct
- *   `anonymise()` call has no such backstop: it must do both itself;
+ * - every scrubbed row gets `anonymised_at`. In a fleet erasure, AuditEraser
+ *   deletes the personal salt and records a proof for replacement anonymisers,
+ *   including when they scrub an already erased row. A direct `anonymise()`
+ *   implementation handles both steps itself;
  * - a delegated row (`owner_principal_public_id` set) belongs to its owner
  *   only, never to the acting principal's other owners.
  *

@@ -159,6 +159,12 @@ class Activity extends SpatieActivity
         return (string) Str::uuid7();
     }
 
+    /** Keep the database primary key out of generated activity URLs. */
+    public function getRouteKeyName(): string
+    {
+        return 'public_id';
+    }
+
     /**
      * @return MorphTo<Model, $this>
      */

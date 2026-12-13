@@ -71,10 +71,10 @@ return new class extends Migration
             $table->string('event')->nullable()->index();
             $binary($table->string('subject_type')->nullable());
             $binary($table->string('subject_id', 64)->nullable());
-            $table->index(['subject_type', 'subject_id'], 'subject');
+            $table->index(['subject_type', 'subject_id'], 'activity_log_subject');
             $binary($table->string('causer_type')->nullable());
             $binary($table->string('causer_id', 64)->nullable());
-            $table->index(['causer_type', 'causer_id'], 'causer');
+            $table->index(['causer_type', 'causer_id'], 'activity_log_causer');
             $binary($table->uuid('organisation_id')->nullable());
             $table->json('attribute_changes')->nullable();
             $table->json('properties')->nullable();

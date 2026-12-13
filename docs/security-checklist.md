@@ -5,7 +5,7 @@ The risks of the design (`projects/qiick/packages/laravel-audit-design.md`
 
 | # | Attack or failure | Tests |
 | --- | --- | --- |
-| A1 | a new secret column leaks into `attribute_changes` | `tests/Feature/LogsActivitySecretFloorTest.php` (create, update, delete, explicit / JSON / relation paths, emptied config), `tests/Unit/SecretAttributeFloorTest.php` |
+| A1 | a secret leaks into `attribute_changes` or `properties` | `tests/Feature/LogsActivitySecretFloorTest.php` (create, update, delete, explicit / JSON / relation paths, emptied config), `tests/Unit/SecretAttributeFloorTest.php`, `tests/Feature/LogActivityActionTest.php` (nested keys, value patterns and placeholders on direct and buffered writes) |
 | A2 | a caller forges `api_key_id`, `ip` or `actor_kind` in properties | `tests/Feature/AttributionTest.php` (`overwrites reserved keys a caller forged`, `removes forged credential keys`, `wins over a product beforeLogging callback`, buffered rows) |
 | A3 | a caller stamps another tenant through `properties.organisation_id` | `tests/Feature/AttributionTest.php` (`never takes the organisation from properties`, `stamps an explicit organisation`, non-UUID refused) |
 | A4 | a multi-organisation user's row gets the wrong organisation | `tests/Feature/AttributionTest.php` (`asks the bound OrganisationResolverContract`): the package uses the product resolver's answer; choosing the active team is the product resolver's job (design §6.1) |
@@ -30,7 +30,10 @@ principal columns and hold at write time: `tests/Feature/AttributionTest.php`,
 `tests/Unit/ActivityHashFormatEnumTest.php`. Hash chain (seal, end-to-end
 verify, tampering of each column, deletion, removed hashes, prune gaps,
 erasure after seal, per-organisation chains, product anonymisers that skip
-holds or salts): `tests/Feature/ActivityChainTest.php`. A shared agent never
+holds or salts): `tests/Feature/ActivityChainTest.php` also proves that
+retained evidence remains verifiable after erasure and that one failed chain
+head cannot stall healthy chains. Request context ownership is tested in
+`tests/Feature/ExporterConformanceTest.php`. A shared agent never
 hands one owner's rows to another: `tests/Feature/ExporterConformanceTest.php`
 (X21), `tests/Feature/AuditEraserTest.php`. Deploy check on adopted tables
 (columns, widths, indexes, hash tags): `tests/Feature/AuditCheckCommandTest.php`. Write-once rows: `tests/Feature/ActivityImmutabilityTest.php`,

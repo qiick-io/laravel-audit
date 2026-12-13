@@ -25,6 +25,9 @@
     },
     "require": {
         "php": "^8.4",
+        "composer-runtime-api": "^2.0",
+        "ext-intl": "*",
+        "ext-mbstring": "*",
         "illuminate/console": "^12.0 || ^13.0",
         "illuminate/contracts": "^12.0 || ^13.0",
         "illuminate/database": "^12.0 || ^13.0",
