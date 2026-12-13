@@ -154,6 +154,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and per-row helpers so the scan can be read and tested in pieces. Comments
   moved with the code they describe.
 
+### Fixed
+
+- Restored compatibility with optional `qiick/laravel-access` attribution.
+  `RequestAttributeActorResolver` uses its `ActorResolverContract` to resolve
+  the actor and fails explicitly if the installed package has no resolver
+  binding. [#63](https://github.com/qiick-io/laravel-audit/pull/63)
+
 ## [0.1.0-beta.2] - 2026-11-27
 
 Second pre-release, the 1.0 release candidate contract: what freezes at
