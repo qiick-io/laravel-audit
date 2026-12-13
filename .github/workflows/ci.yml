@@ -288,8 +288,11 @@ jobs:
   migrations-frozen:
     uses: qiick-io/app-ui/.github/workflows/migrations-frozen.yml@7b508f81e9c12b4b1156dc11901090b7703e8b0f # app-ui #360
 
+  reuse:
+    uses: qiick-io/app-ui/.github/workflows/reuse.yml@7b508f81e9c12b4b1156dc11901090b7703e8b0f # app-ui #360
+
   nightly-failure:
-    needs: [package-matrix, tests, lint, phpstan, databases, erasure, mutation, standards, migrations-frozen]
+    needs: [package-matrix, tests, lint, phpstan, databases, erasure, mutation, standards, migrations-frozen, reuse]
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5
