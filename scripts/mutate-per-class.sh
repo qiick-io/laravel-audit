@@ -53,6 +53,8 @@ CLASSES=(
   'Qiick\Audit\Anonymisation\LowercaseAuditColumnExpression'
   'Qiick\Audit\Export\AuditExporter'
   'Qiick\Audit\Services\SettingsChangeLogService'
+  'Qiick\Audit\Testing\FakeAuditAnonymiser'
+  'Qiick\Audit\Testing\FakeOrganisationResolver'
 )
 
 MIN="${MUTATE_MIN:-95}"

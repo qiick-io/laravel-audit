@@ -11,6 +11,7 @@ use Qiick\Audit\Data\AuditActorData;
 use Qiick\Audit\Laravel\AuditServiceProvider;
 use Qiick\Audit\Resolvers\NullOrganisationResolver;
 use Qiick\Audit\Resolvers\RequestAttributeActorResolver;
+use Qiick\Audit\Testing\FakeAuditActorResolver;
 
 it('is registered by the test app', function (): void {
     expect(app()->getProviders(AuditServiceProvider::class))->toHaveCount(1);
@@ -62,15 +63,7 @@ it('resolves every product-replaceable contract to its default', function (): vo
 
 it('keeps a product resolver bound under the canonical contract', function (): void {
     $actor = new AuditActorData(null, 'web_session');
-    $resolver = new class($actor) implements AuditActorResolverContract
-    {
-        public function __construct(private readonly AuditActorData $actor) {}
-
-        public function current(): AuditActorData
-        {
-            return $this->actor;
-        }
-    };
+    $resolver = new FakeAuditActorResolver($actor);
 
     app()->instance(AuditActorResolverContract::class, $resolver);
 

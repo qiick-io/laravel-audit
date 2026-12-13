@@ -1,4 +1,4 @@
-# Request context ownership and retained erasure evidence
+# 2026-12-13: Request context ownership and retained erasure evidence
 
 ## Request context ownership
 

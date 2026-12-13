@@ -60,6 +60,17 @@ anonymiser binds the one contract, which declares `anonymise()`,
 Adding a method to a contract implemented by products is a breaking change and
 requires a major version.
 
+## Product test fakes
+
+- `Qiick\Audit\Testing\FakeAuditActorResolver` (class)
+- `Qiick\Audit\Testing\FakeAuditAnonymiser` (class)
+- `Qiick\Audit\Testing\FakeOrganisationResolver` (class)
+
+Bind a fake to its contract in the test container. Supply an actor or a
+nullable organisation ID to the resolver fakes. The organisation fake records
+the subject and causer in `calls`. The anonymiser accepts a direct row count,
+fleet erasure store counts and raw export rows. Its default results are empty.
+
 ## Config keys
 
 Every key sits in `config/audit.php`, which documents each one:
@@ -152,7 +163,8 @@ the impersonating principal's public id, and erasure will clear it like
 
 - `2026_11_24_000000_create_activity_log_table.php`, loaded unless
   `audit.migrations.load` is false. The columns are in
-  `docs/reference-schema.md`.
+  `docs/reference-schema.md`. The first RC freezes the migration as described
+  in the [upgrade guide](../UPGRADING.md#after-the-rc).
 
 ## Wire and storage formats
 
@@ -233,3 +245,8 @@ migration, never in place:
   `audit.erasure_tombstone`. A method added to a product-implemented contract
   is breaking, so it lands only in a major version. The removed 0.x aliases
   are not part of the frozen surface.
+
+## Deprecation policy
+
+See the [README deprecation policy](../README.md#deprecation-policy) for
+the support window and how removals are announced.

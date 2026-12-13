@@ -3,7 +3,7 @@
 The risks of the design (`projects/qiick/packages/laravel-audit-design.md`
 §7) and the tests that hold each one. Every item landed red first.
 
-| # | Attack or failure | Tests |
+| # | Attack or failure | Covering test |
 | --- | --- | --- |
 | A1 | a secret leaks into `attribute_changes` or `properties` | `tests/Feature/LogsActivitySecretFloorTest.php` (create, update, delete, explicit / JSON / relation paths, emptied config), `tests/Unit/SecretAttributeFloorTest.php`, `tests/Feature/LogActivityActionTest.php` (nested keys, value patterns and placeholders on direct and buffered writes) |
 | A2 | a caller forges `api_key_id`, `ip` or `actor_kind` in properties | `tests/Feature/AttributionTest.php` (`overwrites reserved keys a caller forged`, `removes forged credential keys`, `wins over a product beforeLogging callback`, buffered rows) |

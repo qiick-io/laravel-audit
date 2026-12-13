@@ -4,6 +4,16 @@
     "php": true,
     "package": true,
     "erasure": true,
+    "conventions": {
+        "adopted": ["F36", "F41", "F44"],
+        "divergences": {
+            "F9": {
+                "reason": "The checker reads the command body and misses chunking delegated to RetentionPurgeService. The prune command and Spatie clean both use its bounded delete loop.",
+                "decision": "docs/decisions/2026-12-13-retention-conventions-scanner.md",
+                "review_by": "2027-01-31"
+            }
+        }
+    },
     "requiredChecks": [
         "Erasure (E1–E14)",
         "Mutation (per-class ≥95%)",

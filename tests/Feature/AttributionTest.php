@@ -16,6 +16,7 @@ use Qiick\Audit\Contracts\OrganisationResolverContract;
 use Qiick\Audit\Data\AuditActorData;
 use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Resolvers\NullOrganisationResolver;
+use Qiick\Audit\Testing\FakeOrganisationResolver;
 use Qiick\Audit\Tests\Support\AccessActorKindEnum;
 use Qiick\Audit\Tests\Support\AccessActorResolverFake;
 use Qiick\Audit\Tests\Support\CreatesKeyedRecordTables;
@@ -261,20 +262,7 @@ it('asks the bound OrganisationResolverContract with the subject and the causer 
     $owner = IntegerKeyedRecord::query()->create(['name' => 'owner']);
     bindApiKey($owner);
 
-    $resolver = new class($activeOrganisation) implements OrganisationResolverContract
-    {
-        /** @var list<array{?Model, ?Model}> */
-        public array $calls = [];
-
-        public function __construct(private string $activeOrganisation) {}
-
-        public function resolve(?Model $subject, ?Model $causer): ?string
-        {
-            $this->calls[] = [$subject, $causer];
-
-            return strtoupper($this->activeOrganisation);
-        }
-    };
+    $resolver = new FakeOrganisationResolver(strtoupper($activeOrganisation));
     app()->instance(OrganisationResolverContract::class, $resolver);
 
     activity()->performedOn($subject)->log('resolved tenant');
