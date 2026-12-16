@@ -15,6 +15,7 @@ Format: [MADR-light](https://github.com/adr/madr/blob/main/docs/madr-light/templ
 | 0005 | Causer-only erasure preserves other subjects | 2026-11-27 | Accepted |
 | 0006 | Standard eraser after conformance pins the shape | 2026-11-25 | Accepted |
 | 0007 | batch_uuid reserved null-only at 1.0 | 2026-12-03 | Accepted |
+| 0008 | Ship Laravel Boost guidance in the package | 2026-12-16 | Accepted |
 
 ## Fleet decisions this package implements
 
