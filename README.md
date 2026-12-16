@@ -58,6 +58,8 @@ php artisan migrate
 A product that already has its own `activity_log` table follows the
 [adopted-table instructions](./UPGRADING.md#adopted-tables-externa-1x).
 
+In an application with Laravel Boost, run `php artisan boost:install` and select the package when prompted to install its [guidelines](resources/boost/guidelines/core.blade.php) and [skill](resources/boost/skills/qiick-audit-add-model-logging/SKILL.md).
+
 ## Configuration
 
 | Key | Default | Meaning |
