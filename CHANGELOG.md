@@ -8,6 +8,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.2] - 2026-12-17
+
+### Upgrade notes
+
+- **Export rows hold only scalars or null.** `AuditExporter::export()` exports
+  a plain column that a product anonymiser returns as an array or object as
+  `null`. A product that reads such a nested cell from the export must read it
+  from its own store. No config or schema change. See
+  [UPGRADING](UPGRADING.md#from-100-rc1-to-100-rc2).
+
+### Added
+
+- Root `llms.txt` and a README "what / who / not for" section so agents, GitHub and Packagist share one description.
+
+### Changed
+
+- `AuditExporter::export()` now guarantees the fleet export row shape: every
+  cell is a scalar or null. A plain column that a product anonymiser returns as
+  an array or object is exported as null instead of being passed through. The
+  default anonymiser already returned scalars, so its output is unchanged.
+- `SECURITY.md` names `1.x` as the first supported line, with its end date set
+  at the `1.0.0` release, and states the free, separate security releases, the
+  CVE ID on every advisory and how operators are told.
+- The standards check now enforces F37, F38 and F45 next to F36, F41 and F44,
+  and the pull request title check accepts the `security` commit type.
+- `docs/public-api.md` records the public names that keep their shape at
+  `1.0.0` as naming exceptions, and the architecture test fails on a new
+  unlisted name; source comments no longer cite private design
+  documents.
+
 ## [1.0.0-rc.1] - 2026-12-13
 
 ### Upgrade notes
@@ -399,7 +429,8 @@ First pre-release. Before `1.0.0` any minor version may break the public API
   `composer.json` `require` entry with constraint rationale, usage,
   maintainer, license, known risk and an in-package exit plan.
 
-[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.1...HEAD
+[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.2...HEAD
+[1.0.0-rc.2]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.1...v1.0.0-rc.2
 [1.0.0-rc.1]: https://github.com/qiick-io/laravel-audit/compare/v0.1.0-beta.2...v1.0.0-rc.1
 [0.1.0-beta.2]: https://github.com/qiick-io/laravel-audit/compare/v0.1.0-beta.1...v0.1.0-beta.2
 [0.1.0-beta.1]: https://github.com/qiick-io/laravel-audit/releases/tag/v0.1.0-beta.1

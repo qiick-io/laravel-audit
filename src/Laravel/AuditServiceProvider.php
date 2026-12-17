@@ -162,7 +162,7 @@ final class AuditServiceProvider extends ServiceProvider
     }
 
     /**
-     * Retention is a privacy obligation (design §10), so the purge does not
+     * Retention is a privacy obligation, so the purge does not
      * depend on a product remembering to schedule it: it runs daily unless
      * the product turns `audit.prune.schedule` off and runs it itself.
      */
