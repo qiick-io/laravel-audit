@@ -18,7 +18,11 @@ return [
         'traits' => [],
     ],
 
-    'suffixes' => [],
+    // Package roles of its own. PublicApiTest holds every other unsuffixed
+    // public name to the "Naming exceptions" list in docs/public-api.md.
+    'suffixes' => [
+        'Resolvers' => 'Resolver',
+    ],
 
     'controllerPublicMethods' => [],
 ];

@@ -12,20 +12,20 @@
 
 PHPStan at `max` and the existing CI checks cover PHP. CodeQL covers GitHub Actions and JavaScript/TypeScript.
 
-> **Pre-release.** `1.0.0-rc.1` is for testing in qiick products before
+> **Pre-release.** `1.0.0-rc.2` is for testing in qiick products before
 > `1.0.0`.
 
-Shared audit log for qiick Laravel products, on top of
-[`spatie/laravel-activitylog`](https://github.com/spatie/laravel-activitylog) v5:
-the common `activity_log` table (string morph ids, `public_id`, an optional
-`organisation_id`), a logging trait with a secret floor, server-side
-attribution (who acted, through which credential), a GDPR anonymisation
-contract and a two-floor retention purge. Product audit tables stay in the
-products.
+Shared audit log for qiick Laravel products: the activity_log table, a secret-safe logging trait, server-side attribution, GDPR anonymisation and two-floor retention.
 
-Part of the qiick fleet. Binding design:
-`projects/qiick/packages/laravel-audit-design.md` in the knowledge base
-(decisions: `decisions/2026-11-23-pre-1-0-extractions.md`).
+## What it is / who it is for / not for
+
+**What it is.** A shared `activity_log` on top of [`spatie/laravel-activitylog`](https://github.com/spatie/laravel-activitylog) v5, with string morph ids, `public_id`, optional `organisation_id`, a secret-safe logging trait, server-side attribution, a GDPR anonymisation contract, a two-floor retention purge, and an authenticated hash chain (`audit:seal` / `audit:verify`, on by default).
+
+**Who it is for.** qiick Laravel 12–13 products that need one audit log, one attribution model and one erasure/retention contract.
+
+**Who it is not for.** Not an audit UI. Product-specific audit tables stay in the products. It is not a replacement for application logs (`Log::`), and it is not a drop-in for apps that only want Spatie's logger without fleet attribution, redaction or purge.
+
+Part of the qiick fleet.
 
 ## Status
 
@@ -50,13 +50,15 @@ before upgrading from `0.1.0-beta.2`.
 ## Install
 
 ```bash
-composer require qiick/laravel-audit:1.0.0-rc.1
+composer require qiick/laravel-audit:1.0.0-rc.2
 php artisan vendor:publish --tag=audit-config
 php artisan migrate
 ```
 
 A product that already has its own `activity_log` table follows the
 [adopted-table instructions](./UPGRADING.md#adopted-tables-externa-1x).
+
+In an application with Laravel Boost, run `php artisan boost:install` and select the package when prompted to install its [guidelines](resources/boost/guidelines/core.blade.php) and [skill](resources/boost/skills/qiick-audit-add-model-logging/SKILL.md).
 
 ## Configuration
 

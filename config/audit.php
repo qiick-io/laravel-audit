@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /*
- * qiick/laravel-audit configuration (design §4, retention §10).
+ * qiick/laravel-audit configuration.
  *
  * The package merges its defaults into Spatie's `activitylog` key, so
  * Spatie keeps reading its own configuration.
@@ -38,7 +38,7 @@ return [
     /*
      * Extra keys in `properties` and `attribute_changes` that the anonymiser
      * scrubs, on top of ip, user_agent, email, username, name, first_name and
-     * last_name (design §5).
+     * last_name.
      */
     'personal_keys' => [],
 
@@ -99,7 +99,7 @@ return [
     ],
 
     /*
-     * Morph id columns (design §6.3). Only externa 1.x changes them, to
+     * Morph id columns. Only externa 1.x changes them, to
      * `subject_ref` / `causer_ref`, until its v2.
      */
     'columns' => [

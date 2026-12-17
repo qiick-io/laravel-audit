@@ -3,6 +3,20 @@
 This guide covers the pre-release sequence and the transition to the first
 release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
+## From 1.0.0-rc.1 to 1.0.0-rc.2
+
+Run `composer update qiick/laravel-audit`. There is no config or schema
+change, and `audit:check` needs no new step.
+
+**Export row shape.** `AuditExporter::export()` now guarantees that every cell
+of a row is a scalar or `null`. A plain column that a product's
+`AuditAnonymiserContract::ownedRowsForExport()` returns as an array or object
+is exported as `null` instead of passed through; the default anonymiser already
+returned scalars, so its output is unchanged. If the product's anonymiser
+returns nested values for a column, flatten them to a scalar there before
+upgrading, or read them from the product's own store. The row keys and the
+`basis` value are unchanged.
+
 ## From 0.1.0-beta.2 to 1.0.0-rc.1
 
 The RC folds schema changes into the original create migration. Laravel

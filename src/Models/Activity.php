@@ -18,7 +18,7 @@ use LogicException;
 use Spatie\Activitylog\Models\Activity as SpatieActivity;
 
 /**
- * An audit row of the shared activity_log table (design §3).
+ * An audit row of the shared activity_log table.
  *
  * Extends Spatie's model, so Spatie's logger, relations and scopes keep
  * working. The bigint `id` stays internal; `public_id` (UUID v7, RFC 9562) is
@@ -27,7 +27,7 @@ use Spatie\Activitylog\Models\Activity as SpatieActivity;
  * must keep extending it.
  *
  * The morph relations and scopes read their id columns from `audit.columns`
- * (design §6.3: externa 1.x points them at `subject_ref` / `causer_ref`), and
+ * (externa 1.x points them at `subject_ref` / `causer_ref`), and
  * the scopes bind ids as strings: the columns are string(64), and an integer
  * binding makes PostgreSQL refuse `varchar = integer` and MySQL compare the
  * column as a number (`'01' = 1`).
@@ -68,7 +68,7 @@ class Activity extends SpatieActivity
     }
 
     /**
-     * The bigint never leaves the database (design §3): serialised rows,
+     * The bigint never leaves the database: serialised rows,
      * resources and exports carry public_id. Kept out even after
      * makeVisible('id').
      *
@@ -243,7 +243,7 @@ class Activity extends SpatieActivity
     }
 
     /**
-     * The configured id column of a morph (design §6.3).
+     * The configured id column of a morph.
      *
      * @param  'subject_id'|'causer_id'  $defaultColumn
      */
