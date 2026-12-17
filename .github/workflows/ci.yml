@@ -163,7 +163,7 @@ jobs:
     services:
       database:
         # An empty image starts no container on a pull request that does not need it.
-        image: ${{ needs.package-matrix.outputs.run-databases == 'true' && matrix.database.image || '' }}
+        image: ${{ needs.package-matrix.outputs.run-databases == 'true' && matrix.database.image && (contains(matrix.database.image, '/') && matrix.database.image || format('mirror.gcr.io/library/{0}', matrix.database.image)) || '' }}
         env: ${{ matrix.database.environment }}
         ports:
           - ${{ matrix.database.port }}:${{ matrix.database.port }}
