@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.2] - 2026-12-17
+
+### Upgrade notes
+
+- **Export rows hold only scalars or null.** `AuditExporter::export()` exports
+  a plain column that a product anonymiser returns as an array or object as
+  `null`. A product that reads such a nested cell from the export must read it
+  from its own store. No config or schema change. See
+  [UPGRADING](UPGRADING.md#from-100-rc1-to-100-rc2).
+
 ### Added
 
 - Root `llms.txt` and a README "what / who / not for" section so agents, GitHub and Packagist share one description.
@@ -419,7 +429,8 @@ First pre-release. Before `1.0.0` any minor version may break the public API
   `composer.json` `require` entry with constraint rationale, usage,
   maintainer, license, known risk and an in-package exit plan.
 
-[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.1...HEAD
+[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.2...HEAD
+[1.0.0-rc.2]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.1...v1.0.0-rc.2
 [1.0.0-rc.1]: https://github.com/qiick-io/laravel-audit/compare/v0.1.0-beta.2...v1.0.0-rc.1
 [0.1.0-beta.2]: https://github.com/qiick-io/laravel-audit/compare/v0.1.0-beta.1...v0.1.0-beta.2
 [0.1.0-beta.1]: https://github.com/qiick-io/laravel-audit/releases/tag/v0.1.0-beta.1
