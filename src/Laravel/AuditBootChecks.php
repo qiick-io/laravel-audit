@@ -11,7 +11,7 @@ use Qiick\Audit\Models\Activity;
 use RuntimeException;
 
 /**
- * The checks that stop the application from booting (design §4):
+ * The checks that stop the application from booting:
  *
  * - the activity model, the logging action and the clean action are the
  *   package's, or extend them: the public_id, the string-safe scopes, the

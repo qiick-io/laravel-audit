@@ -8,7 +8,7 @@ use Qiick\Audit\Data\AuditActorData;
 
 /**
  * Who acted, as bound by the server after it verified a credential. Never
- * request input (design §4); the default is RequestAttributeActorResolver.
+ * request input; the default is RequestAttributeActorResolver.
  *
  * @api
  */

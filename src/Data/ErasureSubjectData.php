@@ -7,7 +7,7 @@ namespace Qiick\Audit\Data;
 use InvalidArgumentException;
 
 /**
- * The data subject whose audit data an erasure anonymises (design §4, §5).
+ * The data subject whose audit data an erasure anonymises.
  *
  * The tombstone replaces each personal value. Identifier forms used while
  * scrubbing (URL- and `\uXXXX`-encoded) must not match inside the tombstone,

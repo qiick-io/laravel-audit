@@ -23,7 +23,7 @@ use stdClass;
 use UnexpectedValueException;
 
 /**
- * The default AuditAnonymiser (design §5; decision 2026-11-29).
+ * The default AuditAnonymiser (decision 2026-11-29).
  *
  * For every row whose causer or subject is one of the subject's morph refs
  * (compared through the stored morph type, so a morph map is honoured, A7):

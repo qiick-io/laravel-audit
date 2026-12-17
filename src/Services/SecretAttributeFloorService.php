@@ -13,7 +13,7 @@ use ReflectionNamedType;
 use Spatie\Activitylog\Support\ChangeDetector;
 
 /**
- * The secret floor of the audit log (design §4 "trait secret floor", A1).
+ * The secret floor of the audit log (threat A1 of the security checklist).
  *
  * A secret value never reaches the log, but the fact that it changed does:
  * its value becomes `[redacted]` and the key stays, so "the password changed"

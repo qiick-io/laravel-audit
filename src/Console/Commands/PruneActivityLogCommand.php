@@ -10,7 +10,7 @@ use InvalidArgumentException;
 use Qiick\Audit\Services\RetentionPurgeService;
 
 /**
- * The retention purge (maintainer decision, 2026-11-23, design §10), scheduled daily by the
+ * The retention purge (maintainer decision, 2026-11-23), scheduled daily by the
  * provider: two passes on `created_at`, so the two floors can never be
  * conflated (RetentionPurgeService):
  * 1. rows outside the security logs (`log_name IS NULL OR log_name NOT IN

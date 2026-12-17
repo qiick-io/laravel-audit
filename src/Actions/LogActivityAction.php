@@ -19,7 +19,7 @@ use Spatie\Activitylog\Actions\LogActivityAction as SpatieLogActivityAction;
  *
  * Spatie's buffer inserts the raw attributes of the activity without firing
  * model events, so the `creating` hook that fills `public_id` never runs on
- * that path (design §6.3 spike). The action fills the model's unique ids
+ * that path. The action fills the model's unique ids
  * before either path stores the row.
  *
  * It writes the server-side attribution last, after every product
@@ -33,7 +33,7 @@ use Spatie\Activitylog\Actions\LogActivityAction as SpatieLogActivityAction;
  *
  * It also writes `schema_version` itself rather than relying on the column
  * default: externa's adopted table defaults to `0` (legacy rows), and every
- * row this package writes is the current format (design §3.1, §6.2).
+ * row this package writes is the current format.
  *
  * @api A product may extend it; boot fails unless the configured action does.
  */

@@ -503,6 +503,27 @@ it('X14: exports a row whose subject is one of the person’s public ids', funct
         ->and(array_keys($exported))->toEqualCanonicalizing(EXPORTED_COLUMNS);
 });
 
+it('exports a non-scalar plain column from a product anonymiser as null', function (): void {
+    $anonymiser = Mockery::mock(AuditAnonymiserContract::class);
+    $anonymiser->shouldReceive('ownedRowsForExport')->once()->andReturn([[
+        'public_id' => EXPORT_PUBLIC_ID,
+        'subject_type' => 'user',
+        'subject_id' => EXPORT_USER_KEY,
+        'causer_type' => 'user',
+        'causer_id' => EXPORT_USER_KEY,
+        'description' => ['nested' => 'not a cell'],
+        'schema_version' => 1,
+        'created_at' => '2026-11-30 09:00:00',
+    ]]);
+    app()->instance(AuditAnonymiserContract::class, $anonymiser);
+
+    $row = app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID)['activity_log']['rows'][0];
+
+    expect($row['scope'])->toBe('own')
+        ->and($row['description'])->toBeNull()
+        ->and($row['causer_id'])->toBe(EXPORT_USER_KEY);
+});
+
 it('X15: redacts JSON columns supplied as arrays by a product anonymiser', function (): void {
     $anonymiser = Mockery::mock(AuditAnonymiserContract::class);
     $anonymiser->shouldReceive('ownedRowsForExport')->once()->andReturn([[
