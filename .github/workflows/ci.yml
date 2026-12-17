@@ -289,7 +289,7 @@ jobs:
     uses: qiick-io/app-ui/.github/workflows/migrations-frozen.yml@7b508f81e9c12b4b1156dc11901090b7703e8b0f # app-ui #360
 
   reuse:
-    uses: qiick-io/app-ui/.github/workflows/reuse.yml@7b508f81e9c12b4b1156dc11901090b7703e8b0f # app-ui #360
+    uses: qiick-io/app-ui/.github/workflows/reuse.yml@50994e08fef1dccc54c5764767d7deeb89aee560 # app-ui PR 480
 
   nightly-failure:
     needs: [package-matrix, tests, lint, phpstan, databases, erasure, mutation, standards, migrations-frozen, reuse]
