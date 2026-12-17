@@ -66,16 +66,23 @@ The fleet code standard gives every class a role suffix. These public names
 keep their shape at `1.0.0`; renaming them at the release candidate would break
 every adopter's bindings and imports for no behaviour change:
 
-- `AuditEraser`, `ErasureReport` and `AuditExporter` are the names the fleet
-  erasure and export contracts prescribe for every package.
-- `ActivityAnonymiser`, `NullOrganisationResolver` and
-  `RequestAttributeActorResolver` use the package's own roles, `Anonymiser`
-  and `Resolver`, after the contracts they implement. The architecture test
-  enforces the `Resolver` suffix on `Qiick\Audit\Resolvers`.
-- `Audit` and `AuditContext` are the package's two static entry points, named
-  for what callers write (`Audit::inOrganisation()`).
-- `FakeAuditActorResolver`, `FakeAuditAnonymiser` and `FakeOrganisationResolver`
-  follow the fleet `Fake*` prefix for test fakes in `Testing` (F14).
+- `Qiick\Audit\Erasure\AuditEraser`: the fleet erasure contract prescribes this name.
+- `Qiick\Audit\Erasure\ErasureReport`: the fleet erasure contract prescribes this name.
+- `Qiick\Audit\Export\AuditExporter`: the fleet export contract prescribes this name.
+- `Qiick\Audit\Anonymisation\ActivityAnonymiser`: the package role `Anonymiser`, after `AuditAnonymiserContract`.
+- `Qiick\Audit\Resolvers\NullOrganisationResolver`: the package role `Resolver`, after `OrganisationResolverContract`.
+- `Qiick\Audit\Resolvers\RequestAttributeActorResolver`: the package role `Resolver`, after `AuditActorResolverContract`.
+- `Qiick\Audit\Audit`: static entry point, named for what callers write (`Audit::inOrganisation()`).
+- `Qiick\Audit\AuditContext`: static entry point for the verified credential.
+- `Qiick\Audit\Testing\FakeAuditActorResolver`: the fleet `Fake*` prefix for test fakes (F14).
+- `Qiick\Audit\Testing\FakeAuditAnonymiser`: the fleet `Fake*` prefix for test fakes (F14).
+- `Qiick\Audit\Testing\FakeOrganisationResolver`: the fleet `Fake*` prefix for test fakes (F14).
+
+`tests/Arch/PublicApiTest.php` fails when a public class without a fleet role
+suffix is missing from this list, or when a listed name no longer needs its
+exception. The architecture test also enforces the `Resolver` suffix on
+`Qiick\Audit\Resolvers`.
+
 - The boolean config keys `audit.chain.schedule`, `audit.prune.schedule`,
   `audit.migrations.load` and `audit.chain.keyed` keep the fleet's config
   switch names instead of an `is` / `should` prefix.

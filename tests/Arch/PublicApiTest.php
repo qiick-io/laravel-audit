@@ -56,6 +56,31 @@ it('lists every @api declaration in docs/public-api.md, and nothing else', funct
     expect($listedDeclarations)->toBe($apiDeclarations);
 });
 
+it('lists every public name without a fleet role suffix as a naming exception, and nothing else', function (): void {
+    $fleetRoleSuffixes = [
+        'Action', 'Builder', 'Command', 'Contract', 'Controller', 'Data', 'Enum', 'Event', 'Exception', 'Job', 'Listener',
+        'Middleware', 'Notification', 'Observer', 'Policy', 'Request', 'Resource', 'Response', 'Rule', 'Service',
+        'ServiceProvider', 'Trait',
+    ];
+    $page = (string) file_get_contents(dirname(__DIR__, 2).'/docs/public-api.md');
+    $section = explode("\n## ", explode("\n## Naming exceptions\n", $page)[1] ?? '')[0];
+    preg_match_all('/^- `(Qiick\\\\Audit\\\\[\w\\\\]+)`: /m', $section, $listed);
+
+    $unsuffixedPublicNames = array_values(array_filter(
+        array_keys(array_filter(
+            sourceDeclarationDocblocks(),
+            static fn (string $docblock): bool => str_contains($docblock, '@api'),
+        )),
+        // Only Eloquent models use bare nouns.
+        static fn (string $declaration): bool => ! str_starts_with($declaration, 'Qiick\\Audit\\Models\\')
+            && array_filter($fleetRoleSuffixes, static fn (string $suffix): bool => str_ends_with($declaration, $suffix)) === [],
+    ));
+    $listedExceptions = $listed[1];
+    sort($listedExceptions);
+
+    expect($listedExceptions)->toBe($unsuffixedPublicNames);
+});
+
 it('lists every config key of config/audit.php in docs/public-api.md', function (): void {
     $page = (string) file_get_contents(dirname(__DIR__, 2).'/docs/public-api.md');
     $configKeys = array_keys(Arr::dot(require dirname(__DIR__, 2).'/config/audit.php'));

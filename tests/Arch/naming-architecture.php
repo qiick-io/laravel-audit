@@ -18,8 +18,8 @@ return [
         'traits' => [],
     ],
 
-    // Package roles of its own. The names the table cannot express are the
-    // documented exceptions in docs/public-api.md ("Naming exceptions").
+    // Package roles of its own. PublicApiTest holds every other unsuffixed
+    // public name to the "Naming exceptions" list in docs/public-api.md.
     'suffixes' => [
         'Resolvers' => 'Resolver',
     ],

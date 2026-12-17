@@ -24,7 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The standards check now enforces F37, F38 and F45 next to F36, F41 and F44,
   and the pull request title check accepts the `security` commit type.
 - `docs/public-api.md` records the public names that keep their shape at
-  `1.0.0` as naming exceptions; source comments no longer cite private design
+  `1.0.0` as naming exceptions, and the architecture test fails on a new
+  unlisted name; source comments no longer cite private design
   documents.
 
 ## [1.0.0-rc.1] - 2026-12-13
