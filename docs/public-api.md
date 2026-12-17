@@ -60,6 +60,26 @@ anonymiser binds the one contract, which declares `anonymise()`,
 Adding a method to a contract implemented by products is a breaking change and
 requires a major version.
 
+## Naming exceptions
+
+The fleet code standard gives every class a role suffix. These public names
+keep their shape at `1.0.0`; renaming them at the release candidate would break
+every adopter's bindings and imports for no behaviour change:
+
+- `AuditEraser`, `ErasureReport` and `AuditExporter` are the names the fleet
+  erasure and export contracts prescribe for every package.
+- `ActivityAnonymiser`, `NullOrganisationResolver` and
+  `RequestAttributeActorResolver` use the package's own roles, `Anonymiser`
+  and `Resolver`, after the contracts they implement. The architecture test
+  enforces the `Resolver` suffix on `Qiick\Audit\Resolvers`.
+- `Audit` and `AuditContext` are the package's two static entry points, named
+  for what callers write (`Audit::inOrganisation()`).
+- `FakeAuditActorResolver`, `FakeAuditAnonymiser` and `FakeOrganisationResolver`
+  follow the fleet `Fake*` prefix for test fakes in `Testing` (F14).
+- The boolean config keys `audit.chain.schedule`, `audit.prune.schedule`,
+  `audit.migrations.load` and `audit.chain.keyed` keep the fleet's config
+  switch names instead of an `is` / `should` prefix.
+
 ## Product test fakes
 
 - `Qiick\Audit\Testing\FakeAuditActorResolver` (class)
@@ -206,8 +226,10 @@ the impersonating principal's public id, and erasure will clear it like
   `event`, `subject_type`, `causer_type`, `schema_version` and `created_at` —
   the type, public id, action and time — and never the other person's
   `description`, `properties`, `attribute_changes`, morph ids, organisation or
-  request identifiers. JSON columns are re-encoded strings; dates are RFC
-  3339 UTC (`…Z`). The selection is the same one erasure uses: subject and
+  request identifiers. Every cell is a scalar or null (the fleet export
+  contract): JSON columns are re-encoded strings, dates are RFC 3339 UTC
+  (`…Z`), and a plain column a product anonymiser returns in another shape is
+  exported as null. The selection is the same one erasure uses: subject and
   causer morph refs, supplied public UUIDs, credential keys in properties and
   the optional organisation scope. `AuditExporter` reads only, writes nothing
   and dispatches no event.

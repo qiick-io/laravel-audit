@@ -10,8 +10,8 @@ use InvalidArgumentException;
 use Qiick\Audit\Data\AuditActorData;
 
 /**
- * The credential the server verified for the current request or job
- * (design §4). The API key or OAuth middleware calls bindCredential() once
+ * The credential the server verified for the current request or job.
+ * The API key or OAuth middleware calls bindCredential() once
  * the credential is verified; every row logged afterwards is attributed to
  * the credential's owner principal and names the credential.
  *

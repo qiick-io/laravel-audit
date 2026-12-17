@@ -12,6 +12,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Root `llms.txt` and a README "what / who / not for" section so agents, GitHub and Packagist share one description.
 
+### Changed
+
+- `AuditExporter::export()` now guarantees the fleet export row shape: every
+  cell is a scalar or null. A plain column that a product anonymiser returns as
+  an array or object is exported as null instead of being passed through. The
+  default anonymiser already returned scalars, so its output is unchanged.
+- `SECURITY.md` names `1.x` as the first supported line, with its end date set
+  at the `1.0.0` release, and states the free, separate security releases, the
+  CVE ID on every advisory and how operators are told.
+- The standards check now enforces F37, F38 and F45 next to F36, F41 and F44,
+  and the pull request title check accepts the `security` commit type.
+- `docs/public-api.md` records the public names that keep their shape at
+  `1.0.0` as naming exceptions; source comments no longer cite private design
+  documents.
+
 ## [1.0.0-rc.1] - 2026-12-13
 
 ### Upgrade notes

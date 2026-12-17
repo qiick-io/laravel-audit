@@ -18,7 +18,11 @@ return [
         'traits' => [],
     ],
 
-    'suffixes' => [],
+    // Package roles of its own. The names the table cannot express are the
+    // documented exceptions in docs/public-api.md ("Naming exceptions").
+    'suffixes' => [
+        'Resolvers' => 'Resolver',
+    ],
 
     'controllerPublicMethods' => [],
 ];

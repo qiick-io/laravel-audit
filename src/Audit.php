@@ -17,7 +17,7 @@ use Qiick\Audit\Models\Activity;
 final class Audit
 {
     /**
-     * The explicit organisation of a row (design §4):
+     * The explicit organisation of a row:
      * `activity()->tap(Audit::inOrganisation($uuid))->log(...)`. It wins over
      * the OrganisationResolverContract; properties never set the column (A3).
      *

@@ -130,7 +130,7 @@ final class AuditExporter
      * second store and no second ownership rule.
      *
      * @param  list<string>  $publicIds  principal and credential UUIDs held by the person
-     * @return array{activity_log: array{basis: string, rows: list<array<string, mixed>>}}
+     * @return array{activity_log: array{basis: 'observed', rows: list<array<string, scalar|null>>}}
      */
     public function export(
         #[SensitiveParameter] string $userId,
@@ -210,7 +210,7 @@ final class AuditExporter
     /**
      * @param  array<array-key, mixed>  $row
      * @param  array{hasSubjectRef: bool, hasCauserRef: bool, hasCredential: bool, hasActingPrincipal: bool, hasCreator: bool, isOwnActivity: bool, isCauserOnly: bool}|null  $ownership
-     * @return array<string, mixed>
+     * @return array<string, scalar|null>
      */
     private static function exportRow(array $row, ?array $ownership): array
     {
@@ -231,10 +231,10 @@ final class AuditExporter
             $exported[$columnName] = match ($columnName) {
                 'attribute_changes' => self::redactJsonColumn($row[$columnName] ?? null),
                 'properties' => self::redactJsonColumn($row[$columnName] ?? null, $isForeignActor ? self::actorContextKeys() : []),
-                'causer_id', 'actor_principal_public_id', 'owner_principal_public_id' => $isForeignActor ? null : ($row[$columnName] ?? null),
+                'causer_id', 'actor_principal_public_id', 'owner_principal_public_id' => $isForeignActor ? null : self::scalarValue($row[$columnName] ?? null),
                 'schema_version' => self::integerValue($row[$columnName] ?? null),
                 'created_at', 'updated_at', 'anonymised_at', 'retain_until' => self::utcTimestamp($row[$columnName] ?? null),
-                default => $row[$columnName] ?? null,
+                default => self::scalarValue($row[$columnName] ?? null),
             };
         }
 
@@ -347,6 +347,16 @@ final class AuditExporter
         } catch (JsonException) {
             return null;
         }
+    }
+
+    /**
+     * The fleet export contract allows only scalar or null cells. A product
+     * anonymiser may return a column in another shape; it fails closed as null
+     * rather than leaking a nested structure the redaction never saw.
+     */
+    private static function scalarValue(mixed $stored): string|int|float|bool|null
+    {
+        return is_scalar($stored) ? $stored : null;
     }
 
     private static function integerValue(mixed $stored): int
