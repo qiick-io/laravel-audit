@@ -27,7 +27,7 @@ use Qiick\Audit\Services\RetentionPurgeService;
  */
 final class CheckAuditCommand extends Command
 {
-    private const string BETA_SCHEMA_FIX = 'For a disposable beta database, run php artisan migrate:fresh --seed. See UPGRADING.md#upgrading-from-a-beta.';
+    private const string BETA_SCHEMA_FIX = 'For a disposable beta database, run php artisan migrate:fresh --seed. See UPGRADING.md#from-010-beta2-to-100-rc1.';
 
     protected $signature = 'audit:check';
 
@@ -52,7 +52,7 @@ final class CheckAuditCommand extends Command
         $table = $activity->getTable();
         $schema = Schema::connection($activity->getConnectionName());
         $minimumWidths = [
-            $subjectIdColumn => 64, $causerIdColumn => 64, 'request_id' => 128, 'trace_id' => 32,
+            $subjectIdColumn => Activity::MORPH_ID_LENGTH, $causerIdColumn => Activity::MORPH_ID_LENGTH, 'request_id' => 128, 'trace_id' => 32,
             'content_hash' => 255, 'previous_hash' => 255, 'personal_digest' => 255, 'chain_key' => 64, 'personal_salt' => 64,
             'subject_morph_uuid' => 36, 'causer_morph_uuid' => 36, 'api_key_id' => 36, 'api_key_created_by' => 36,
             'chain_partition' => 64,
@@ -86,7 +86,7 @@ final class CheckAuditCommand extends Command
         $problems = [
             ...($hasIntegerPositions ? [] : ['needs a 64-bit integer chain_position']),
             ...($chainPartition === null ? ['needs a generated chain_partition for unique seal positions'] : []),
-            ...$this->narrowColumns($columns, $minimumWidths),
+            ...$this->columnProblems($columns, $minimumWidths, [$subjectIdColumn, $causerIdColumn]),
             ...$this->missingIndexes($schema->getIndexes($table), $subjectIdColumn, $causerIdColumn),
             ...$this->unknownHashFormats($activity, $hashes),
         ];
@@ -107,23 +107,27 @@ final class CheckAuditCommand extends Command
     }
 
     /**
-     * A column narrower than the package writes fails on the first long
-     * value. SQLite declares no width and stores any length.
+     * The same morph column must accept integer, UUID and ULID keys as
+     * strings. Laravel reports a bigint as int8 on PostgreSQL and integer
+     * on SQLite. Width checks also cover the other columns the package writes.
      *
-     * @param  list<array{name: string, type: string}>  $columns
+     * @param  list<array{name: string, type: string, type_name: string}>  $columns
      * @param  array<string, int>  $minimumWidths
+     * @param  list<string>  $morphIdColumns
      * @return list<string>
      */
-    private function narrowColumns(array $columns, array $minimumWidths): array
+    private function columnProblems(array $columns, array $minimumWidths, array $morphIdColumns): array
     {
         $problems = [];
 
-        foreach ($columns as ['name' => $name, 'type' => $type]) {
+        foreach ($columns as ['name' => $name, 'type' => $type, 'type_name' => $typeName]) {
             if (! isset($minimumWidths[$name])) {
                 continue;
             }
 
-            if (preg_match('/\((\d+)\)/', $type, $width) === 1 && $width[1] < $minimumWidths[$name]) {
+            if (in_array($name, $morphIdColumns, true) && preg_match('/\A(?:tinyint|smallint|mediumint|bigint|integer|int[248]?)\z/', $typeName) === 1) {
+                $problems[] = "has {$type} for {$name}. The morph ID {$name} must use a string column of at least {$minimumWidths[$name]} characters";
+            } elseif (preg_match('/\((\d+)\)/', $type, $width) === 1 && $width[1] < $minimumWidths[$name]) {
                 $problems[] = "stores {$name} in {$type}, narrower than the {$minimumWidths[$name]} characters the package writes";
             }
         }
