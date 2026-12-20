@@ -48,7 +48,7 @@ it('fails when the activity_log table is missing', function (): void {
 
     $this->artisan('audit:check')
         ->expectsOutput('The activity_log table is missing or lacks the columns id, public_id, log_name, description, event, subject_type, subject_id, causer_type, causer_id, actor_principal_public_id, owner_principal_public_id, organisation_id, attribute_changes, properties, schema_version, request_id, trace_id, content_hash, previous_hash, chain_key, personal_digest, personal_salt, batch_uuid, retain_until, anonymised_at, created_at, updated_at, chain_position, chain_partition, previous_created_at, is_erasure_record, subject_morph_uuid, causer_morph_uuid, api_key_id, api_key_created_by.')
-        ->expectsOutputToContain('UPGRADING.md#upgrading-from-a-beta')
+        ->expectsOutputToContain('UPGRADING.md#from-010-beta2-to-100-rc1')
         ->assertExitCode(1);
 });
 
@@ -90,6 +90,20 @@ function adoptedActivityLog(Closure $change): void
     Schema::table('activity_log', $change);
 }
 
+it('rejects a configured integer morph column on an adopted table', function (string $morphName): void {
+    $morphColumn = "{$morphName}_ref";
+    config()->set("audit.columns.{$morphName}_id", $morphColumn);
+
+    adoptedActivityLog(function (Blueprint $table) use ($morphName, $morphColumn): void {
+        $table->unsignedBigInteger($morphColumn)->nullable();
+        $table->index(["{$morphName}_type", $morphColumn]);
+    });
+
+    $this->artisan('audit:check')
+        ->expectsOutputToContain("morph ID {$morphColumn} must use a string column of at least 64 characters")
+        ->assertExitCode(1);
+})->with(['subject', 'causer']);
+
 it('fails when an adopted table lacks a chain column the first write fills', function (): void {
     adoptedActivityLog(function (Blueprint $table): void {
         $table->dropIndex('activity_log_chain_key_id');
@@ -111,7 +125,7 @@ it('fails when an index the package queries by is missing', function (string $in
 
     $this->artisan('audit:check')
         ->expectsOutput("The activity_log table has no index on ({$message}).")
-        ->expectsOutputToContain('UPGRADING.md#upgrading-from-a-beta')
+        ->expectsOutputToContain('UPGRADING.md#from-010-beta2-to-100-rc1')
         ->assertExitCode(1);
 })->with([
     ['activity_log_chain_key_id', 'chain_key, id'],

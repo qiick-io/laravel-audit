@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace Qiick\Audit\Relations;
 
+use Illuminate\Contracts\Database\Query\Expression;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
+use Illuminate\Database\Grammar;
 use Qiick\Audit\Models\Activity;
 
 /**
@@ -78,6 +81,44 @@ final class StringKeyedMorphMany extends MorphMany
         $this->getRelationQuery()
             ->whereIn($this->foreignKey, $parentKeys)
             ->where($this->morphType, $this->morphClass);
+    }
+
+    /**
+     * Existence and count queries compare two columns. Cast the parent key
+     * so the comparison uses text and the indexed audit column stays usable.
+     *
+     * @param  Builder<TRelatedModel>  $query
+     * @param  Builder<TDeclaringModel>  $parentQuery
+     * @return Builder<TRelatedModel>
+     */
+    public function getRelationExistenceQuery(Builder $query, Builder $parentQuery, $columns = '*'): Builder
+    {
+        $textType = match ($query->getModel()->getConnection()->getDriverName()) {
+            'mysql', 'mariadb' => 'char',
+            'sqlsrv' => 'varchar(max)',
+            default => 'text',
+        };
+        $parentKey = new readonly class($this->getQualifiedParentKeyName(), $textType) implements Expression
+        {
+            public function __construct(private string $column, private string $textType) {}
+
+            public function getValue(Grammar $grammar): string
+            {
+                $column = $grammar->wrap($this->column);
+
+                return "cast({$column} as {$this->textType})";
+            }
+        };
+
+        if ($query->getQuery()->from === $parentQuery->getQuery()->from) {
+            $table = $query->getModel()->getTable();
+            $alias = $this->getRelationCountHash();
+            $query->setModel($query->getModel()->setTable($alias))->from($table, $alias);
+        }
+
+        return $query->select($columns)
+            ->whereColumn($parentKey, '=', $query->qualifyColumn($this->getForeignKeyName()))
+            ->where($query->qualifyColumn($this->getMorphType()), $this->morphClass);
     }
 
     private static function stringOrNull(mixed $key): ?string
