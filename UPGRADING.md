@@ -3,6 +3,19 @@
 This guide covers the pre-release sequence and the transition to the first
 release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
+## From 1.0.0-rc.2 to 1.0.0-rc.3
+
+Run `composer update qiick/laravel-audit`, then `php artisan audit:check`.
+The package ships no new migration or config key.
+
+Audit relation existence and count queries such as `whereHas()` and
+`withCount()` now compare the parent key as text. `audit:check` rejects
+integer-backed subject and causer ID columns. If the check reports a custom
+morph ID column, back up the audit table and use an application-owned migration
+to convert the column to a string of at least 64 characters. Preserve existing
+IDs and indexes, then rerun the check. The shipped schema already uses string
+columns.
+
 ## From 1.0.0-rc.1 to 1.0.0-rc.2
 
 Run `composer update qiick/laravel-audit`. There is no config or schema
