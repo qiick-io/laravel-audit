@@ -110,6 +110,11 @@ final class AuditServiceProvider extends ServiceProvider
     {
         $config = $this->app->make('config');
         $packageDefaults = require __DIR__.'/../../config/audit.php';
+
+        if (! is_array($packageDefaults)) {
+            throw new LogicException('The package audit config must be an array.');
+        }
+
         $configuredAudit = $config->get('audit', []);
 
         if (! is_array($configuredAudit)) {
@@ -125,7 +130,7 @@ final class AuditServiceProvider extends ServiceProvider
                 throw new InvalidArgumentException("audit.{$block} must be an array.");
             }
 
-            $defaultBlock = is_array($packageDefaults) ? $packageDefaults[$block] : null;
+            $defaultBlock = $packageDefaults[$block] ?? null;
 
             if (! is_array($defaultBlock)) {
                 throw new LogicException("The package config has no audit.{$block} block.");

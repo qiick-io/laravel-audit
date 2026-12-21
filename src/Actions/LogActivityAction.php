@@ -42,6 +42,16 @@ use Spatie\Activitylog\Actions\LogActivityAction as SpatieLogActivityAction;
  */
 class LogActivityAction extends SpatieLogActivityAction
 {
+    public function execute(Model $activity, string $description): Model
+    {
+        try {
+            return parent::execute($activity, $description);
+        } catch (QueryException) {
+            // Laravel includes bound values in query exceptions. Leave the cause detached.
+            throw new AuditWriteException('The audit log could not write its database row.');
+        }
+    }
+
     protected function save(Model $activity): void
     {
         if (! $activity instanceof Activity) {
@@ -96,12 +106,7 @@ class LogActivityAction extends SpatieLogActivityAction
             }
         }
 
-        try {
-            parent::save($activity);
-        } catch (QueryException) {
-            // Laravel includes bound values in query exceptions. Leave the cause detached.
-            throw new AuditWriteException('The audit log could not write its database row.');
-        }
+        parent::save($activity);
     }
 
     /**

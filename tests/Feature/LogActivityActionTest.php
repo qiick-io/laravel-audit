@@ -190,17 +190,18 @@ it('writes and serialises UTC timestamps in a non-UTC application (A13)', functi
 
 it('rejects invalid morph ids before storing or buffering an audit row', function (string $role, string $key, bool $isBuffered): void {
     config()->set('activitylog.buffer.enabled', $isBuffered);
+    if ($role === 'renamed subject') {
+        config()->set('audit.columns.subject_id', 'subject_ref');
+    }
+
     $model = new UuidKeyedRecord(['id' => $key]);
     $logger = activity();
 
-    match ($role) {
-        'subject' => $logger->performedOn($model),
-        'causer' => $logger->causedBy($model),
-        'renamed subject' => $logger->tap(function (Activity $activity) use ($key): void {
-            config()->set('audit.columns.subject_id', 'subject_ref');
-            $activity->setAttribute('subject_ref', $key);
-        }),
-    };
+    if ($role === 'causer') {
+        $logger->causedBy($model);
+    } else {
+        $logger->performedOn($model);
+    }
 
     expect(fn () => $logger->log('invalid audit reference'))
         ->toThrow(InvalidMorphIdException::class, 'A morph ref id must have 1 to 64 characters.');
