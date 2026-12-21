@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.3] - 2026-12-21
+
+### Upgrade notes
+
+- Run `php artisan audit:check`. Installations with custom integer morph ID columns must convert them to string columns. See [UPGRADING](UPGRADING.md#from-100-rc2-to-100-rc3).
+
+### Fixed
+
+- Audit relation existence and count queries compare parent keys as strings, including integer model IDs. `audit:check` now reports integer-backed audit morph ID columns.
+
 ## [1.0.0-rc.2] - 2026-12-17
 
 ### Upgrade notes
@@ -429,7 +439,8 @@ First pre-release. Before `1.0.0` any minor version may break the public API
   `composer.json` `require` entry with constraint rationale, usage,
   maintainer, license, known risk and an in-package exit plan.
 
-[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.2...HEAD
+[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.3...HEAD
+[1.0.0-rc.3]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.2...v1.0.0-rc.3
 [1.0.0-rc.2]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.1...v1.0.0-rc.2
 [1.0.0-rc.1]: https://github.com/qiick-io/laravel-audit/compare/v0.1.0-beta.2...v1.0.0-rc.1
 [0.1.0-beta.2]: https://github.com/qiick-io/laravel-audit/compare/v0.1.0-beta.1...v0.1.0-beta.2
