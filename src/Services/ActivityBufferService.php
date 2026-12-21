@@ -19,9 +19,8 @@ final class ActivityBufferService extends ActivityBuffer
     {
         try {
             parent::flush();
-        } catch (QueryException) {
-            // Laravel includes bound values in query exceptions. Leave the cause detached.
-            throw new AuditWriteException('The audit log could not write its database row.');
+        } catch (QueryException $exception) {
+            throw AuditWriteException::fromQueryException($exception);
         }
     }
 }

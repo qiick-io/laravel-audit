@@ -43,6 +43,7 @@ the RC; `UPGRADING.md` has the beta-to-1.0 rename table.
 - `Qiick\Audit\Erasure\OrganisationScopeUnsupportedException` (class)
 - `Qiick\Audit\Events\ActivityAnonymisedEvent` (class)
 - `Qiick\Audit\Events\SubjectErasedEvent` (class)
+- `Qiick\Audit\Exceptions\AuditExportException` (class)
 - `Qiick\Audit\Exceptions\AuditWriteException` (class)
 - `Qiick\Audit\Exceptions\InvalidMorphIdException` (class)
 - `Qiick\Audit\Export\AuditExporter` (class)
@@ -66,7 +67,10 @@ The audit logging action accepts nullable subject and causer IDs. A non-null
 ID must be an integer or string of 1–64 characters when represented as text.
 An invalid ID raises `InvalidMorphIdException` before the action writes or
 buffers the row. A database write failure raises `AuditWriteException`.
-Its message is fixed and its exception chain carries no SQL or bindings.
+Its `context()` returns the SQLSTATE (`sql_state`) and native driver code
+(`driver_error_code`), with `null` for unavailable codes. Laravel adds these
+fields to its exception log. The message and exception chain omit SQL,
+bindings and the driver's original message.
 
 ## Naming exceptions
 
@@ -206,7 +210,7 @@ the impersonating principal's public id, and erasure will clear it like
 
 - `activity_log.schema_version`: `2` is the format with indexed ownership.
   Historical formats `0` (externa) and `1` use the legacy read path. Export
-  raises `RuntimeException` when the stored value is missing or is invalid as
+  raises `AuditExportException` when the stored value is missing or is invalid as
   a non-negative integer.
 - `[redacted]` is the stored value of a secret in `attribute_changes` or
   `properties`.

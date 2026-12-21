@@ -15,6 +15,7 @@ use Qiick\Audit\Anonymisation\ActivityAnonymiser;
 use Qiick\Audit\Contracts\AuditAnonymiserContract;
 use Qiick\Audit\Data\ErasureSubjectData;
 use Qiick\Audit\Data\MorphReferenceData;
+use Qiick\Audit\Exceptions\AuditExportException;
 use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Services\SecretAttributeFloorService;
 use RuntimeException;
@@ -366,7 +367,7 @@ final class AuditExporter
             : false;
 
         if ($version === false) {
-            throw new RuntimeException('The audit export encountered an invalid schema_version.');
+            throw new AuditExportException('The audit export encountered an invalid schema_version.');
         }
 
         return $version;

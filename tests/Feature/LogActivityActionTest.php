@@ -226,12 +226,21 @@ it('stores a 64-character morph id unchanged', function (): void {
         ->and(Activity::query()->sole()->causer_id)->toBe($key);
 });
 
-it('throws a redacted audit write failure when the insert fails', function (bool $isBuffered): void {
+it('keeps only safe database codes when an audit insert fails', function (bool $isBuffered, ?array $errorInfo, array $expectedContext, string|int $exceptionCode = 0): void {
     config()->set('activitylog.buffer.enabled', $isBuffered);
+    $driverException = new class($exceptionCode) extends PDOException
+    {
+        public function __construct(string|int $exceptionCode)
+        {
+            parent::__construct('private driver detail');
+            $this->code = $exceptionCode;
+        }
+    };
+    $driverException->errorInfo = $errorInfo;
     $connection = DB::connection();
-    $connection->beforeExecuting(function (string $sql, array $bindings) use ($connection): void {
+    $connection->beforeExecuting(function (string $sql, array $bindings) use ($connection, $driverException): void {
         if (str_starts_with(strtolower($sql), 'insert')) {
-            throw new QueryException($connection->getName(), $sql, $bindings, new RuntimeException('Statement failed.'));
+            throw new QueryException($connection->getName(), $sql, $bindings, $driverException);
         }
     });
     $subject = new UuidKeyedRecord(['id' => 'private-subject-key']);
@@ -246,6 +255,23 @@ it('throws a redacted audit write failure when the insert fails', function (bool
         test()->fail('The insert failure was swallowed.');
     } catch (AuditWriteException $exception) {
         expect($exception->getMessage())->toBe('The audit log could not write its database row.')
-            ->and($exception->getPrevious())->toBeNull();
+            ->and($exception->getPrevious())->toBeNull()
+            ->and($exception->context())->toBe($expectedContext)
+            ->and((string) $exception)->not->toContain('private-subject-key', 'private driver detail', 'insert into');
     }
-})->with(['direct' => false, 'buffered' => true]);
+})->with(['direct' => false, 'buffered' => true])->with([
+    'data too long' => [['22001', 1406, 'private driver detail'], ['sql_state' => '22001', 'driver_error_code' => 1406]],
+    'deadlock' => [['40001', '1213', 'private driver detail'], ['sql_state' => '40001', 'driver_error_code' => '1213']],
+    'signed driver code' => [['23000', '-803'], ['sql_state' => '23000', 'driver_error_code' => '-803']],
+    'SQLSTATE from the exception code' => [null, ['sql_state' => '40P01', 'driver_error_code' => null], '40P01'],
+    'unavailable codes' => [null, ['sql_state' => null, 'driver_error_code' => null]],
+    'malformed metadata' => [['private-subject-key', 'private driver detail'], ['sql_state' => null, 'driver_error_code' => null]],
+]);
+
+it('keeps the normal exception constructor and reports unavailable database codes', function (): void {
+    $exception = new AuditWriteException('Operator message.', 42);
+
+    expect($exception->getMessage())->toBe('Operator message.')
+        ->and($exception->getCode())->toBe(42)
+        ->and($exception->context())->toBe(['sql_state' => null, 'driver_error_code' => null]);
+});

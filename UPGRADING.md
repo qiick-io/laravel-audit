@@ -9,8 +9,10 @@ Audit writes reject non-null subject or causer IDs outside 1–64 characters
 with `Qiick\Audit\Exceptions\InvalidMorphIdException`. The same limit applies
 to renamed morph columns. Correct unsupported keys at the source. When a
 write fails in the database, catch
-`Qiick\Audit\Exceptions\AuditWriteException` for a message that omits SQL,
-bindings and driver details.
+`Qiick\Audit\Exceptions\AuditWriteException`. Its `context()` and Laravel's
+exception log include `sql_state` and `driver_error_code` when available.
+The exception omits SQL, bindings, the driver's message and the original
+exception.
 
 Validate published configuration before deployment. Retention and sensitive
 attribute settings are now checked at application boot. Use positive integers
@@ -22,9 +24,10 @@ Organisation-scoped erasures now write proof rows in the organisation's chain.
 Verification checks the organisation in the proof against the proof row and
 the linked evidence. Historical instance proofs remain readable.
 
-Export now fails with `RuntimeException` on an invalid or missing stored
-`schema_version`. Version `0` remains the explicit legacy format. Correct
-invalid versions from the source record before retrying an export.
+Export now fails with `Qiick\Audit\Exceptions\AuditExportException` on an
+invalid or missing stored `schema_version`. Catch it to handle an invalid row
+format. Version `0` remains the explicit legacy format. Correct invalid
+versions from the source record before retrying an export.
 
 ## From 1.0.0-rc.2 to 1.0.0-rc.3
 

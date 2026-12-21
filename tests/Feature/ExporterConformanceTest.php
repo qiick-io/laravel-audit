@@ -12,6 +12,7 @@ use Qiick\Audit\Contracts\AuditAnonymiserContract;
 use Qiick\Audit\Erasure\AuditEraser;
 use Qiick\Audit\Events\ActivityAnonymisedEvent;
 use Qiick\Audit\Events\SubjectErasedEvent;
+use Qiick\Audit\Exceptions\AuditExportException;
 use Qiick\Audit\Export\AuditExporter;
 use Qiick\Audit\Tests\Support\Models\AuthenticatableRecord;
 
@@ -766,5 +767,5 @@ it('X9: rejects invalid schema versions without exposing their stored value', fu
     app()->instance(AuditAnonymiserContract::class, $anonymiser);
 
     expect(fn () => app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID))
-        ->toThrow(RuntimeException::class, 'The audit export encountered an invalid schema_version.');
+        ->toThrow(AuditExportException::class, 'The audit export encountered an invalid schema_version.');
 })->with(['bad string' => ['private-value'], 'negative' => [-1], 'boolean' => [true], 'null' => [null]]);
