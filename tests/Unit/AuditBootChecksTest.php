@@ -106,3 +106,16 @@ it('stops on the purge config block renamed to prune before 1.0', function (): v
     expect(fn () => bootChecks()->assert())
         ->toThrow(RuntimeException::class, 'audit.purge was renamed to audit.prune: rename the block in config/audit.php.');
 });
+
+it('rejects invalid audit configuration in every environment', function (string $key, mixed $value, string $message): void {
+    config()->set($key, $value);
+
+    expect(fn () => bootChecks()->assert())->toThrow(InvalidArgumentException::class, $message);
+})->with([
+    ['audit.retention_days', '365', 'audit.retention_days must be a positive number of days.'],
+    ['audit.chain.keyed', 'true', 'audit.chain.keyed must be true or false.'],
+    ['audit.user_agent_max_length', '512', 'audit.user_agent_max_length must be a positive integer.'],
+    ['audit.user_agent_max_length', 0, 'audit.user_agent_max_length must be a positive integer.'],
+    ['audit.sensitive_attributes', 'password', 'audit.sensitive_attributes must be a list of attribute names.'],
+    ['audit.sensitive_attributes', [42], 'audit.sensitive_attributes must be a list of attribute names.'],
+]);

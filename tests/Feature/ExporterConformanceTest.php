@@ -349,7 +349,7 @@ it('X9: uses the anonymiser contract selection and fails closed on unusable stor
         'subject_type' => 'user',
         'subject_id' => EXPORT_USER_KEY,
         'description' => 'contract selection',
-        'schema_version' => 'not-an-integer',
+        'schema_version' => '0',
         'attribute_changes' => null,
         'properties' => 'null',
         'created_at' => null,
@@ -754,3 +754,17 @@ it('X21: never gives one owner the rows a shared agent did for another owner', f
 
     expect(app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID, [$sharedAgent])['activity_log']['rows'])->toBe([]);
 });
+
+it('X9: rejects invalid schema versions without exposing their stored value', function (mixed $version): void {
+    $anonymiser = Mockery::mock(AuditAnonymiserContract::class);
+    $anonymiser->shouldReceive('ownedRowsForExport')->once()->andReturn([[
+        'public_id' => EXPORT_PUBLIC_ID,
+        'subject_type' => 'user',
+        'subject_id' => EXPORT_USER_KEY,
+        'schema_version' => $version,
+    ]]);
+    app()->instance(AuditAnonymiserContract::class, $anonymiser);
+
+    expect(fn () => app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID))
+        ->toThrow(RuntimeException::class, 'The audit export encountered an invalid schema_version.');
+})->with(['bad string' => ['private-value'], 'negative' => [-1], 'boolean' => [true], 'null' => [null]]);

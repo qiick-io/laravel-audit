@@ -5,9 +5,12 @@ declare(strict_types=1);
 namespace Qiick\Audit\Laravel;
 
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
+use InvalidArgumentException;
 use Qiick\Audit\Actions\CleanActivityLogAction;
 use Qiick\Audit\Actions\LogActivityAction;
 use Qiick\Audit\Models\Activity;
+use Qiick\Audit\Services\RetentionPurgeService;
+use Qiick\Audit\Services\SecretAttributeFloorService;
 use RuntimeException;
 
 /**
@@ -16,6 +19,7 @@ use RuntimeException;
  * - the activity model, the logging action and the clean action are the
  *   package's, or extend them: the public_id, the string-safe scopes, the
  *   server-side attribution and the retention floors live there;
+ * - the retention, chain mode and redaction settings are valid at boot;
  * - the published config has no key renamed before 1.0 (`user_agent_max`);
  * - in production, the log is on and written before the response (A9: OWASP,
  *   security events must not be lost or turned off by one env variable).
@@ -60,6 +64,19 @@ final readonly class AuditBootChecks
         // would silently get a second, package-scheduled prune.
         if ($this->config->has('audit.purge')) {
             throw new RuntimeException('audit.purge was renamed to audit.prune: rename the block in config/audit.php.');
+        }
+
+        RetentionPurgeService::fromConfig($this->config);
+        SecretAttributeFloorService::fromConfig($this->config->get('audit.sensitive_attributes'), $this->config->get('audit.sensitive_parts'));
+
+        if (! is_bool($this->config->get('audit.chain.keyed'))) {
+            throw new InvalidArgumentException('audit.chain.keyed must be true or false.');
+        }
+
+        $userAgentMaxLength = $this->config->get('audit.user_agent_max_length');
+
+        if (! is_int($userAgentMaxLength) || $userAgentMaxLength < 1) {
+            throw new InvalidArgumentException('audit.user_agent_max_length must be a positive integer.');
         }
 
         if (! $this->isProduction) {

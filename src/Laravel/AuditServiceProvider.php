@@ -27,11 +27,13 @@ use Qiick\Audit\Export\AuditExporter;
 use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Resolvers\NullOrganisationResolver;
 use Qiick\Audit\Resolvers\RequestAttributeActorResolver;
+use Qiick\Audit\Services\ActivityBufferService;
 use Qiick\Audit\Services\ActivityLoggerService;
 use Qiick\Audit\Services\SettingsChangeLogService;
 use Spatie\Activitylog\Actions\CleanActivityLogAction as SpatieCleanActivityLogAction;
 use Spatie\Activitylog\Actions\LogActivityAction as SpatieLogActivityAction;
 use Spatie\Activitylog\Models\Activity as SpatieActivity;
+use Spatie\Activitylog\Support\ActivityBuffer;
 use Spatie\Activitylog\Support\ActivityLogger as SpatieActivityLogger;
 
 /**
@@ -57,14 +59,16 @@ final class AuditServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
-        $this->mergeNestedConfigDefaults();
+        $this->mergeConfigDefaults();
         $this->usePackageActivityModel();
         $this->usePackageActions();
 
         (new AuditBootChecks($this->app->make('config'), $this->app->isProduction()))->assert();
 
         $this->scheduleRetentionPurge();
-        $this->replaceSpatieActivityLogger();
+        // Spatie registers these bindings before either provider boots.
+        $this->app->bind(SpatieActivityLogger::class, ActivityLoggerService::class);
+        $this->app->scoped(ActivityBuffer::class, ActivityBufferService::class);
         $this->rememberHttpRequestOnRouteMatched();
         $this->publishConfiguration();
         $this->loadPackageMigrations();
@@ -94,22 +98,28 @@ final class AuditServiceProvider extends ServiceProvider
     }
 
     /**
-     * Laravel merges only the top level of published config, so a config file
-     * published before a nested key existed would lose that key. A missing
-     * `purge.schedule` or `migrations.load` would silently turn the purge or
-     * the table off, so every nested switch gets its package default.
+     * Apply defaults to older published config before boot checks read it.
+     * Laravel merges only the top level during registration and skips that
+     * merge with cached config. A missing nested switch could silently stop
+     * the prune or skip loading the table.
      *
      * @throws InvalidArgumentException when a nested block is not an array, or
      *                                  a switch of it is not a boolean.
      */
-    private function mergeNestedConfigDefaults(): void
+    private function mergeConfigDefaults(): void
     {
         $config = $this->app->make('config');
         $packageDefaults = require __DIR__.'/../../config/audit.php';
+        $configuredAudit = $config->get('audit', []);
+
+        if (! is_array($configuredAudit)) {
+            throw new InvalidArgumentException('audit must be an array.');
+        }
+
+        $config->set('audit', array_replace($packageDefaults, $configuredAudit));
 
         foreach (['chain', 'prune', 'migrations', 'columns'] as $block) {
-            // A block an older published file does not have takes the defaults.
-            $configuredBlock = $config->has("audit.{$block}") ? $config->get("audit.{$block}") : [];
+            $configuredBlock = $config->get("audit.{$block}");
 
             if (! is_array($configuredBlock)) {
                 throw new InvalidArgumentException("audit.{$block} must be an array.");
@@ -196,12 +206,6 @@ final class AuditServiceProvider extends ServiceProvider
                 ->withoutOverlapping()
                 ->onOneServer();
         });
-    }
-
-    /** Spatie binds its logger in register(); binding at boot replaces it in any provider order. */
-    private function replaceSpatieActivityLogger(): void
-    {
-        $this->app->bind(SpatieActivityLogger::class, ActivityLoggerService::class);
     }
 
     private function rememberHttpRequestOnRouteMatched(): void

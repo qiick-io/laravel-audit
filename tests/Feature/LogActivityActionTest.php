@@ -2,9 +2,14 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
+use Illuminate\Support\Facades\DB;
 use Qiick\Audit\Actions\LogActivityAction;
+use Qiick\Audit\Exceptions\AuditWriteException;
+use Qiick\Audit\Exceptions\InvalidMorphIdException;
 use Qiick\Audit\Models\Activity;
+use Qiick\Audit\Tests\Support\Models\UuidKeyedRecord;
 use Spatie\Activitylog\Models\Activity as SpatieActivity;
 use Spatie\Activitylog\Support\ActivityBuffer;
 
@@ -182,3 +187,64 @@ it('writes and serialises UTC timestamps in a non-UTC application (A13)', functi
         date_default_timezone_set($previousTimezone);
     }
 })->with(['stored directly' => false, 'buffered' => true]);
+
+it('rejects invalid morph ids before storing or buffering an audit row', function (string $role, string $key, bool $isBuffered): void {
+    config()->set('activitylog.buffer.enabled', $isBuffered);
+    $model = new UuidKeyedRecord(['id' => $key]);
+    $logger = activity();
+
+    match ($role) {
+        'subject' => $logger->performedOn($model),
+        'causer' => $logger->causedBy($model),
+        'renamed subject' => $logger->tap(function (Activity $activity) use ($key): void {
+            config()->set('audit.columns.subject_id', 'subject_ref');
+            $activity->setAttribute('subject_ref', $key);
+        }),
+    };
+
+    expect(fn () => $logger->log('invalid audit reference'))
+        ->toThrow(InvalidMorphIdException::class, 'A morph ref id must have 1 to 64 characters.');
+
+    expect(app(ActivityBuffer::class)->count())->toBe(0)
+        ->and(Activity::query()->count())->toBe(0);
+})->with([
+    ['subject', '', false],
+    ['subject', str_repeat('å', 65), false],
+    ['causer', str_repeat('k', 65), true],
+    ['renamed subject', str_repeat('k', 65), false],
+]);
+
+it('stores a 64-character morph id unchanged', function (): void {
+    config()->set('activitylog.buffer.enabled', false);
+    $key = str_repeat('å', 64);
+    $model = new UuidKeyedRecord(['id' => $key]);
+
+    activity()->performedOn($model)->causedBy($model)->log('maximum length key');
+
+    expect(Activity::query()->sole()->subject_id)->toBe($key)
+        ->and(Activity::query()->sole()->causer_id)->toBe($key);
+});
+
+it('throws a redacted audit write failure when the insert fails', function (bool $isBuffered): void {
+    config()->set('activitylog.buffer.enabled', $isBuffered);
+    $connection = DB::connection();
+    $connection->beforeExecuting(function (string $sql, array $bindings) use ($connection): void {
+        if (str_starts_with(strtolower($sql), 'insert')) {
+            throw new QueryException($connection->getName(), $sql, $bindings, new RuntimeException('Statement failed.'));
+        }
+    });
+    $subject = new UuidKeyedRecord(['id' => 'private-subject-key']);
+
+    try {
+        activity()->performedOn($subject)->log('failed write');
+
+        if ($isBuffered) {
+            app(ActivityBuffer::class)->flush();
+        }
+
+        test()->fail('The insert failure was swallowed.');
+    } catch (AuditWriteException $exception) {
+        expect($exception->getMessage())->toBe('The audit log could not write its database row.')
+            ->and($exception->getPrevious())->toBeNull();
+    }
+})->with(['direct' => false, 'buffered' => true]);

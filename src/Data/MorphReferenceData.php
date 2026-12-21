@@ -6,7 +6,9 @@ namespace Qiick\Audit\Data;
 
 use Illuminate\Database\Eloquent\Model;
 use InvalidArgumentException;
+use Qiick\Audit\Exceptions\InvalidMorphIdException;
 use Qiick\Audit\Models\Activity;
+use SensitiveParameter;
 
 /**
  * One morph reference to a model, as activity_log stores it: the morph type
@@ -19,14 +21,20 @@ use Qiick\Audit\Models\Activity;
  */
 final readonly class MorphReferenceData
 {
-    public function __construct(public string $type, public string $id)
+    public function __construct(public string $type, #[SensitiveParameter] public string $id)
     {
         if ($type === '') {
             throw new InvalidArgumentException('A morph ref needs a type.');
         }
 
-        if ($id === '' || strlen($id) > Activity::MORPH_ID_LENGTH) {
-            throw new InvalidArgumentException('A morph ref id must have 1 to '.Activity::MORPH_ID_LENGTH.' characters.');
+        self::assertValidId($id);
+    }
+
+    /** @internal Apply the same column limit to stored ids and lookup references. */
+    public static function assertValidId(#[SensitiveParameter] mixed $id): void
+    {
+        if ((! is_int($id) && ! is_string($id)) || $id === '' || mb_strlen((string) $id, 'UTF-8') > Activity::MORPH_ID_LENGTH) {
+            throw new InvalidMorphIdException('A morph ref id must have 1 to '.Activity::MORPH_ID_LENGTH.' characters.');
         }
     }
 

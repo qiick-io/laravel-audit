@@ -140,9 +140,14 @@ other. `Qiick\Audit\Services\ActivityChainService` implements it.
     stored JSON text. Erasure and legal holds may update `anonymised_at`,
     `retain_until` and `updated_at` independently of the hashes.
 - **Erasure evidence.** The anonymiser deletes the personal salt and leaves
-  the original digest in the link. The instance chain records up to 1,000
-  `[public_id, tagged_digest]` pairs in `properties.anonymised_rows` on a
-  marked `audit` / `anonymised` row. Each digest signs `erased-row:v1`, a
+  the original digest in the link. A marked `audit` / `anonymised` proof row
+  holds up to 1,000 `[public_id, tagged_digest]` pairs in
+  `properties.anonymised_rows`. Organisation-scoped erasure writes its proof
+  in that organisation's chain and includes `properties.erasure_organisation_id`
+  in the authenticated proof. Verification checks this value against the
+  proof's `organisation_id` and `chain_key` and against the sealed rows the
+  proof covers. Global erasure writes to the instance chain.
+  Each digest signs `erased-row:v1`, a
   newline and the canonical fields `public_id` followed by the personal
   fields in the order above, read back from storage after scrubbing. The
   newest authenticated record for a row supplies its expected digest. The

@@ -140,3 +140,16 @@ it('reads the activity from the model\'s connection unless the activity model na
 
     expect($record->activitiesAsSubject()->getRelated()->getConnectionName())->toBe('audit');
 });
+
+it('filters and counts activitiesAsSubject by the exact key and morph type (A11)', function (): void {
+    $included = AuditedIntegerRecord::withoutEvents(fn () => AuditedIntegerRecord::query()->create(['name' => 'included']));
+    $excluded = AuditedIntegerRecord::withoutEvents(fn () => AuditedIntegerRecord::query()->create(['name' => 'excluded']));
+    activity()->performedOn($included)->log('subject activity');
+    activity()->performedOn(IntegerKeyedRecord::query()->findOrFail($excluded->getKey()))->log('other morph type');
+    activity()->performedOn($excluded)->tap(function (Activity $activity) use ($excluded): void {
+        $activity->subject_id = '0'.$excluded->getKey();
+    })->log('numerically equal key');
+
+    expect(AuditedIntegerRecord::query()->whereHas('activitiesAsSubject')->pluck('name')->all())->toBe(['included'])
+        ->and(AuditedIntegerRecord::query()->withCount('activitiesAsSubject')->orderBy('id')->pluck('activities_as_subject_count')->all())->toEqual([1, 0]);
+});

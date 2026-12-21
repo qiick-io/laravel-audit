@@ -5,9 +5,12 @@ declare(strict_types=1);
 namespace Qiick\Audit\Actions;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 use LogicException;
+use Qiick\Audit\Data\MorphReferenceData;
+use Qiick\Audit\Exceptions\AuditWriteException;
 use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Services\ActivityAttributionService;
 use Qiick\Audit\Services\RetentionPurgeService;
@@ -84,7 +87,21 @@ class LogActivityAction extends SpatieLogActivityAction
         }
         $this->redactSecretChanges($activity, $secretFloor);
 
-        parent::save($activity);
+        // Read the final stored columns, including an actor the attribution service associated.
+        foreach (['subject_id', 'causer_id'] as $morphIdColumn) {
+            $id = $activity->getAttributes()[Activity::idColumn($morphIdColumn)] ?? null;
+
+            if ($id !== null) {
+                MorphReferenceData::assertValidId($id);
+            }
+        }
+
+        try {
+            parent::save($activity);
+        } catch (QueryException) {
+            // Laravel includes bound values in query exceptions. Leave the cause detached.
+            throw new AuditWriteException('The audit log could not write its database row.');
+        }
     }
 
     /**

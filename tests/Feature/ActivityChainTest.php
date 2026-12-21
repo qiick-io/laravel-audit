@@ -641,7 +641,11 @@ it('uses the server clock for sealing and pruning despite application-supplied d
 
 it('reserves erasure evidence properties for the chain recorder', function (): void {
     activity('audit')->event('anonymised')->causedByAnonymous()
-        ->withProperties(['anonymised_public_ids' => [(string) Str::uuid7()], 'anonymised_rows' => [[(string) Str::uuid7(), 'forged']]])
+        ->withProperties([
+            'anonymised_public_ids' => [(string) Str::uuid7()],
+            'anonymised_rows' => [[(string) Str::uuid7(), 'forged']],
+            'erasure_organisation_id' => ORGANISATION_A,
+        ])
         ->log('ordinary activity');
 
     expect(Activity::query()->sole()->properties->all())->toBe(['actor_kind' => 'unattended']);
@@ -916,3 +920,59 @@ it('defers a chain at an authenticated erasure record younger than the seal dela
     expect(sealChains())->toBe(2)
         ->and(verifyChains()['exit'])->toBe(0);
 });
+
+it('writes and verifies a scoped erasure proof in the organisation chain', function (bool $usesReplacement): void {
+    $person = AuthenticatableRecord::query()->create(['name' => 'Ada Lovelace']);
+    $rowId = chainRow(ORGANISATION_A, attributes: ['causer_type' => $person->getMorphClass(), 'causer_id' => (string) $person->getKey()]);
+    sealChains();
+
+    if ($usesReplacement) {
+        bindCarelessAnonymiser();
+    }
+
+    app(AuditEraser::class)->erase((string) $person->getKey(), (string) Str::uuid7(), AuditEraser::ANONYMISE, organisationId: ORGANISATION_A);
+
+    $proof = DB::table('activity_log')->where('is_erasure_record', true)->sole();
+    expect($proof->organisation_id)->toBe(ORGANISATION_A)
+        ->and($proof->chain_key)->toBe(ORGANISATION_A)
+        ->and(DB::table('activity_log')->where('id', $rowId)->value('personal_salt'))->toBeNull()
+        ->and(verifyChains()['exit'])->toBe(0);
+
+    $this->travel(10)->minutes();
+    expect(sealChains())->toBe(1)
+        ->and(DB::table('activity_log')->where('id', $proof->id)->value('previous_hash'))
+        ->toBe(DB::table('activity_log')->where('id', $rowId)->value('content_hash'))
+        ->and(verifyChains()['exit'])->toBe(0);
+})->with(['package anonymiser' => false, 'product anonymiser' => true]);
+
+it('rejects scoped erasure proof moved to another chain before sealing', function (?string $newOrganisation, ?string $newChain): void {
+    $person = AuthenticatableRecord::query()->create(['name' => 'Ada Lovelace']);
+    chainRow(ORGANISATION_A, attributes: ['causer_type' => $person->getMorphClass(), 'causer_id' => (string) $person->getKey()]);
+    sealChains();
+    app(AuditEraser::class)->erase((string) $person->getKey(), (string) Str::uuid7(), AuditEraser::ANONYMISE, organisationId: ORGANISATION_A);
+
+    DB::table('activity_log')->where('is_erasure_record', true)
+        ->update(['organisation_id' => $newOrganisation, 'chain_key' => $newChain]);
+
+    expect(verifyChains())->toMatchArray(['exit' => 1]);
+})->with([
+    'wrong chain and organisation' => [ORGANISATION_B, ORGANISATION_B],
+    'null chain and organisation' => [null, null],
+    'wrong chain' => [ORGANISATION_A, ORGANISATION_B],
+    'wrong organisation' => [ORGANISATION_B, ORGANISATION_A],
+]);
+
+it('reports when a scoped proof references sealed evidence outside its organisation chain', function (?string $chainKey, ?string $organisationId): void {
+    $id = chainRow($organisationId, attributes: ['chain_key' => $chainKey]);
+    sealChains();
+    $publicId = DB::table('activity_log')->where('id', $id)->value('public_id');
+
+    ActivityChainService::recordErasure(DB::connection(), 'activity_log', config(), [$publicId], ORGANISATION_A);
+
+    expect(verifyChains())
+        ->toMatchArray(['exit' => 1])
+        ->output->toContain('erasure proof belongs to a different organisation chain');
+})->with([
+    'wrong chain' => [ORGANISATION_B, ORGANISATION_A],
+    'wrong organisation' => [ORGANISATION_A, ORGANISATION_B],
+]);

@@ -3,6 +3,29 @@
 This guide covers the pre-release sequence and the transition to the first
 release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
+## After 1.0.0-rc.3
+
+Audit writes reject non-null subject or causer IDs outside 1–64 characters
+with `Qiick\Audit\Exceptions\InvalidMorphIdException`. The same limit applies
+to renamed morph columns. Correct unsupported keys at the source. When a
+write fails in the database, catch
+`Qiick\Audit\Exceptions\AuditWriteException` for a message that omits SQL,
+bindings and driver details.
+
+Validate published configuration before deployment. Retention and sensitive
+attribute settings are now checked at application boot. Use positive integers
+for the retention days and `audit.user_agent_max_length`, a boolean for
+`audit.chain.keyed`, and lists of strings for `audit.sensitive_attributes`
+and `audit.sensitive_parts`.
+
+Organisation-scoped erasures now write proof rows in the organisation's chain.
+Verification checks the organisation in the proof against the proof row and
+the linked evidence. Historical instance proofs remain readable.
+
+Export now fails with `RuntimeException` on an invalid or missing stored
+`schema_version`. Version `0` remains the explicit legacy format. Correct
+invalid versions from the source record before retrying an export.
+
 ## From 1.0.0-rc.2 to 1.0.0-rc.3
 
 Run `composer update qiick/laravel-audit`, then `php artisan audit:check`.
