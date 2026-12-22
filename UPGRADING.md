@@ -3,7 +3,7 @@
 This guide covers the pre-release sequence and the transition to the first
 release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
-## From 1.0.0-rc.4 to the next release
+## From 1.0.0-rc.4 to 1.0.0-rc.5
 
 Review the published configuration before updating. These values now stop
 application boot, including when a configured audit setting is unused.
@@ -22,6 +22,11 @@ application boot, including when a configured audit setting is unused.
 
 Run `composer update qiick/laravel-audit`, then `php artisan audit:check`.
 This update uses the existing schema and preserves existing chains.
+
+Cached or queued payloads containing audit models serialised by rc.4 or
+earlier may still hold the personal salt. After upgrading, clear affected
+cache entries and purge affected queue payloads. Requeue work from the
+source records where needed.
 
 ## From 1.0.0-rc.3 to 1.0.0-rc.4
 
