@@ -35,7 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   returned through cache wrappers (#98).
 - `audit:check` acquires and releases a separate short-lived lock to detect
   missing cache lock tables and reports backend exceptions to Laravel's
-  exception handler.
+  exception handler (#100).
 
 ## [1.0.0-rc.5] - 2026-12-22
 

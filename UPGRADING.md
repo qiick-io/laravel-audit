@@ -20,6 +20,11 @@ one process. Set `cache.default` to a shared lock store, such as
 `CACHE_STORE=redis` on a shared Redis backend. Use the same backend and
 cache prefix on every host that can run a purge.
 
+While a live purge holds the lock, a second live `audit:prune` or
+`activitylog:clean` run fails before reading the audit table. A capped live
+purge throws a `LogicException` if the audit database connection is already
+in a transaction.
+
 In product tests, `CACHE_STORE=array` causes every live purge and
 `audit:check` to fail. Set `CACHE_STORE=file` in the test environment or set
 `cache.default` to `file` for the affected tests. Use a dedicated test
