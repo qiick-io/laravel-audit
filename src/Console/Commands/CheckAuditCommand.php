@@ -17,11 +17,10 @@ use Qiick\Audit\Services\RetentionPurgeService;
  * The deploy check (fleet convention F2). The boot checks already stop a
  * misconfigured model or production switch; this command covers what
  * only fails later: the activity_log table as it really is, and the signing
- * material the chain needs. It also checks the configured retention floors
- * and purge time. The table check covers columns the package writes, purges, erases or
- * chains by under the configured morph names, their widths, the indexes the
- * package queries by, and the format of every stored hash (first logged
- * write, first prune, first audit:verify).
+ * material the chain needs. It also checks the configured retention floors,
+ * purge time and lock store. The table check covers the columns the package
+ * writes, purges, erases or chains by under the configured morph names, their
+ * widths, the indexes the package queries by, and every stored hash format.
  *
  * @internal The command name `audit:check` is the public surface, not the class.
  */
@@ -39,6 +38,7 @@ final class CheckAuditCommand extends Command
             RetentionPurgeService::fromConfig($config);
             $hashes = ActivityHashService::fromConfig($config);
             AuditConfigService::pruneTime($config);
+            RetentionPurgeService::assertSharedLockStore();
             $activity = Activity::newConfiguredModel();
             $subjectIdColumn = Activity::idColumn('subject_id');
             $causerIdColumn = Activity::idColumn('causer_id');

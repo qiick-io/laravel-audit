@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Qiick\Audit\Services;
 
 use Closure;
+use Illuminate\Cache\ArrayStore;
+use Illuminate\Cache\NullStore;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Query\Builder;
@@ -94,6 +96,27 @@ final readonly class RetentionPurgeService
         return new self($retentionDays, $securityRetentionDays, $securityLogNames, $chunkSize, $keepLatest, $maxRows, $logPolicies);
     }
 
+    /**
+     * Check the resolved store so aliases for the null and array drivers are
+     * rejected too. Deploy checks can validate it without acquiring a lock.
+     *
+     * @throws InvalidArgumentException when the store cannot coordinate live prunes
+     */
+    public static function assertSharedLockStore(): void
+    {
+        $store = Cache::getStore();
+        $problem = match (true) {
+            $store instanceof NullStore => 'The null cache store does not hold locks.',
+            $store instanceof ArrayStore => 'The array cache store holds locks only within one process.',
+            ! is_callable([$store, 'lock']) => 'The configured cache store does not provide a lock() method.',
+            default => null,
+        };
+
+        if ($problem !== null) {
+            throw new InvalidArgumentException("{$problem} Set cache.default (usually CACHE_STORE) to a store with shared atomic locks for audit retention.");
+        }
+    }
+
     /** The same spelling used by the activity writer and the named clean command. */
     public static function normaliseLogName(string $logName): string
     {
@@ -142,6 +165,7 @@ final readonly class RetentionPurgeService
             throw new LogicException('Run live audit pruning with a row cap outside an existing audit database transaction.');
         }
 
+        self::assertSharedLockStore();
         $lock = Cache::lock(self::PURGE_LOCK, self::PURGE_LOCK_SECONDS);
 
         if (! $lock->get()) {

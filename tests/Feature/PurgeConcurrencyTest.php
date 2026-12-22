@@ -39,6 +39,18 @@ function insertConcurrencyRow(string $logName, int $ageInDays): int
     ]);
 }
 
+it('rejects an unsafe retention cache before deleting rows and still allows a preview', function (string $driver): void {
+    config()->set('cache.default', 'audit-test-store');
+    config()->set('cache.stores.audit-test-store', ['driver' => $driver]);
+    $expired = insertConcurrencyRow('projects', 500);
+    $purger = RetentionPurgeService::fromConfig(config());
+
+    expect($purger->purge(365, isDryRun: true))->toBe(['general' => 1, 'security' => 0])
+        ->and(fn () => $purger->purge(365))->toThrow(InvalidArgumentException::class, 'Set cache.default');
+
+    $this->assertDatabaseHas('activity_log', ['id' => $expired]);
+})->with(['null', 'array', 'apc']);
+
 /**
  * Runs $interleave once, right after the first purge has read its first
  * chunk of ids and before it deletes them.
