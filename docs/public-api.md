@@ -194,11 +194,11 @@ the impersonating principal's public id, and erasure will clear it like
   is false). `--dry-run` previews general and security deletion counts and
   any caps the prune would leave over budget. Spatie's `activitylog:clean`
   uses the same policy within the selected scope.
-- `audit:check` (the deploy check: exits non-zero when the retention floors,
-  the purge time of the package schedule, or the `activity_log` table, under
-  the configured morph names, is wrong: every column the package reads or
-  writes, the widths of the hash, chain and id columns, the indexes the
-  package queries by, and the format and key tags of every stored hash).
+- `audit:check` exits non-zero if the retention floors, scheduled purge time
+  or retention lock store are invalid. It also checks the `activity_log`
+  table under the configured morph names, including the columns the package
+  reads or writes, their required widths, query indexes, and the format and
+  key tags of stored hashes.
 - `audit:seal` (scheduled hourly by the provider unless `audit.chain.schedule`
   is false): links rows older than five minutes into the hash chain of their
   organisation (`docs/reference-schema.md`, "Hash chain"). It seals healthy

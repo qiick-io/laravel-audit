@@ -21,6 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Security retention requires at least 730 days. Published configs inherit
   `audit.retention.keep_latest = 10000`. See [UPGRADING](UPGRADING.md#unreleased).
 
+### Fixed
+
+- `audit:check` and live retention purges reject cache stores that cannot
+  provide shared atomic locks, including known process-local or no-op locks
+  returned through cache wrappers.
+
 ## [1.0.0-rc.5] - 2026-12-22
 
 ### Upgrade notes

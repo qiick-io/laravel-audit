@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Contracts\Redis\Factory as RedisFactory;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\Artisan;
@@ -24,6 +25,36 @@ it('passes on a migrated app with the package defaults', function (): void {
     $this->artisan('audit:check')
         ->expectsOutput('Audit configuration and table are ready.')
         ->assertExitCode(0);
+});
+
+it('rejects a cache store without shared retention locks', function (string $driver, string $reason): void {
+    config()->set('cache.default', 'audit-test-store');
+    config()->set('cache.stores.audit-test-store', ['driver' => $driver]);
+
+    $this->artisan('audit:check')
+        ->expectsOutputToContain("{$reason}. Set cache.default")
+        ->assertFailed();
+})->with([
+    'null' => ['null', 'does not hold locks'],
+    'array' => ['array', 'only within one process'],
+    'no lock method' => ['apc', 'does not provide a lock() method'],
+]);
+
+it('reports an unreachable retention lock backend', function (): void {
+    config()->set('cache.default', 'audit-test-redis');
+    config()->set('cache.stores.audit-test-redis', [
+        'driver' => 'redis',
+        'connection' => 'audit-test-locks',
+    ]);
+    $redis = Mockery::mock(RedisFactory::class);
+    $redis->shouldReceive('connection')->once()->with('audit-test-locks')
+        ->andThrow(new RuntimeException('Simulated Redis connection failure.'));
+    $this->app->instance('redis', $redis);
+
+    $this->artisan('audit:check')
+        ->expectsOutput('The audit retention lock store is not ready. Check the backend connection and cache.default (usually CACHE_STORE).')
+        ->doesntExpectOutputToContain('Simulated Redis connection failure.')
+        ->assertFailed();
 });
 
 it('fails when the security floor is shorter than the general one', function (): void {

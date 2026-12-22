@@ -12,16 +12,16 @@ use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Services\ActivityHashService;
 use Qiick\Audit\Services\AuditConfigService;
 use Qiick\Audit\Services\RetentionPurgeService;
+use Throwable;
 
 /**
  * The deploy check (fleet convention F2). The boot checks already stop a
  * misconfigured model or production switch; this command covers what
  * only fails later: the activity_log table as it really is, and the signing
- * material the chain needs. It also checks the configured retention floors
- * and purge time. The table check covers columns the package writes, purges, erases or
- * chains by under the configured morph names, their widths, the indexes the
- * package queries by, and the format of every stored hash (first logged
- * write, first prune, first audit:verify).
+ * material the chain needs. It also checks the configured retention floors,
+ * purge time and lock store. The table check covers the columns the package
+ * writes, purges, erases or chains by under the configured morph names, their
+ * widths, the indexes the package queries by, and every stored hash format.
  *
  * @internal The command name `audit:check` is the public surface, not the class.
  */
@@ -44,6 +44,16 @@ final class CheckAuditCommand extends Command
             $causerIdColumn = Activity::idColumn('causer_id');
         } catch (InvalidArgumentException $invalidConfiguration) {
             $this->error($invalidConfiguration->getMessage());
+
+            return self::FAILURE;
+        }
+
+        try {
+            RetentionPurgeService::retentionLock();
+        } catch (Throwable $lockFailure) {
+            $this->error($lockFailure instanceof InvalidArgumentException
+                ? $lockFailure->getMessage()
+                : 'The audit retention lock store is not ready. Check the backend connection and cache.default (usually CACHE_STORE).');
 
             return self::FAILURE;
         }

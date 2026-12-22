@@ -11,6 +11,21 @@ Set `audit.retention.keep_latest = 0` to keep age-only pruning, or set it
 per log under `audit.retention.logs`. Add opt-in row caps and longer per-log
 age limits as needed. [Retention settings](README.md#retention)
 
+Live retention purges, including age-only daily prunes and Spatie cleans,
+now require a cache store with shared atomic locks. This rules out the
+`null` and `array` stores, including Laravel's stock `failover` store with
+`['database', 'array']` because its array fallback holds locks only within
+one process. Set `cache.default` to a shared lock store, such as
+`CACHE_STORE=database` with the cache lock table migrated or
+`CACHE_STORE=redis` on a shared Redis backend. Use the same backend and
+cache prefix on every host that can run a purge.
+
+In product tests, `CACHE_STORE=array` causes every live purge and
+`audit:check` to fail. Set `CACHE_STORE=file` in the test environment or set
+`cache.default` to `file` for the affected tests. Use a dedicated test
+directory for the cache and lock files. Dry runs can still use the array
+store. [Retention testing](README.md#retention)
+
 Set `audit.security_retention_days` to at least 730 if an older config
 explicitly uses a shorter value. The security minimum also needs to cover
 the configured general minimum. Run `php artisan audit:check` and
