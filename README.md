@@ -511,6 +511,10 @@ the next run should start so busy logs cannot keep the other passes from
 running. A preview starts from the first pass and leaves that position
 untouched.
 
+The table-cap pass waits while any per-log cap can still delete eligible
+rows. A per-log cap blocked by retention floors, protected rows or legal
+holds does not prevent the table cap from deleting other eligible rows.
+
 The time budget allows one guarded candidate batch even when initial reads
 take longer than the configured time. Once that batch has run, the purge
 checks the deadline between operations. The row limit still applies.

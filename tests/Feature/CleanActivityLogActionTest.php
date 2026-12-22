@@ -60,6 +60,14 @@ it('keeps the action count and reports budget exhaustion from the command', func
         ->and(rowsLeft())->toBe([]);
 });
 
+it('includes direct security deletions in the Spatie action count', function (): void {
+    insertCleanRow('auth', 850);
+    $kept = insertCleanRow('auth', 729);
+
+    expect(app(CleanActivityLogAction::class)->execute(365, 'auth'))->toBe(1)
+        ->and(rowsLeft())->toBe([$kept]);
+});
+
 it('rejects invalid Spatie clean ages', function (string $days): void {
     $kept = insertCleanRow('projects', 500);
 
@@ -86,7 +94,9 @@ it('never deletes rows younger than their floor, even with --days=1', function (
     $auth800 = insertCleanRow('auth', 800);
 
     $this->artisan('activitylog:clean', ['--days' => 1, '--force' => true])
+        ->expectsOutput('Cleaning activity log...')
         ->expectsOutputToContain('Deleted 3 record(s) from the activity log.')
+        ->expectsOutput('All done!')
         ->assertSuccessful();
 
     expect(rowsLeft())->toBe([$general10, $auth400])

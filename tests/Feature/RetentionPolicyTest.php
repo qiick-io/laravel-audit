@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Str;
@@ -12,6 +13,8 @@ use Qiick\Audit\Audit;
 use Qiick\Audit\Events\RetentionCapExceededEvent;
 use Qiick\Audit\Laravel\AuditBootChecks;
 use Qiick\Audit\Services\ActivityChainService;
+use Random\Engine\Mt19937;
+use Random\Randomizer;
 
 uses(DatabaseMigrations::class);
 
@@ -34,6 +37,11 @@ function retentionRow(?string $logName, int $age, array $attributes = []): int
 function retainedPolicyIds(): array
 {
     return DB::table('activity_log')->orderBy('id')->pluck('id')->map(fn (mixed $id): int => (int) $id)->all();
+}
+
+function retentionProgressKey(?string $logName = null): string
+{
+    return 'qiick:audit:retention-next-pass:'.hash('sha256', serialize([DB::connection()->getDatabaseName(), 'activity_log', $logName]));
 }
 
 it('keeps quiet logs by default and exposes the configured defaults to products', function (): void {
@@ -166,6 +174,159 @@ it('reclaims unused shares after quiet logs have had a chance to prune', functio
     expect(Audit::prune()->generalRows)->toBe(3)
         ->and(retainedPolicyIds())->toBe([$kept]);
 });
+
+it('persists and clears the next pass separately for each scope', function (): void {
+    config()->set('audit.prune.max_rows_per_run', 1);
+    config()->set('audit.retention.keep_latest', 0);
+    retentionRow('a', 510);
+    $laterA = retentionRow('a', 500);
+    retentionRow('b', 910);
+    $laterB = retentionRow('b', 900);
+    $globalKey = retentionProgressKey();
+    $namedKey = retentionProgressKey('b');
+
+    expect(Audit::prune()->hasRemainingWork)->toBeTrue()
+        ->and(Cache::get($globalKey))->toBe(1)
+        ->and(Cache::get($namedKey))->toBeNull();
+
+    $this->artisan('activitylog:clean', ['log' => 'b', '--force' => true])->assertSuccessful();
+
+    expect(Cache::get($namedKey))->toBe(0)
+        ->and(Cache::get($globalKey))->toBe(1)
+        ->and(Audit::prune(isDryRun: true)->hasRemainingWork)->toBeTrue()
+        ->and(Cache::get($globalKey))->toBe(1)
+        ->and(retainedPolicyIds())->toBe([$laterA, $laterB]);
+
+    expect(Audit::prune()->hasRemainingWork)->toBeTrue()
+        ->and(retainedPolicyIds())->toBe([$laterA])
+        ->and(Cache::get($globalKey))->toBe(0);
+
+    expect(Audit::prune()->hasRemainingWork)->toBeFalse()
+        ->and(Cache::get($globalKey))->toBeNull()
+        ->and(retainedPolicyIds())->toBe([]);
+});
+
+it('starts at the first pass when a stored rotation cursor is invalid', function (mixed $cursor): void {
+    config()->set('audit.prune.max_rows_per_run', 1);
+    config()->set('audit.retention.keep_latest', 0);
+    retentionRow('a', 500);
+    $kept = retentionRow('b', 900);
+    Cache::put(retentionProgressKey(), $cursor);
+
+    expect(Audit::prune()->hasRemainingWork)->toBeTrue()
+        ->and(retainedPolicyIds())->toBe([$kept]);
+})->with([-1, 2, '1']);
+
+it('preserves older rows in another log when the pending log cap can satisfy the table cap', function (): void {
+    config()->set('audit.prune.max_rows_per_run', 20);
+    config()->set('audit.retention', [
+        'keep_latest' => 0,
+        'max_age_days' => 900,
+        'max_rows' => 60,
+        'logs' => ['a' => ['max_rows' => 5]],
+    ]);
+
+    $logA = [];
+    foreach (range(1, 100) as $row) {
+        $logA[] = retentionRow('a', 510 - $row);
+    }
+
+    $logB = [];
+    foreach (range(1, 50) as $row) {
+        $logB[] = retentionRow('b', 850 - $row);
+    }
+
+    $passes = 0;
+    do {
+        $result = Audit::prune();
+        expect($result->generalRows)->toBeLessThanOrEqual(20);
+        $passes++;
+    } while ($result->hasRemainingWork && $passes < 20);
+
+    expect($passes)->toBeGreaterThan(1)
+        ->and($result->hasRemainingWork)->toBeFalse()
+        ->and(retainedPolicyIds())->toBe([...array_slice($logA, -5), ...$logB]);
+});
+
+it('applies the table cap even if protected rows keep a log cap over budget', function (): void {
+    config()->set('audit.retention', [
+        'keep_latest' => 0,
+        'max_age_days' => 900,
+        'max_rows' => 3,
+        'logs' => ['a' => ['max_rows' => 1]],
+    ]);
+
+    $held = retentionRow('a', 600, ['retain_until' => now('UTC')->addDay()]);
+    $insideFloor = retentionRow('a', 10);
+    retentionRow('b', 800);
+    $kept = retentionRow('b', 700);
+
+    $result = Audit::prune();
+
+    expect($result->hasRemainingWork)->toBeFalse()
+        ->and($result->generalRows)->toBe(1)
+        ->and($result->unmetCaps)->toHaveCount(1)
+        ->and($result->unmetCaps[0]->logName)->toBe('a')
+        ->and(retainedPolicyIds())->toBe([$held, $insideFloor, $kept]);
+});
+
+it('ends with the same rows under a tight budget as under a single large run', function (bool $hasLogCaps, bool $hasTableCap): void {
+    foreach ([103, 832, 1107] as $seed) {
+        $random = new Randomizer(new Mt19937($seed));
+        $fixtures = [];
+        $logs = [null, 'a', 'b', 'auth'];
+        config()->set('audit.retention', [
+            'keep_latest' => $random->getInt(0, 3),
+            'max_age_days' => 900,
+            'max_rows' => $hasTableCap ? $random->getInt(14, 30) : null,
+            'logs' => [
+                'a' => ['max_age_days' => 520, 'max_rows' => $hasLogCaps ? $random->getInt(2, 6) : null],
+                'auth' => ['max_age_days' => 970, 'max_rows' => $hasLogCaps ? $random->getInt(2, 6) : null],
+            ],
+        ]);
+        foreach (range(1, 52) as $id) {
+            $fixtures[] = [
+                $logs[$random->getInt(0, 3)],
+                $random->getInt(200, 1050),
+                [
+                    'description' => "fixture {$id}",
+                    'retain_until' => $random->getInt(1, 8) === 1 ? now('UTC')->addDay() : null,
+                    'is_erasure_record' => $random->getInt(1, 15) === 1,
+                ],
+            ];
+        }
+
+        $loadFixtures = function () use ($fixtures): void {
+            DB::table('activity_log')->delete();
+            foreach ($fixtures as [$name, $age, $attributes]) {
+                retentionRow($name, $age, $attributes);
+            }
+        };
+        $retainedRows = fn (): array => DB::table('activity_log')->orderBy('id')->pluck('description')->all();
+        $loadFixtures();
+        config()->set('audit.prune.max_rows_per_run', 1000);
+        expect(Audit::prune()->hasRemainingWork)->toBeFalse();
+        $expected = $retainedRows();
+
+        $loadFixtures();
+        $budget = $random->getInt(1, 5);
+        config()->set('audit.prune.max_rows_per_run', $budget);
+        $passes = 0;
+        do {
+            $result = Audit::prune();
+            expect($result->generalRows + $result->securityRows)->toBeLessThanOrEqual($budget);
+            $passes++;
+        } while ($result->hasRemainingWork && $passes < 70);
+
+        expect($result->hasRemainingWork)->toBeFalse()
+            ->and($retainedRows())->toBe($expected);
+    }
+})->with([
+    'age only' => [false, false],
+    'log caps' => [true, false],
+    'table cap' => [false, true],
+    'log and table caps' => [true, true],
+]);
 
 it('reports an unfinished log cap and resumes it on the next run', function (): void {
     config()->set('audit.prune.max_rows_per_run', 1);
