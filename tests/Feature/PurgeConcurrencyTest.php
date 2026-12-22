@@ -22,6 +22,7 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Qiick\Audit\Actions\CleanActivityLogAction;
+use Qiick\Audit\Data\RetentionPurgeResultData;
 use Qiick\Audit\Services\RetentionPurgeService;
 
 /*
@@ -53,7 +54,7 @@ it('rejects an unsafe retention cache before deleting rows and still allows a pr
     $expired = insertConcurrencyRow('projects', 500);
     $purger = RetentionPurgeService::fromConfig(config());
 
-    expect($purger->purge(365, isDryRun: true))->toBe(['general' => 1, 'security' => 0])
+    expect($purger->purge(365, isDryRun: true))->toEqual(new RetentionPurgeResultData(1, 0, false, []))
         ->and(fn () => $purger->purge(365))->toThrow(InvalidArgumentException::class, 'Set cache.default');
 
     $this->assertDatabaseHas('activity_log', ['id' => $expired]);
@@ -117,7 +118,7 @@ it('allows supported wrappers and checks independently of a held purge lock', fu
         $lock->release();
     }
 
-    expect($purger->purge(365))->toBe(['general' => 1, 'security' => 0]);
+    expect($purger->purge(365))->toEqual(new RetentionPurgeResultData(1, 0, false, []));
     $this->assertDatabaseMissing('activity_log', ['id' => $expired]);
 });
 
@@ -206,7 +207,7 @@ it('fails a capped live clean in an existing transaction while allowing a dry ru
 
     DB::transaction(function () use ($purger): void {
         expect(fn () => $purger->purge(365))->toThrow(LogicException::class, 'Run live audit pruning with a row cap outside an existing audit database transaction.')
-            ->and($purger->purge(365, isDryRun: true))->toBe(['general' => 1, 'security' => 0]);
+            ->and($purger->purge(365, isDryRun: true))->toEqual(new RetentionPurgeResultData(1, 0, false, []));
     });
 
     expect(DB::table('activity_log')->count())->toBe(2);
@@ -219,7 +220,7 @@ it('checks only the caps applicable to the live purge scope inside a transaction
     DB::transaction(function () use ($purger): void {
         expect(fn () => $purger->purge(365))->toThrow(LogicException::class, 'outside an existing audit database transaction')
             ->and(fn () => $purger->purge(365, ' Projects '))->toThrow(LogicException::class, 'outside an existing audit database transaction')
-            ->and($purger->purge(365, 'auth'))->toBe(['general' => 0, 'security' => 0]);
+            ->and($purger->purge(365, 'auth'))->toEqual(new RetentionPurgeResultData(0, 0, false, []));
     });
 });
 
@@ -244,7 +245,7 @@ it('releases the purge lock when the query fails', function (): void {
     $purger = RetentionPurgeService::fromConfig(config());
 
     expect(fn () => $purger->purge(365))->toThrow(RuntimeException::class, 'Simulated read failure.')
-        ->and($purger->purge(365))->toBe(['general' => 1, 'security' => 0]);
+        ->and($purger->purge(365))->toEqual(new RetentionPurgeResultData(1, 0, false, []));
 });
 
 it('deletes each eligible row once when a second age-only purge is started', function (): void {
@@ -262,7 +263,7 @@ it('deletes each eligible row once when a second age-only purge is started', fun
     $firstPurge = RetentionPurgeService::fromConfig(config())->purge(365);
 
     expect(DB::table('activity_log')->orderBy('id')->pluck('id')->map(fn (mixed $id): int => (int) $id)->all())->toBe($youngRows)
-        ->and($firstPurge)->toBe(['general' => count($oldRows), 'security' => 0]);
+        ->and($firstPurge)->toEqual(new RetentionPurgeResultData(count($oldRows), 0, false, []));
 });
 
 it('never deletes a row that is no longer past its floor when the delete runs', function (): void {
@@ -275,7 +276,7 @@ it('never deletes a row that is no longer past its floor when the delete runs', 
 
     $purge = RetentionPurgeService::fromConfig(config())->purge(365);
 
-    expect($purge['general'])->toBe(1)
+    expect($purge->generalRows)->toBe(1)
         ->and(DB::table('activity_log')->pluck('id')->map(fn (mixed $id): int => (int) $id)->all())->toBe([$rowMadeYoung])
         ->and(DB::table('activity_log')->where('id', $oldRow)->exists())->toBeFalse();
 });
@@ -336,7 +337,7 @@ it('reads the ids to delete from the write connection, so a stale replica cannot
         @unlink($writerPath);
     }
 
-    expect($purge['general'])->toBe(1)
+    expect($purge->generalRows)->toBe(1)
         ->and(DB::connection('split_writer')->table('activity_log')->count())->toBe(0);
 });
 
@@ -381,7 +382,7 @@ it('honours both floors and finishes when two sessions purge the same rows (Code
 
     expect(DB::table('activity_log')->orderBy('id')->pluck('id')->map(fn (mixed $id): int => (int) $id)->all())->toBe($kept)
         ->and($hasInterleaved)->toBeTrue()
-        ->and($firstSession)->toBe(['general' => count($generalOld), 'security' => count($securityOld)]);
+        ->and($firstSession)->toEqual(new RetentionPurgeResultData(count($generalOld), count($securityOld), false, []));
 });
 
 it('finishes when the purge runs inside a repeatable-read transaction and another session deletes its rows (Codex r2)', function (): void {
@@ -424,9 +425,9 @@ it('finishes when the purge runs inside a repeatable-read transaction and anothe
 
     // A product job calling the clean action inside its own transaction (InnoDB default: REPEATABLE READ).
     DB::statement('SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ');
-    $firstSession = DB::transaction(fn (): array => RetentionPurgeService::fromConfig(config())->purge(365));
+    $firstSession = DB::transaction(fn (): RetentionPurgeResultData => RetentionPurgeService::fromConfig(config())->purge(365));
 
-    expect($firstSession)->toBe(['general' => 0, 'security' => 0])
+    expect($firstSession)->toEqual(new RetentionPurgeResultData(0, 0, false, []))
         ->and($externallyDeleted)->toBe(count($oldRows))
         ->and(DB::table('activity_log')->orderBy('id')->pluck('id')->map(fn (mixed $id): int => (int) $id)->all())->toBe($kept);
 });

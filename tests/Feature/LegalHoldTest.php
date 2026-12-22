@@ -61,8 +61,8 @@ it('keeps a held row past its floor until the hold has passed', function (): voi
     $dryRun = RetentionPurgeService::fromConfig(config())->purge(365, isDryRun: true);
     $purge = RetentionPurgeService::fromConfig(config())->purge(365);
 
-    expect($dryRun['general'])->toBe(3)
-        ->and($purge['general'])->toBe(3)
+    expect($dryRun->generalRows)->toBe(3)
+        ->and($purge->generalRows)->toBe(3)
         ->and(remainingRowIds())->toBe([$held])
         ->and([$released, $lapsed, $unheld])->each->not->toBeIn(remainingRowIds());
 });
@@ -70,7 +70,7 @@ it('keeps a held row past its floor until the hold has passed', function (): voi
 it('never shortens the floor: a lapsed hold on a young row keeps it', function (): void {
     $young = insertHeldRow(10, '2026-06-01 00:00:00');
 
-    expect(RetentionPurgeService::fromConfig(config())->purge(365)['general'])->toBe(0)
+    expect(RetentionPurgeService::fromConfig(config())->purge(365)->generalRows)->toBe(0)
         ->and(remainingRowIds())->toBe([$young]);
 });
 
@@ -88,7 +88,7 @@ it('honours a hold set between the purge read and its delete', function (): void
         DB::table('activity_log')->where('id', $heldMeanwhile)->update(['retain_until' => '2027-12-01 00:00:00']);
     });
 
-    expect(RetentionPurgeService::fromConfig(config())->purge(365)['general'])->toBe(1)
+    expect(RetentionPurgeService::fromConfig(config())->purge(365)->generalRows)->toBe(1)
         ->and(remainingRowIds())->toBe([$heldMeanwhile])
         ->and($old)->not->toBeIn(remainingRowIds());
 });

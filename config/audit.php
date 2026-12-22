@@ -52,8 +52,8 @@ return [
      * Retention: general logs are kept 365 days and security logs 730 days,
      * because security events must remain available for two years. The list
      * below selects those logs; names compare in lower case. Retention days
-     * are also the default age limits. Spatie's activitylog:clean uses the
-     * same policy and can request a longer age.
+     * are the minimum age limits. Spatie's activitylog:clean uses the same
+     * policy and can request a longer age.
      */
     'retention_days' => 365,
     'security_log_names' => ['auth', 'security', 'access', 'api-keys'],
@@ -62,6 +62,9 @@ return [
     'retention' => [
         // Keep this many newest activity rows per log, even past the age limit.
         'keep_latest' => 10000,
+
+        // Default age limit for every log. Null uses each log's retention floor.
+        'max_age_days' => null,
 
         // Total row cap. Floors, legal holds, proofs and keep_latest take precedence.
         'max_rows' => null,
@@ -100,6 +103,10 @@ return [
 
         /* Rows deleted per statement, so no delete locks the whole table. */
         'chunk_size' => 1000,
+
+        /* Bound the total work across all logs and passes in one run. */
+        'max_rows_per_run' => 20000,
+        'max_seconds_per_run' => 30,
     ],
 
     'migrations' => [

@@ -3,6 +3,28 @@
 This guide covers the pre-release sequence and the transition to the first
 release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
+## From 1.0.0-rc.6 to 1.0.0-rc.7
+
+Set `audit.retention.max_age_days` for one default age limit across unnamed
+entries and logs without an explicit override. A missing or null value
+preserves the previous default of using the applicable retention floor.
+
+The default daily schedule runs once at 03:00 UTC and can remove at most
+20,000 rows per day. Each run also has a 30-second budget, with one guarded
+candidate batch allowed even if setup consumed that time. Age and cap
+passes share the budget and rotate after incomplete runs. Tune
+`audit.prune.max_rows_per_run` and `audit.prune.max_seconds_per_run` for the
+deployment. Additional manual purges have their own run budgets.
+
+The table cap waits for per-log cap deletions that can still proceed. If a
+capped log receives as many rows eligible for pruning per run as the whole
+run budget, the table cap can keep waiting. Age limits still apply, and the
+prune reports unmet caps it can measure.
+
+Products can record the typed result of `Audit::prune()` and cache
+`Audit::readiness()` for settings pages. Keep the full `audit:check` in
+deployments.
+
 ## From 1.0.0-rc.5 to 1.0.0-rc.6
 
 The retention policy adds no migration. Existing published configs inherit
