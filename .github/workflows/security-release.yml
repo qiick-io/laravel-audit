@@ -1,8 +1,6 @@
 name: Release SBOM
 
 on:
-  push:
-    tags: ['v*']
   release:
     types: [published]
 
@@ -10,12 +8,7 @@ permissions:
   contents: read
 
 jobs:
-  signed-tag:
-    if: github.event_name == 'push'
-    uses: qiick-io/app-ui/.github/workflows/signed-tag.yml@7b508f81e9c12b4b1156dc11901090b7703e8b0f # app-ui #360
-
   release-sbom:
-    if: github.event_name == 'release'
     uses: qiick-io/app-ui/.github/workflows/release-sbom.yml@7b508f81e9c12b4b1156dc11901090b7703e8b0f # app-ui #360
     permissions:
       contents: write
