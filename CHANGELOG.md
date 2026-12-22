@@ -8,14 +8,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.7] - 2026-12-23
+
+### Upgrade notes
+
+- Review the default purge limits of 20,000 rows and 30 seconds per run.
+  See [UPGRADING](UPGRADING.md#from-100-rc6-to-100-rc7).
+
 ### Added
 
-- Default maximum retention age for unnamed and future logs, plus shared
-  row and time budgets for each purge. Age and cap passes take turns when
-  work exceeds the budget. Products can record typed results with
-  `Audit::prune()` (#102).
-- `Audit::readiness()` and `audit:check --quick` check readiness without
-  scanning stored hashes (#102).
+- A default maximum retention age for all logs, including unnamed and
+  newly appearing logs. Explicit per-log overrides and retention floors
+  still apply (#103).
+- Shared row and time budgets for each purge, with fair rotation among
+  age and cap passes after incomplete runs. `Audit::prune()` returns a typed
+  result with deletion counts, remaining work and measured unmet caps (#103).
+- `Audit::readiness()` returns typed readiness for settings pages.
+  Both it and `audit:check --quick` skip scanning stored hashes (#103).
 
 ## [1.0.0-rc.6] - 2026-12-22
 
@@ -532,7 +541,8 @@ First pre-release. Before `1.0.0` any minor version may break the public API
   `composer.json` `require` entry with constraint rationale, usage,
   maintainer, license, known risk and an in-package exit plan.
 
-[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.6...HEAD
+[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.7...HEAD
+[1.0.0-rc.7]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.6...v1.0.0-rc.7
 [1.0.0-rc.6]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.5...v1.0.0-rc.6
 [1.0.0-rc.5]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.4...v1.0.0-rc.5
 [1.0.0-rc.4]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.3...v1.0.0-rc.4

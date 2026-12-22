@@ -3,7 +3,7 @@
 This guide covers the pre-release sequence and the transition to the first
 release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
-## Unreleased
+## From 1.0.0-rc.6 to 1.0.0-rc.7
 
 Set `audit.retention.max_age_days` for one default age limit across unnamed
 entries and logs without an explicit override. A missing or null value
