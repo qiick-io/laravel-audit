@@ -93,6 +93,7 @@ final class ActivityAttributionService
             'impersonator_id' => null,
             ActivityChainService::ERASED_IDS_PROPERTY => null,
             ActivityChainService::ERASED_ROWS_PROPERTY => null,
+            ActivityChainService::ERASURE_ORGANISATION_PROPERTY => null,
         ];
 
         return collect($properties ?? [])

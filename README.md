@@ -187,6 +187,7 @@ every `beforeLogging` callback, so a caller can never forge it:
 | `oauth_client_id` | the bound OAuth grant's client UUID |
 | `impersonator_id` | reserved for impersonation (after 1.0); never written yet |
 | `anonymised_rows` | pairs of public audit row UUIDs and post-scrub digests written by the erasure recorder |
+| `erasure_organisation_id` | the organisation UUID authenticated by a scoped erasure proof |
 
 A caller's value for any of these keys is removed.
 

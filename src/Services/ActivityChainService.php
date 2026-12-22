@@ -55,6 +55,8 @@ final class ActivityChainService
 
     public const string ERASED_ROWS_PROPERTY = 'anonymised_rows';
 
+    public const string ERASURE_ORGANISATION_PROPERTY = 'erasure_organisation_id';
+
     /** Erased rows listed per erasure record, so each JSON document has a bounded size. */
     private const int ERASED_ROWS_PER_RECORD = 1000;
 
@@ -295,7 +297,7 @@ final class ActivityChainService
     }
 
     /**
-     * @param  array<string, string>  $erasedRowDigests
+     * @param  array<string, array{digest: string, organisation_id: ?string}>  $erasedRowDigests
      */
     private static function rowBreak(stdClass $row, ?stdClass $previous, Carbon $pruneFloor, array $erasedRowDigests, ActivityHashService $hashes, int &$gaps): ?string
     {
@@ -315,14 +317,22 @@ final class ActivityChainService
             return 'content_hash does not match the row';
         }
 
-        $erasedRowDigest = $erasedRowDigests[self::text($row->public_id)] ?? null;
+        $erasureProof = $erasedRowDigests[self::text($row->public_id)] ?? null;
 
-        if ($erasedRowDigest !== null && ! $hashes->verifies($erasedRowDigest, self::erasedRowPayload($row))) {
-            return 'retained evidence changed after erasure';
+        if ($erasureProof !== null) {
+            $organisationId = $erasureProof['organisation_id'];
+
+            if ($organisationId !== null && ($row->chain_key !== $organisationId || $row->organisation_id !== $organisationId)) {
+                return 'erasure proof belongs to a different organisation chain';
+            }
+
+            if (! $hashes->verifies($erasureProof['digest'], self::erasedRowPayload($row))) {
+                return 'retained evidence changed after erasure';
+            }
         }
 
         if ($row->personal_salt === null) {
-            return $erasedRowDigest === null ? 'personal_salt was removed without a recorded erasure' : null;
+            return $erasureProof === null ? 'personal_salt was removed without a recorded erasure' : null;
         }
 
         return $hashes->verifies(self::text($row->personal_digest), self::personalPayload($row))
@@ -338,7 +348,7 @@ final class ActivityChainService
      *
      * @param  list<string>  $anonymisedPublicIds
      */
-    public static function recordErasure(ConnectionInterface $connection, string $table, ConfigRepository $config, array $anonymisedPublicIds): void
+    public static function recordErasure(ConnectionInterface $connection, string $table, ConfigRepository $config, array $anonymisedPublicIds, ?string $organisationId = null): void
     {
         $activityModel = Activity::newConfiguredModel();
         $now = Carbon::now('UTC');
@@ -346,19 +356,28 @@ final class ActivityChainService
 
         $hashes = ActivityHashService::fromConfig($config);
 
-        $connection->transaction(function () use ($activityModel, $connection, $table, $hashes, $now, $retainUntil, $anonymisedPublicIds): void {
+        $connection->transaction(function () use ($activityModel, $connection, $table, $hashes, $now, $retainUntil, $anonymisedPublicIds, $organisationId): void {
             foreach (array_chunk($anonymisedPublicIds, self::ERASED_ROWS_PER_RECORD) as $publicIds) {
                 $rows = $connection->table($table)->useWritePdo()->whereIn('public_id', $publicIds)->orderBy('id')->get();
                 $erasedRows = $rows->map(fn (stdClass $row): array => [
                     self::text($row->public_id), $hashes->hash(self::erasedRowPayload($row)),
                 ])->all();
+                $properties = [self::ERASED_ROWS_PROPERTY => $erasedRows];
+
+                if ($organisationId !== null) {
+                    // The authenticated properties carry the scope even before the record is sealed.
+                    $properties[self::ERASURE_ORGANISATION_PROPERTY] = $organisationId;
+                }
+
                 $record = [
                     'personal_salt' => bin2hex(random_bytes(16)),
                     'public_id' => Str::uuid7()->toString(),
                     'log_name' => self::ERASURE_LOG_NAME,
                     'event' => self::ERASURE_EVENT,
                     'description' => 'Activity rows anonymised',
-                    'properties' => json_encode([self::ERASED_ROWS_PROPERTY => $erasedRows], JSON_THROW_ON_ERROR),
+                    'properties' => json_encode($properties, JSON_THROW_ON_ERROR),
+                    'organisation_id' => $organisationId,
+                    'chain_key' => $organisationId,
                     'schema_version' => Activity::currentSchemaVersion(),
                     'is_erasure_record' => true,
                     'retain_until' => $activityModel->fromDateTime($retainUntil),
@@ -379,7 +398,7 @@ final class ActivityChainService
      * invalid proof remains reportable even if it never joins a chain.
      *
      * @param  array<string, string>  $breaks
-     * @return array<string, string>
+     * @return array<string, array{digest: string, organisation_id: ?string}>
      */
     private function erasedRowDigests(ConnectionInterface $connection, string $table, ActivityHashService $hashes, array &$breaks): array
     {
@@ -404,9 +423,12 @@ final class ActivityChainService
                 continue;
             }
 
+            /** @var string|null $recordOrganisationId The authenticated proof scope matches the nullable UUID column. */
+            $recordOrganisationId = $record->organisation_id;
+
             foreach ($recordDigests as $publicId => $digest) {
                 // A later subject's erasure may legitimately change the same evidence.
-                $erasedRowDigests[$publicId] = $digest;
+                $erasedRowDigests[$publicId] = ['digest' => $digest, 'organisation_id' => $recordOrganisationId];
             }
         }
 
@@ -449,7 +471,11 @@ final class ActivityChainService
 
     private static function hasAuthenticatedErasureProof(stdClass $record, ActivityHashService $hashes): bool
     {
-        return $record->log_name === self::ERASURE_LOG_NAME
+        $organisationId = data_get(json_decode(self::text($record->properties)), self::ERASURE_ORGANISATION_PROPERTY);
+
+        return $record->organisation_id === $organisationId
+            && $record->chain_key === $organisationId
+            && $record->log_name === self::ERASURE_LOG_NAME
             && $record->event === self::ERASURE_EVENT
             && $record->causer_type === null
             && $hashes->verifies(self::text($record->personal_digest), self::personalPayload($record));

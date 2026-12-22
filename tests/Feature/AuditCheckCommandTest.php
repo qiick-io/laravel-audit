@@ -3,13 +3,13 @@
 declare(strict_types=1);
 
 use Illuminate\Console\Scheduling\Schedule;
-use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use Qiick\Audit\Exceptions\AuditWriteException;
 use Qiick\Audit\Services\ActivityChainService;
 
 /*
@@ -117,7 +117,7 @@ it('fails when an adopted table lacks a chain column the first write fills', fun
     $this->artisan('audit:check')->assertExitCode(1);
 
     // The write audit:check now refuses to deploy would have failed:
-    expect(fn () => activity()->log('first write'))->toThrow(QueryException::class);
+    expect(fn () => activity()->log('first write'))->toThrow(AuditWriteException::class);
 });
 
 it('fails when an index the package queries by is missing', function (string $index, string $message): void {

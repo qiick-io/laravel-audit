@@ -156,7 +156,7 @@ final class AuditEraser
 
         // By primary key: an update filtered on unindexed columns would lock every scanned row on InnoDB.
         $connection->table($activityModel->getTable())->whereIn('id', $rows->pluck('id')->all())->update(['personal_salt' => null]);
-        ActivityChainService::recordErasure($connection, $activityModel->getTable(), app(ConfigRepository::class), $publicIds);
+        ActivityChainService::recordErasure($connection, $activityModel->getTable(), app(ConfigRepository::class), $publicIds, $organisationId);
     }
 
     private static function uuid(#[SensitiveParameter] mixed $value): string

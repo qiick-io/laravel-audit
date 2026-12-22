@@ -219,7 +219,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
 
         // The proof authenticates what survives after the personal salt is gone.
         if (! $isDryRun && $anonymisedPublicIds !== []) {
-            ActivityChainService::recordErasure($activityModel->getConnection(), $activityModel->getTable(), app(ConfigRepository::class), $anonymisedPublicIds);
+            ActivityChainService::recordErasure($activityModel->getConnection(), $activityModel->getTable(), app(ConfigRepository::class), $anonymisedPublicIds, $organisationId);
         }
 
         return $counts;

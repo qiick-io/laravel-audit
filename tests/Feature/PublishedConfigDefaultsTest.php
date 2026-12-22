@@ -33,6 +33,9 @@ final class PublishedConfigDefaultsTest extends PackageTestCase
         $this->assertSame(1000, config('audit.prune.chunk_size'));
         $this->assertTrue(config('audit.migrations.load'));
         $this->assertSame('causer_id', config('audit.columns.causer_id'));
+        $this->assertSame(365, config('audit.retention_days'));
+        $this->assertSame(512, config('audit.user_agent_max_length'));
+        $this->assertTrue(config('audit.chain.keyed'));
     }
 
     public function test_a_nested_key_the_product_set_is_kept(): void

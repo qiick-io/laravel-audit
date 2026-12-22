@@ -15,6 +15,7 @@ use Qiick\Audit\Anonymisation\ActivityAnonymiser;
 use Qiick\Audit\Contracts\AuditAnonymiserContract;
 use Qiick\Audit\Data\ErasureSubjectData;
 use Qiick\Audit\Data\MorphReferenceData;
+use Qiick\Audit\Exceptions\AuditExportException;
 use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Services\SecretAttributeFloorService;
 use RuntimeException;
@@ -232,7 +233,7 @@ final class AuditExporter
                 'attribute_changes' => self::redactJsonColumn($row[$columnName] ?? null),
                 'properties' => self::redactJsonColumn($row[$columnName] ?? null, $isForeignActor ? self::actorContextKeys() : []),
                 'causer_id', 'actor_principal_public_id', 'owner_principal_public_id' => $isForeignActor ? null : self::scalarValue($row[$columnName] ?? null),
-                'schema_version' => self::integerValue($row[$columnName] ?? null),
+                'schema_version' => self::schemaVersion($row[$columnName] ?? null),
                 'created_at', 'updated_at', 'anonymised_at', 'retain_until' => self::utcTimestamp($row[$columnName] ?? null),
                 default => self::scalarValue($row[$columnName] ?? null),
             };
@@ -359,11 +360,17 @@ final class AuditExporter
         return is_scalar($stored) ? $stored : null;
     }
 
-    private static function integerValue(mixed $stored): int
+    private static function schemaVersion(mixed $stored): int
     {
-        $integer = filter_var($stored, FILTER_VALIDATE_INT);
+        $version = is_int($stored) || is_string($stored)
+            ? filter_var($stored, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]])
+            : false;
 
-        return $integer === false ? 0 : $integer;
+        if ($version === false) {
+            throw new AuditExportException('The audit export encountered an invalid schema_version.');
+        }
+
+        return $version;
     }
 
     private static function utcTimestamp(mixed $stored): ?string
