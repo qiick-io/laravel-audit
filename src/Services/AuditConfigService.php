@@ -16,6 +16,17 @@ use LogicException;
  */
 final class AuditConfigService
 {
+    public static function pruneTime(ConfigRepository $config): string
+    {
+        $time = $config->get('audit.prune.time');
+
+        if (! is_string($time) || preg_match('/\A([01]\d|2[0-3]):[0-5]\d\z/', $time) !== 1) {
+            throw new InvalidArgumentException('audit.prune.time must be a time of day as HH:MM.');
+        }
+
+        return $time;
+    }
+
     /** @return list<string> */
     public static function personalKeys(ConfigRepository $config): array
     {

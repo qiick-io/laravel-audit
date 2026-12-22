@@ -81,6 +81,53 @@ class Activity extends SpatieActivity
     }
 
     /**
+     * Native PHP serialization uses Eloquent's state, including original and
+     * changed attributes. Keep the seal salt out of every attribute snapshot
+     * while leaving the live model intact.
+     *
+     * @return array<array-key, mixed>
+     */
+    public function __serialize()
+    {
+        $propertyNames = $this->__sleep();
+        $serialized = array_filter(get_mangled_object_vars($this), static function (string|int $property) use ($propertyNames): bool {
+            $unqualifiedName = is_string($property) ? strrchr($property, "\0") : false;
+
+            return in_array($property, $propertyNames, true)
+                || ($unqualifiedName !== false && in_array(substr($unqualifiedName, 1), $propertyNames, true));
+        }, ARRAY_FILTER_USE_KEY);
+
+        foreach (['attributes', 'original', 'changes', 'previous'] as $property) {
+            $snapshot = "\0*\0".$property;
+
+            if (is_array($serialized[$snapshot] ?? null)) {
+                unset($serialized[$snapshot]['personal_salt']);
+            }
+        }
+
+        return $serialized;
+    }
+
+    /**
+     * A replica starts without a seal or generated partition. Derive its
+     * chain from the retained organisation so it stays in the same scope.
+     *
+     * @param  array<array-key, string>|null  $except
+     * @return static
+     */
+    public function replicate(?array $except = null)
+    {
+        $except ??= [];
+        $replica = parent::replicate([...$except, ...self::reservedColumns(), 'chain_partition', 'is_erasure_record']);
+
+        if ($replica->organisation_id !== null && ! in_array('chain_key', $except, true)) {
+            $replica->chain_key = $replica->organisation_id;
+        }
+
+        return $replica;
+    }
+
+    /**
      * The package's columns are written by the package (the logging action,
      * the attributor, the anonymiser), never by mass assignment, even inside
      * Model::unguarded().

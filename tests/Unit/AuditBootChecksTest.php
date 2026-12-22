@@ -163,3 +163,17 @@ it('allows initial Laravel key generation when the app key has not been configur
 
     expect(true)->toBeTrue();
 })->with(['unset app key' => [null], 'empty app key' => ['']]);
+
+it('validates audit signing values at boot even when unused', function (bool $isKeyed, mixed $current, mixed $previous, string $message): void {
+    config()->set('audit.chain.keyed', $isKeyed);
+    config()->set('audit.chain.key', $current);
+    config()->set('audit.chain.previous_keys', $previous);
+
+    expect(bootChecks()->assert(...))->toThrow(InvalidArgumentException::class, $message);
+})->with([
+    'short dedicated key in unkeyed mode' => [false, 'short', [], 'audit.chain.key must supply 32 key bytes.'],
+    'blank dedicated key in unkeyed mode' => [false, '', [], 'audit.chain.key must supply 32 key bytes.'],
+    'previous keys scalar in unkeyed mode' => [false, null, 'old-key', 'audit.chain.previous_keys must be a list of keys.'],
+    'previous keys scalar with app key' => [true, null, 'old-key', 'audit.chain.previous_keys must be a list of keys.'],
+    'short previous key with app key' => [true, null, ['short'], 'audit.chain.previous_keys must supply 32 key bytes.'],
+]);

@@ -149,6 +149,45 @@ it('keeps the personal salt out of sealed activity serialisation and export', fu
         ->and($rows[0])->not->toHaveKey('personal_salt');
 })->with(['keyed' => true, 'unkeyed' => false]);
 
+it('drops the salt from native serialization without changing the model', function (): void {
+    $id = chainRow(ORGANISATION_A);
+    expect(sealChains())->toBe(1);
+    $sealed = Activity::query()->findOrFail($id);
+    $salt = $sealed->personal_salt;
+    assert(is_string($salt));
+    $sealed->personal_salt = str_repeat('f', 32);
+    $sealed->syncChanges();
+
+    $serialized = serialize($sealed);
+    $restored = unserialize($serialized, ['allowed_classes' => [Activity::class]]);
+
+    expect(str_contains($serialized, $salt))->toBeFalse()
+        ->and(str_contains($serialized, str_repeat('f', 32)))->toBeFalse()
+        ->and(str_contains($serialized, 'personal_salt'))->toBeFalse()
+        ->and($restored)->toBeInstanceOf(Activity::class)
+        ->and($restored->is($sealed))->toBeTrue()
+        ->and($restored->getRawOriginal('description'))->toBe($sealed->getRawOriginal('description'))
+        ->and($restored->getRawOriginal('personal_salt'))->toBeNull()
+        ->and($restored->getAttributes())->not->toHaveKey('personal_salt')
+        ->and($sealed->getRawOriginal('personal_salt'))->toBe($salt)
+        ->and($sealed->personal_salt)->toBe(str_repeat('f', 32));
+});
+
+it('replicates sealed activity without its seal state or generated partition', function (bool $isQuiet): void {
+    $id = chainRow(ORGANISATION_A);
+    expect(sealChains())->toBe(1);
+    $sealed = Activity::query()->findOrFail($id);
+    $replica = $isQuiet ? $sealed->replicateQuietly(['event']) : $sealed->replicate(['event']);
+    $excluded = array_diff([...Activity::reservedColumns(), 'chain_partition', 'is_erasure_record', 'event'], ['chain_key']);
+
+    expect(array_intersect($excluded, array_keys($replica->getAttributes())))->toBe([])
+        ->and($replica->organisation_id)->toBe(ORGANISATION_A)
+        ->and($replica->save())->toBeTrue()
+        ->and($replica->public_id)->not->toBe($sealed->public_id)
+        ->and($replica->refresh()->personal_salt)->toBeNull()
+        ->and($replica->chain_key)->toBe(ORGANISATION_A);
+})->with(['replicate' => false, 'replicate quietly' => true]);
+
 it('seals each row once when two database sessions contend for the same chain', function (): void {
     $driver = DB::getDriverName();
 

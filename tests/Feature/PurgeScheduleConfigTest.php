@@ -15,6 +15,10 @@ use Qiick\Audit\Tests\Support\PackageTestCase;
  */
 final class PurgeScheduleConfigTest extends PackageTestCase
 {
+    private mixed $publishedPurgeTime = '04:15';
+
+    private bool $shouldSchedulePurge = true;
+
     public function test_it_schedules_at_the_configured_time(): void
     {
         $this->assertSame(['15 4 * * *'], $this->purgeExpressions());
@@ -38,6 +42,24 @@ final class PurgeScheduleConfigTest extends PackageTestCase
         $this->expectExceptionMessage('audit.prune.time must be a time of day as HH:MM.');
 
         $this->app->make(Schedule::class);
+    }
+
+    #[DataProvider('purgeScheduleModes')]
+    public function test_an_invalid_purge_time_stops_application_boot(bool $shouldSchedulePurge): void
+    {
+        $this->publishedPurgeTime = '99:99';
+        $this->shouldSchedulePurge = $shouldSchedulePurge;
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('audit.prune.time must be a time of day as HH:MM.');
+
+        $this->refreshApplication();
+    }
+
+    /** @return array<string, array{bool}> */
+    public static function purgeScheduleModes(): array
+    {
+        return ['package schedule' => [true], 'product schedule' => [false]];
     }
 
     /**
@@ -70,7 +92,8 @@ final class PurgeScheduleConfigTest extends PackageTestCase
     protected function defineEnvironment($app): void
     {
         parent::defineEnvironment($app);
-        $app['config']->set('audit.prune.time', '04:15');
+        $app['config']->set('audit.prune.time', $this->publishedPurgeTime);
+        $app['config']->set('audit.prune.schedule', $this->shouldSchedulePurge);
         $app['config']->set('audit.retention_days', 30);
     }
 

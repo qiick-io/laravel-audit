@@ -27,17 +27,25 @@ final readonly class ActivityHashService
     /** @throws InvalidArgumentException when the selected signing configuration is unusable */
     public static function fromConfig(ConfigRepository $config): self
     {
-        return new self(self::configuredKeys($config, shouldAllowMissingAppKey: false));
+        if (! self::isKeyed($config)) {
+            return new self([]);
+        }
+
+        return new self(self::configuredKeys($config, usesAppKey: $config->get('audit.chain.key') === null, shouldAllowMissingCurrentKey: false));
     }
 
     /** Laravel must boot before its key:generate command can provision APP_KEY. */
     public static function assertBootConfiguration(ConfigRepository $config): void
     {
-        self::configuredKeys($config, shouldAllowMissingAppKey: true);
+        $isKeyed = self::isKeyed($config);
+        self::configuredKeys($config, usesAppKey: false, shouldAllowMissingCurrentKey: true);
+
+        if ($isKeyed && $config->get('audit.chain.key') === null) {
+            self::configuredKeys($config, usesAppKey: true, shouldAllowMissingCurrentKey: true);
+        }
     }
 
-    /** @return array<string, string> */
-    private static function configuredKeys(ConfigRepository $config, bool $shouldAllowMissingAppKey): array
+    private static function isKeyed(ConfigRepository $config): bool
     {
         $isKeyed = $config->get('audit.chain.keyed', true);
 
@@ -45,12 +53,12 @@ final readonly class ActivityHashService
             throw new InvalidArgumentException('audit.chain.keyed must be true or false.');
         }
 
-        if (! $isKeyed) {
-            return [];
-        }
+        return $isKeyed;
+    }
 
-        $dedicatedKey = $config->get('audit.chain.key');
-        $usesAppKey = $dedicatedKey === null;
+    /** @return array<string, string> */
+    private static function configuredKeys(ConfigRepository $config, bool $usesAppKey, bool $shouldAllowMissingCurrentKey): array
+    {
         $currentPath = $usesAppKey ? 'app.key' : 'audit.chain.key';
         $previousPath = $usesAppKey ? 'app.previous_keys' : 'audit.chain.previous_keys';
         $current = $config->get($currentPath);
@@ -63,7 +71,7 @@ final readonly class ActivityHashService
         $keysById = [];
 
         foreach ([$current, ...$previous] as $position => $configuredKey) {
-            if ($position === 0 && $shouldAllowMissingAppKey && $usesAppKey && ($configuredKey === null || $configuredKey === '')) {
+            if ($position === 0 && $shouldAllowMissingCurrentKey && ($configuredKey === null || ($usesAppKey && $configuredKey === ''))) {
                 continue;
             }
 

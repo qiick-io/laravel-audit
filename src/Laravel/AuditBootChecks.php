@@ -69,6 +69,7 @@ final readonly class AuditBootChecks
         }
 
         RetentionPurgeService::fromConfig($this->config);
+        AuditConfigService::pruneTime($this->config);
         SecretAttributeFloorService::fromConfig($this->config->get('audit.sensitive_attributes'), $this->config->get('audit.sensitive_parts'));
 
         AuditConfigService::personalKeys($this->config);

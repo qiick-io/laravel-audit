@@ -459,14 +459,12 @@ schedule loses nothing; `audit:prune` alone is enough.
 ## Deploy check
 
 Run `php artisan audit:check` in every deploy, after `migrate`. It exits
-non-zero, naming the key, when the retention floors are invalid, when
-`audit.prune.time` is invalid while the package schedules the purge
-(`audit.prune.schedule`; a product that schedules `audit:prune` itself owns its
-time), or when the `activity_log` table (on the activity model's connection)
+non-zero when the retention floors or `audit.prune.time` are invalid, or when
+the `activity_log` table (on the activity model's connection)
 lacks a column the package writes, purges or erases by, under the configured
-morph id names. Boot checks validate the model, actions and production
-logging switches. The package writes timestamps in UTC even when the
-application uses a local time zone. Personal-data exports use RFC 3339
+morph id names. Boot checks validate the model, actions, package purge time
+and production logging switches. The package writes timestamps in UTC even
+when the application uses a local time zone. Personal-data exports use RFC 3339
 timestamps with a `Z` suffix.
 
 ## Querying

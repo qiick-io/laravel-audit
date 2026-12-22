@@ -3,6 +3,26 @@
 This guide covers the pre-release sequence and the transition to the first
 release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
+## From 1.0.0-rc.4 to the next release
+
+Review the published configuration before updating. These values now stop
+application boot, including when a configured audit setting is unused.
+
+- A blank `AUDIT_CHAIN_KEY=` is invalid. For Laravel-key mode, unset the
+  variable. For dedicated-key mode, supply the existing 32-byte dedicated key.
+- In keyed mode without a dedicated key, a configured `APP_KEY` must supply
+  16 or 32 bytes after decoding a `base64:` prefix. Keep the existing valid
+  key or follow the [key rotation runbook](docs/runbooks/audit-verification.md).
+- `audit.chain.previous_keys` must be a list of 32-byte dedicated keys. Use
+  an empty list when there are no previous dedicated keys.
+- `audit.personal_keys` must be a list of strings, such as `['email']`.
+- `audit.erasure_tombstone` must be a non-blank string, such as `'erased'`.
+- `audit.prune.time` must be a 24-hour `HH:MM` value, such as `03:00`.
+- `audit.columns.subject_id` and `audit.columns.causer_id` must name columns.
+
+Run `composer update qiick/laravel-audit`, then `php artisan audit:check`.
+This update uses the existing schema and preserves existing chains.
+
 ## From 1.0.0-rc.3 to 1.0.0-rc.4
 
 Run `composer update qiick/laravel-audit`. The package ships no new

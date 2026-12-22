@@ -29,6 +29,7 @@ use Qiick\Audit\Resolvers\NullOrganisationResolver;
 use Qiick\Audit\Resolvers\RequestAttributeActorResolver;
 use Qiick\Audit\Services\ActivityBufferService;
 use Qiick\Audit\Services\ActivityLoggerService;
+use Qiick\Audit\Services\AuditConfigService;
 use Qiick\Audit\Services\SettingsChangeLogService;
 use Spatie\Activitylog\Actions\CleanActivityLogAction as SpatieCleanActivityLogAction;
 use Spatie\Activitylog\Actions\LogActivityAction as SpatieLogActivityAction;
@@ -197,16 +198,10 @@ final class AuditServiceProvider extends ServiceProvider
                 return;
             }
 
-            $purgeTime = $config->get('audit.prune.time');
-
-            if (! is_string($purgeTime) || preg_match('/\A([01]\d|2[0-3]):[0-5]\d\z/', $purgeTime) !== 1) {
-                throw new InvalidArgumentException('audit.prune.time must be a time of day as HH:MM.');
-            }
-
             // One run at a time across servers (needs a cache store with locks,
             // shared by the servers, as Laravel's scheduler always does).
             $schedule->command(PruneActivityLogCommand::class)
-                ->dailyAt($purgeTime)
+                ->dailyAt(AuditConfigService::pruneTime($config))
                 ->timezone('UTC')
                 ->withoutOverlapping()
                 ->onOneServer();

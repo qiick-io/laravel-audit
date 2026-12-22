@@ -5,20 +5,20 @@ declare(strict_types=1);
 namespace Qiick\Audit\Console\Commands;
 
 use Illuminate\Console\Command;
-use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Support\Facades\Schema;
 use InvalidArgumentException;
 use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Services\ActivityHashService;
+use Qiick\Audit\Services\AuditConfigService;
 use Qiick\Audit\Services\RetentionPurgeService;
 
 /**
  * The deploy check (fleet convention F2). The boot checks already stop a
  * misconfigured model or production switch; this command covers what
- * only fails later: the retention floors (first purge), the purge time when
- * the package schedules the purge (first `schedule:run`), and the activity_log
- * table as it really is: every column the package writes, purges, erases or
+ * only fails later: the activity_log table as it really is, and the signing
+ * material the chain needs. It also checks the configured retention floors
+ * and purge time. The table check covers columns the package writes, purges, erases or
  * chains by under the configured morph names, their widths, the indexes the
  * package queries by, and the format of every stored hash (first logged
  * write, first prune, first audit:verify).
@@ -38,8 +38,7 @@ final class CheckAuditCommand extends Command
         try {
             RetentionPurgeService::fromConfig($config);
             $hashes = ActivityHashService::fromConfig($config);
-            // Resolving the schedule runs the provider's purge time check.
-            $this->laravel->make(Schedule::class);
+            AuditConfigService::pruneTime($config);
             $activity = Activity::newConfiguredModel();
             $subjectIdColumn = Activity::idColumn('subject_id');
             $causerIdColumn = Activity::idColumn('causer_id');
