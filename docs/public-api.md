@@ -43,6 +43,9 @@ the RC; `UPGRADING.md` has the beta-to-1.0 rename table.
 - `Qiick\Audit\Erasure\OrganisationScopeUnsupportedException` (class)
 - `Qiick\Audit\Events\ActivityAnonymisedEvent` (class)
 - `Qiick\Audit\Events\SubjectErasedEvent` (class)
+- `Qiick\Audit\Exceptions\AuditExportException` (class)
+- `Qiick\Audit\Exceptions\AuditWriteException` (class)
+- `Qiick\Audit\Exceptions\InvalidMorphIdException` (class)
 - `Qiick\Audit\Export\AuditExporter` (class)
 - `Qiick\Audit\Laravel\AuditServiceProvider` (class)
 - `Qiick\Audit\Models\Activity` (class)
@@ -59,6 +62,15 @@ anonymiser binds the one contract, which declares `anonymise()`,
 `anonymiseForErasure()` and `ownedRowsForExport()` (the exporter's selection).
 Adding a method to a contract implemented by products is a breaking change and
 requires a major version.
+
+The audit logging action accepts nullable subject and causer IDs. A non-null
+ID must be an integer or string of 1–64 characters when represented as text.
+An invalid ID raises `InvalidMorphIdException` before the action writes or
+buffers the row. A database write failure raises `AuditWriteException`.
+Its `context()` returns the SQLSTATE (`sql_state`) and native driver code
+(`driver_error_code`), with `null` for unavailable codes. Laravel adds these
+fields to its exception log. The message and exception chain omit SQL,
+bindings and the driver's original message.
 
 ## Naming exceptions
 
@@ -143,7 +155,8 @@ fails.
 Written by the package on every row, never by callers (design §3.1): `ip`,
 `user_agent`, `actor_kind`, `api_key_id`, `api_key_prefix`,
 `api_key_created_by`, `oauth_client_id`, `impersonator_id`,
-`anonymised_rows`. Only the erasure recorder writes `anonymised_rows`.
+`anonymised_rows`, `erasure_organisation_id`. The erasure recorder writes
+the proof fields.
 The beta key `anonymised_public_ids` is reserved for historical records.
 
 The acting and owning principals are columns, not property keys:
@@ -196,7 +209,9 @@ the impersonating principal's public id, and erasure will clear it like
 ## Wire and storage formats
 
 - `activity_log.schema_version`: `2` is the format with indexed ownership.
-  Historical formats `0` (externa) and `1` use the legacy read path.
+  Historical formats `0` (externa) and `1` use the legacy read path. Export
+  raises `AuditExportException` when the stored value is missing or is invalid as
+  a non-negative integer.
 - `[redacted]` is the stored value of a secret in `attribute_changes` or
   `properties`.
 - An exported secret the person set is `{"value":null,"secret":true}`: its

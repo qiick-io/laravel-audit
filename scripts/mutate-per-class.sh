@@ -39,6 +39,8 @@ CLASSES=(
   'Qiick\Audit\Relations\StringKeyedMorphMany'
   'Qiick\Audit\Services\ActivityLoggerService'
   'Qiick\Audit\Enums\ActivityHashFormatEnum'
+  'Qiick\Audit\Services\ActivityBufferService'
+  'Qiick\Audit\Exceptions\AuditWriteException'
   'Qiick\Audit\Services\ActivityChainService'
   'Qiick\Audit\Services\ActivityHashService'
   'Qiick\Audit\Console\Commands\SealActivityChainCommand'

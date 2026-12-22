@@ -12,7 +12,7 @@
 
 PHPStan at `max` and the existing CI checks cover PHP. CodeQL covers GitHub Actions and JavaScript/TypeScript.
 
-> **Pre-release.** `1.0.0-rc.3` is for testing in qiick products before
+> **Pre-release.** `1.0.0-rc.4` is for testing in qiick products before
 > `1.0.0`.
 
 Shared audit log for qiick Laravel products: the activity_log table, a secret-safe logging trait, server-side attribution, GDPR anonymisation and two-floor retention.
@@ -50,7 +50,7 @@ before upgrading from `0.1.0-beta.2`.
 ## Install
 
 ```bash
-composer require qiick/laravel-audit:1.0.0-rc.3
+composer require qiick/laravel-audit:1.0.0-rc.4
 php artisan vendor:publish --tag=audit-config
 php artisan migrate
 ```
@@ -187,6 +187,7 @@ every `beforeLogging` callback, so a caller can never forge it:
 | `oauth_client_id` | the bound OAuth grant's client UUID |
 | `impersonator_id` | reserved for impersonation (after 1.0); never written yet |
 | `anonymised_rows` | pairs of public audit row UUIDs and post-scrub digests written by the erasure recorder |
+| `erasure_organisation_id` | the organisation UUID authenticated by a scoped erasure proof |
 
 A caller's value for any of these keys is removed.
 

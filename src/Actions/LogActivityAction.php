@@ -5,9 +5,12 @@ declare(strict_types=1);
 namespace Qiick\Audit\Actions;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 use LogicException;
+use Qiick\Audit\Data\MorphReferenceData;
+use Qiick\Audit\Exceptions\AuditWriteException;
 use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Services\ActivityAttributionService;
 use Qiick\Audit\Services\RetentionPurgeService;
@@ -39,6 +42,15 @@ use Spatie\Activitylog\Actions\LogActivityAction as SpatieLogActivityAction;
  */
 class LogActivityAction extends SpatieLogActivityAction
 {
+    public function execute(Model $activity, string $description): Model
+    {
+        try {
+            return parent::execute($activity, $description);
+        } catch (QueryException $exception) {
+            throw AuditWriteException::fromQueryException($exception);
+        }
+    }
+
     protected function save(Model $activity): void
     {
         if (! $activity instanceof Activity) {
@@ -83,6 +95,15 @@ class LogActivityAction extends SpatieLogActivityAction
             $activity->setAttribute('log_name', RetentionPurgeService::normaliseLogName($logName));
         }
         $this->redactSecretChanges($activity, $secretFloor);
+
+        // Read the final stored columns, including an actor the attribution service associated.
+        foreach (['subject_id', 'causer_id'] as $morphIdColumn) {
+            $id = $activity->getAttributes()[Activity::idColumn($morphIdColumn)] ?? null;
+
+            if ($id !== null) {
+                MorphReferenceData::assertValidId($id);
+            }
+        }
 
         parent::save($activity);
     }

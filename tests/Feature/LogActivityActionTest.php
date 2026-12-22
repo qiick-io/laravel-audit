@@ -2,9 +2,14 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
+use Illuminate\Support\Facades\DB;
 use Qiick\Audit\Actions\LogActivityAction;
+use Qiick\Audit\Exceptions\AuditWriteException;
+use Qiick\Audit\Exceptions\InvalidMorphIdException;
 use Qiick\Audit\Models\Activity;
+use Qiick\Audit\Tests\Support\Models\UuidKeyedRecord;
 use Spatie\Activitylog\Models\Activity as SpatieActivity;
 use Spatie\Activitylog\Support\ActivityBuffer;
 
@@ -182,3 +187,93 @@ it('writes and serialises UTC timestamps in a non-UTC application (A13)', functi
         date_default_timezone_set($previousTimezone);
     }
 })->with(['stored directly' => false, 'buffered' => true]);
+
+it('rejects invalid morph ids before storing or buffering an audit row', function (string $role, string $key, bool $isBuffered): void {
+    config()->set('activitylog.buffer.enabled', $isBuffered);
+    if ($role === 'renamed subject') {
+        config()->set('audit.columns.subject_id', 'subject_ref');
+    }
+
+    $model = new UuidKeyedRecord(['id' => $key]);
+    $logger = activity();
+
+    if ($role === 'causer') {
+        $logger->causedBy($model);
+    } else {
+        $logger->performedOn($model);
+    }
+
+    expect(fn () => $logger->log('invalid audit reference'))
+        ->toThrow(InvalidMorphIdException::class, 'A morph ref id must have 1 to 64 characters.');
+
+    expect(app(ActivityBuffer::class)->count())->toBe(0)
+        ->and(Activity::query()->count())->toBe(0);
+})->with([
+    ['subject', '', false],
+    ['subject', str_repeat('å', 65), false],
+    ['causer', str_repeat('k', 65), true],
+    ['renamed subject', str_repeat('k', 65), false],
+]);
+
+it('stores a 64-character morph id unchanged', function (): void {
+    config()->set('activitylog.buffer.enabled', false);
+    $key = str_repeat('å', 64);
+    $model = new UuidKeyedRecord(['id' => $key]);
+
+    activity()->performedOn($model)->causedBy($model)->log('maximum length key');
+
+    expect(Activity::query()->sole()->subject_id)->toBe($key)
+        ->and(Activity::query()->sole()->causer_id)->toBe($key);
+});
+
+it('keeps only safe database codes when an audit insert fails', function (bool $isBuffered, ?array $errorInfo, array $expectedContext, string|int $exceptionCode = 0): void {
+    config()->set('activitylog.buffer.enabled', $isBuffered);
+    $driverException = new class($exceptionCode) extends PDOException
+    {
+        public function __construct(string|int $exceptionCode)
+        {
+            parent::__construct('private driver detail');
+            $this->code = $exceptionCode;
+        }
+    };
+    $driverException->errorInfo = $errorInfo;
+    $connection = DB::connection();
+    $connection->beforeExecuting(function (string $sql, array $bindings) use ($connection, $driverException): void {
+        if (str_starts_with(strtolower($sql), 'insert')) {
+            throw new QueryException($connection->getName(), $sql, $bindings, $driverException);
+        }
+    });
+    $subject = new UuidKeyedRecord(['id' => 'private-subject-key']);
+
+    try {
+        activity()->performedOn($subject)->log('failed write');
+
+        if ($isBuffered) {
+            app(ActivityBuffer::class)->flush();
+        }
+
+        test()->fail('The insert failure was swallowed.');
+    } catch (AuditWriteException $exception) {
+        expect($exception->getMessage())->toBe('The audit log could not write its database row.')
+            ->and($exception->getPrevious())->toBeNull()
+            ->and($exception->context())->toBe($expectedContext)
+            ->and((string) $exception)->not->toContain('private-subject-key', 'private driver detail', 'insert into');
+    }
+})->with(['direct' => false, 'buffered' => true])->with([
+    'data too long' => [['22001', 1406, 'private driver detail'], ['sql_state' => '22001', 'driver_error_code' => 1406]],
+    'deadlock' => [['40001', '1213', 'private driver detail'], ['sql_state' => '40001', 'driver_error_code' => '1213']],
+    'signed driver code' => [['23000', '-803'], ['sql_state' => '23000', 'driver_error_code' => '-803']],
+    'SQLSTATE from the exception code' => [null, ['sql_state' => '40P01', 'driver_error_code' => null], '40P01'],
+    'unavailable codes' => [null, ['sql_state' => null, 'driver_error_code' => null]],
+    'malformed metadata' => [['private-subject-key', 'private driver detail'], ['sql_state' => null, 'driver_error_code' => null]],
+]);
+
+it('keeps the normal exception constructor and reports unavailable database codes', function (): void {
+    $previous = new RuntimeException('Original failure.');
+    $exception = new AuditWriteException('Operator message.', 42, $previous);
+
+    expect($exception->getMessage())->toBe('Operator message.')
+        ->and($exception->getCode())->toBe(42)
+        ->and($exception->getPrevious())->toBe($previous)
+        ->and($exception->context())->toBe(['sql_state' => null, 'driver_error_code' => null]);
+});
