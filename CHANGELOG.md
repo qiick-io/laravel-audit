@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Default maximum retention age for unnamed and future logs, plus shared
+  row and time budgets for each purge. Products can record typed results
+  with `Audit::prune()` (#102).
+- `audit:check --quick` checks readiness without scanning stored hashes
+  (#102).
+
 ## [1.0.0-rc.6] - 2026-12-22
 
 ### Upgrade notes

@@ -1,0 +1,19 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Qiick\Audit\Data;
+
+use Qiick\Audit\Events\RetentionCapExceededEvent;
+
+/** @api The deletion counts or preview and measured unmet caps from one bounded run. */
+final readonly class RetentionPurgeResultData
+{
+    /** @param list<RetentionCapExceededEvent> $unmetCaps */
+    public function __construct(
+        public int $generalRows,
+        public int $securityRows,
+        public bool $hasRemainingWork,
+        public array $unmetCaps,
+    ) {}
+}

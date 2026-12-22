@@ -33,6 +33,22 @@ it('passes on a migrated app with the package defaults', function (): void {
         ->assertExitCode(0);
 });
 
+it('checks readiness without scanning stored hashes in quick mode', function (): void {
+    DB::table('activity_log')->insert([
+        'public_id' => (string) Str::uuid7(),
+        'description' => 'from a newer release',
+        'content_hash' => 'unknown-hash-format',
+        'created_at' => now('UTC'),
+    ]);
+
+    $this->artisan('audit:check', ['--quick' => true])
+        ->expectsOutput('Audit configuration, table schema and retention lock are ready.')
+        ->assertSuccessful();
+
+    Schema::table('activity_log', fn (Blueprint $table) => $table->dropIndex('activity_log_request_id_index'));
+    $this->artisan('audit:check', ['--quick' => true])->assertFailed();
+});
+
 it('rejects a cache store without shared retention locks', function (string $driver, string $reason): void {
     config()->set('cache.default', 'audit-test-store');
     config()->set('cache.stores.audit-test-store', ['driver' => $driver]);

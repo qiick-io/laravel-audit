@@ -34,13 +34,17 @@ final class PruneActivityLogCommand extends Command
 
         $verb = $isDryRun ? 'Would purge' : 'Purged';
 
-        $this->info("{$verb} {$deletedRows['general']} general rows and {$deletedRows['security']} security rows.");
+        $this->info("{$verb} {$deletedRows->generalRows} general rows and {$deletedRows->securityRows} security rows.");
 
-        foreach ($deletedRows['over_budget'] ?? [] as $warning) {
+        if ($deletedRows->hasRemainingWork) {
+            $this->warn('The retention run budget was reached. Eligible work may remain for the next run.');
+        }
+
+        foreach ($deletedRows->unmetCaps as $warning) {
             $scope = $warning->logName === null ? 'The activity table' : "Log {$warning->logName}";
             $status = $isDryRun ? 'would remain' : 'remains';
 
-            $this->warn("{$scope} {$status} above its cap by {$warning->excessRows} rows (cap {$warning->maxRows}). Review legal holds and keep_latest, or explicitly lower audit.retention_days and the applicable general max_age_days.");
+            $this->warn("{$scope} {$status} above its cap by {$warning->excessRows} rows (cap {$warning->maxRows}). Review the run budget, legal holds and keep_latest, or explicitly lower audit.retention_days and the applicable general max_age_days.");
         }
 
         return self::SUCCESS;

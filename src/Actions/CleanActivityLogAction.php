@@ -26,6 +26,6 @@ class CleanActivityLogAction extends SpatieCleanActivityLogAction
     {
         $deletedRows = RetentionPurgeService::fromConfig(app(ConfigRepository::class))->purge($maxAgeInDays, $logName);
 
-        return $deletedRows['general'] + $deletedRows['security'];
+        return $deletedRows->generalRows + $deletedRows->securityRows;
     }
 }

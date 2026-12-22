@@ -33,7 +33,7 @@ final class CheckAuditCommand extends Command
 
     private const LOCK_PROBE_SECONDS = 10;
 
-    protected $signature = 'audit:check';
+    protected $signature = 'audit:check {--quick : Skip scanning stored hash formats}';
 
     protected $description = 'Check the audit package for deployment';
 
@@ -98,6 +98,7 @@ final class CheckAuditCommand extends Command
             return self::FAILURE;
         }
 
+        $isQuick = $this->option('quick') === true;
         $columns = $schema->getColumns($table);
         $columnsByName = array_column($columns, null, 'name');
         $chainPartition = $columnsByName['chain_partition']['generation'] ?? null;
@@ -109,7 +110,7 @@ final class CheckAuditCommand extends Command
             ...($chainPartition === null ? ['needs a generated chain_partition for unique seal positions'] : []),
             ...$this->columnProblems($columns, $minimumWidths, [$subjectIdColumn, $causerIdColumn]),
             ...$this->missingIndexes($schema->getIndexes($table), $subjectIdColumn, $causerIdColumn),
-            ...$this->unknownHashFormats($activity, $hashes),
+            ...($isQuick ? [] : $this->unknownHashFormats($activity, $hashes)),
         ];
 
         foreach ($problems as $problem) {
@@ -122,7 +123,9 @@ final class CheckAuditCommand extends Command
             return self::FAILURE;
         }
 
-        $this->info('Audit configuration and table are ready.');
+        $this->info($isQuick
+            ? 'Audit configuration, table schema and retention lock are ready.'
+            : 'Audit configuration and table are ready.');
 
         return self::SUCCESS;
     }

@@ -3,6 +3,19 @@
 This guide covers the pre-release sequence and the transition to the first
 release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
+## Unreleased
+
+Set `audit.retention.max_age_days` for one default age limit across unnamed
+entries and logs without an explicit override. A missing or null value
+preserves the previous default of using the applicable retention floor.
+
+Prunes now stop after 5,000 deletions or 30 seconds between database
+operations by default. Tune `audit.prune.max_rows_per_run` and
+`audit.prune.max_seconds_per_run` for the deployment. If the run reports
+remaining work, the next run reevaluates the remaining rows. Products can
+record the typed result of `Audit::prune()` and use `audit:check --quick` for
+cached settings-page readiness. Keep the full `audit:check` in deployments.
+
 ## From 1.0.0-rc.5 to 1.0.0-rc.6
 
 The retention policy adds no migration. Existing published configs inherit

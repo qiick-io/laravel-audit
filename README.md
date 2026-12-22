@@ -73,11 +73,14 @@ In an application with Laravel Boost, run `php artisan boost:install` and select
 | `audit.security_log_names` | `auth`, `security`, `access`, `api-keys` | the security logs, kept longer |
 | `audit.security_retention_days` | `730` | security logs retention floor |
 | `audit.retention.keep_latest` | `10000` | newest activity rows protected per log |
+| `audit.retention.max_age_days` | `null` | default age limit for all logs. `null` uses each log's floor |
 | `audit.retention.max_rows` | `null` | optional row cap for the whole table |
 | `audit.retention.logs` | `[]` | per-log overrides for `keep_latest`, `max_age_days` and `max_rows` |
 | `audit.prune.schedule` | `true` | the provider schedules the purge daily |
 | `audit.prune.time` | `03:00` | when the scheduled purge runs, UTC |
 | `audit.prune.chunk_size` | `1000` | rows deleted per statement |
+| `audit.prune.max_rows_per_run` | `5000` | shared row budget across all passes |
+| `audit.prune.max_seconds_per_run` | `30` | elapsed-time budget checked between database operations |
 | `audit.migrations.load` | `true` (`AUDIT_MIGRATIONS_LOAD`) | load the package's `activity_log` migration |
 | `audit.columns` | `subject_id` / `causer_id` | morph id columns (externa 1.x only changes them) |
 
@@ -475,6 +478,11 @@ you only need to lengthen expiry.
 Use `Qiick\Audit\Audit::retentionPolicy('projects')` to read the effective
 settings for a log without querying the audit table.
 
+Set `audit.retention.max_age_days` to apply one default age limit across
+legacy unnamed rows and logs without an explicit age override. The value
+must meet the general floor, and security logs inherit at least their
+security floor. An explicit per-log age takes precedence.
+
 The provider schedules the prune at `audit.prune.time` (03:00 UTC by
 default) on one server without overlapping itself. Scheduled and manual
 prunes and Spatie cleans use the same atomic lock in the default cache.
@@ -494,6 +502,21 @@ before cleanup, the lock remains held until its lease expires, 24 hours
 after acquisition.
 Set `audit.prune.schedule` to `false` when you schedule it yourself. Deletes run
 in chunks on the write connection and recheck the age and hold guards.
+
+Each run can delete up to `audit.prune.max_rows_per_run` rows (5,000 by
+default) and has a time budget of `audit.prune.max_seconds_per_run` (30
+seconds by default). Both limits apply across all logs and passes, including
+previews. The time limit is checked between database operations, so an
+in-flight statement can finish after the deadline. The next run reevaluates
+the remaining rows under the current policy.
+
+Products can call `Qiick\Audit\Audit::prune()` or
+`Audit::prune(isDryRun: true)` to record a `RetentionPurgeResultData` with
+`generalRows`, `securityRows`, `hasRemainingWork` and `unmetCaps`. The
+remaining-work flag can be true when the deadline stopped the run before it
+could finish checking candidates. The cap list covers caps measured during
+that run. The `audit:prune` command also reports when the budget stopped the
+run.
 
 In product tests, `CACHE_STORE=array` causes live purges and `audit:check` to
 fail. Set `CACHE_STORE=file` in the test environment or set
@@ -523,6 +546,13 @@ morph id names. Boot checks validate the model, actions, package purge time
 and production logging switches. The package writes timestamps in UTC even
 when the application uses a local time zone. Personal-data exports use RFC 3339
 timestamps with a `Z` suffix.
+
+For a settings page, cache the result of `audit:check --quick`. It validates
+retention configuration, prune time, signing configuration, the activity
+table's columns, widths, generated chain partition and indexes, and acquires
+and releases a short retention lock probe. It skips the stored hash format
+scan. Use the full check at deploy time and `audit:verify` to verify chain
+integrity.
 
 ## Querying
 

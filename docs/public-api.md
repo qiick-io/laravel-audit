@@ -39,6 +39,7 @@ the RC; `UPGRADING.md` has the beta-to-1.0 rename table.
 - `Qiick\Audit\Data\ErasureSubjectData` (class)
 - `Qiick\Audit\Data\MorphReferenceData` (class)
 - `Qiick\Audit\Data\RetentionPolicyData` (class)
+- `Qiick\Audit\Data\RetentionPurgeResultData` (class)
 - `Qiick\Audit\Erasure\AuditEraser` (class)
 - `Qiick\Audit\Erasure\ErasureReport` (class)
 - `Qiick\Audit\Erasure\OrganisationScopeUnsupportedException` (class)
@@ -78,6 +79,12 @@ bindings and the driver's original message.
 returns the effective `keepLatest`, `minimumAgeDays`, `maxAgeDays`,
 `maxRows` and `totalMaxRows`. A null name reads the policy for unnamed
 activity. The method reads validated config without querying the audit table.
+
+`Audit::prune(bool $isDryRun = false): RetentionPurgeResultData` runs one
+bounded purge or returns its preview. `generalRows` and `securityRows` are
+the removed or previewed counts. `hasRemainingWork` signals an incomplete
+pass due to the run budget. `unmetCaps` contains the cap reports measured
+in the run. Callers can run another purge to reevaluate remaining rows.
 
 ## Naming exceptions
 
@@ -130,6 +137,7 @@ Every key sits in `config/audit.php`, which documents each one:
 - `audit.security_log_names`
 - `audit.security_retention_days`
 - `audit.retention.keep_latest`
+- `audit.retention.max_age_days`
 - `audit.retention.max_rows`
 - `audit.retention.logs`
 - `audit.chain.schedule`
@@ -139,6 +147,8 @@ Every key sits in `config/audit.php`, which documents each one:
 - `audit.prune.schedule`
 - `audit.prune.time`
 - `audit.prune.chunk_size`
+- `audit.prune.max_rows_per_run`
+- `audit.prune.max_seconds_per_run`
 - `audit.migrations.load` (env `AUDIT_MIGRATIONS_LOAD`)
 - `audit.columns`
 
@@ -198,7 +208,8 @@ the impersonating principal's public id, and erasure will clear it like
   or retention lock store are invalid. It also checks the `activity_log`
   table under the configured morph names, including the columns the package
   reads or writes, their required widths, query indexes, and the format and
-  key tags of stored hashes.
+  key tags of stored hashes. `--quick` skips the stored hash scan and still
+  performs the other checks, including the lock acquisition and release probe.
 - `audit:seal` (scheduled hourly by the provider unless `audit.chain.schedule`
   is false): links rows older than five minutes into the hash chain of their
   organisation (`docs/reference-schema.md`, "Hash chain"). It seals healthy
