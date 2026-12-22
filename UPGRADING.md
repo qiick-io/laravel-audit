@@ -3,7 +3,7 @@
 This guide covers the pre-release sequence and the transition to the first
 release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
-## Unreleased
+## From 1.0.0-rc.5 to 1.0.0-rc.6
 
 The retention policy adds no migration. Existing published configs inherit
 `audit.retention.keep_latest = 10000` and have no row caps by default.

@@ -8,24 +8,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.6] - 2026-12-22
+
+### Upgrade notes
+
+- Configure a shared cache lock store before deploying, then run
+  `php artisan audit:check`. See [UPGRADING](UPGRADING.md#from-100-rc5-to-100-rc6).
+
 ### Added
 
 - Configurable audit retention with newest-row protection per log, per-log
   age limits and optional log and table row caps. Dry runs preview counts
   and cap excess. Live runs dispatch `RetentionCapExceededEvent` when floors,
   holds or protected rows keep a cap over budget. Products can read effective
-  settings with `Audit::retentionPolicy()`.
+  settings with `Audit::retentionPolicy()` (#96).
 
 ### Changed
 
 - Security retention requires at least 730 days. Published configs inherit
-  `audit.retention.keep_latest = 10000`. See [UPGRADING](UPGRADING.md#unreleased).
+  `audit.retention.keep_latest = 10000`.
 
 ### Fixed
 
 - `audit:check` and live retention purges reject cache stores that cannot
   provide shared atomic locks, including known process-local or no-op locks
-  returned through cache wrappers.
+  returned through cache wrappers (#98).
+- `audit:check` acquires and releases a separate short-lived lock to detect
+  missing cache lock tables and reports backend exceptions to Laravel's
+  exception handler.
 
 ## [1.0.0-rc.5] - 2026-12-22
 
@@ -513,7 +523,8 @@ First pre-release. Before `1.0.0` any minor version may break the public API
   `composer.json` `require` entry with constraint rationale, usage,
   maintainer, license, known risk and an in-package exit plan.
 
-[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.5...HEAD
+[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.6...HEAD
+[1.0.0-rc.6]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.5...v1.0.0-rc.6
 [1.0.0-rc.5]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.4...v1.0.0-rc.5
 [1.0.0-rc.4]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.3...v1.0.0-rc.4
 [1.0.0-rc.3]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.2...v1.0.0-rc.3

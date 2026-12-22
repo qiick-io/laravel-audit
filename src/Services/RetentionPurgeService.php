@@ -113,15 +113,15 @@ final readonly class RetentionPurgeService
     }
 
     /**
-     * Inspect the store and the actual lock before either caller can proceed.
-     * Building the lock allows the deploy check to validate it without acquiring it.
+     * Inspect the store and the actual lock before a purge or deploy probe
+     * can acquire it.
      *
      * @throws InvalidArgumentException when the store cannot coordinate live prunes
      */
-    public static function retentionLock(): Lock
+    public static function retentionLock(string $name = self::PURGE_LOCK, int $seconds = self::PURGE_LOCK_SECONDS): Lock
     {
         self::assertSharedLockStore(Cache::getStore());
-        $lock = Cache::lock(self::PURGE_LOCK, self::PURGE_LOCK_SECONDS);
+        $lock = Cache::lock($name, $seconds);
 
         if ($lock instanceof ArrayLock) {
             throw new InvalidArgumentException(self::ARRAY_LOCK_PROBLEM.' '.self::LOCK_STORE_GUIDANCE);
