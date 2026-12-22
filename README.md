@@ -464,9 +464,10 @@ non-zero, naming the key, when the retention floors are invalid, when
 (`audit.prune.schedule`; a product that schedules `audit:prune` itself owns its
 time), or when the `activity_log` table (on the activity model's connection)
 lacks a column the package writes, purges or erases by, under the configured
-morph id names. The
-boot checks already stop the misconfigurations that would lose events
-(model, actions, timezone, production switches).
+morph id names. Boot checks validate the model, actions and production
+logging switches. The package writes timestamps in UTC even when the
+application uses a local time zone. Personal-data exports use RFC 3339
+timestamps with a `Z` suffix.
 
 ## Querying
 

@@ -15,6 +15,7 @@ use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use LogicException;
+use Qiick\Audit\Services\AuditConfigService;
 use Spatie\Activitylog\Models\Activity as SpatieActivity;
 
 /**
@@ -68,15 +69,15 @@ class Activity extends SpatieActivity
     }
 
     /**
-     * The bigint never leaves the database: serialised rows,
-     * resources and exports carry public_id. Kept out even after
-     * makeVisible('id').
+     * The bigint stays internal and serialised rows use public_id.
+     * The personal salt stays private so erasure can destroy it.
+     * These attributes remain hidden even after makeVisible().
      *
      * @return array<string>
      */
     public function getHidden(): array
     {
-        return [...parent::getHidden(), 'id', 'chain_partition', 'subject_morph_uuid', 'causer_morph_uuid', 'api_key_id', 'api_key_created_by', 'is_erasure_record'];
+        return [...parent::getHidden(), 'id', 'chain_partition', 'subject_morph_uuid', 'causer_morph_uuid', 'api_key_id', 'api_key_created_by', 'is_erasure_record', 'personal_salt'];
     }
 
     /**
@@ -249,13 +250,7 @@ class Activity extends SpatieActivity
      */
     public static function idColumn(string $defaultColumn): string
     {
-        $column = config("audit.columns.{$defaultColumn}");
-
-        if (! is_string($column) || $column === '') {
-            throw new InvalidArgumentException("audit.columns.{$defaultColumn} must name a column.");
-        }
-
-        return $column;
+        return AuditConfigService::morphIdColumn(config(), $defaultColumn);
     }
 
     private static function stringKey(Model $model): string

@@ -17,6 +17,7 @@ use Qiick\Audit\Events\ActivityAnonymisedEvent;
 use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Services\ActivityChainService;
 use Qiick\Audit\Services\AuditCommitService;
+use Qiick\Audit\Services\AuditConfigService;
 use Qiick\Audit\Services\SecretAttributeFloorService;
 use RuntimeException;
 use stdClass;
@@ -1092,22 +1093,9 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
      */
     private function personalKeys(): array
     {
-        $configuredKeys = config('audit.personal_keys');
-
-        if (! is_array($configuredKeys)) {
-            throw new InvalidArgumentException('audit.personal_keys must be a list of property keys.');
-        }
-
-        $personalKeys = array_map(SecretAttributeFloorService::normalise(...), self::builtInPersonalKeys());
-
-        foreach ($configuredKeys as $configuredKey) {
-            if (! is_string($configuredKey)) {
-                throw new InvalidArgumentException('audit.personal_keys must be a list of property keys.');
-            }
-
-            $personalKeys[] = SecretAttributeFloorService::normalise($configuredKey);
-        }
-
-        return $personalKeys;
+        return array_map(SecretAttributeFloorService::normalise(...), [
+            ...self::builtInPersonalKeys(),
+            ...AuditConfigService::personalKeys(config()),
+        ]);
     }
 }

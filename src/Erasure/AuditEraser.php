@@ -21,6 +21,7 @@ use Qiick\Audit\Events\SubjectErasedEvent;
 use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Services\ActivityChainService;
 use Qiick\Audit\Services\AuditCommitService;
+use Qiick\Audit\Services\AuditConfigService;
 use RuntimeException;
 use SensitiveParameter;
 use stdClass;
@@ -60,12 +61,7 @@ final class AuditEraser
 
         $publicIds = array_map(self::uuid(...), [$userPublicId, ...$publicIds]);
         $organisationId = $organisationId === null ? null : self::uuid($organisationId);
-        $tombstone = config('audit.erasure_tombstone');
-
-        if (! is_string($tombstone)) {
-            throw new LogicException('The audit erasure tombstone must be a string.');
-        }
-
+        $tombstone = AuditConfigService::erasureTombstone(config());
         $subject = new ErasureSubjectData($this->userRefs($userId), $tombstone, [...$identifiers, ...$publicIds]);
         $activityModel = Activity::newConfiguredModel();
         $connection = $activityModel->getConnection();

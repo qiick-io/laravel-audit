@@ -9,6 +9,8 @@ use InvalidArgumentException;
 use Qiick\Audit\Actions\CleanActivityLogAction;
 use Qiick\Audit\Actions\LogActivityAction;
 use Qiick\Audit\Models\Activity;
+use Qiick\Audit\Services\ActivityHashService;
+use Qiick\Audit\Services\AuditConfigService;
 use Qiick\Audit\Services\RetentionPurgeService;
 use Qiick\Audit\Services\SecretAttributeFloorService;
 use RuntimeException;
@@ -19,7 +21,7 @@ use RuntimeException;
  * - the activity model, the logging action and the clean action are the
  *   package's, or extend them: the public_id, the string-safe scopes, the
  *   server-side attribution and the retention floors live there;
- * - the retention, chain mode and redaction settings are valid at boot;
+ * - the retention, redaction, erasure, morph and signing settings are valid at boot;
  * - the published config has no key renamed before 1.0 (`user_agent_max`);
  * - in production, the log is on and written before the response (A9: OWASP,
  *   security events must not be lost or turned off by one env variable).
@@ -69,9 +71,11 @@ final readonly class AuditBootChecks
         RetentionPurgeService::fromConfig($this->config);
         SecretAttributeFloorService::fromConfig($this->config->get('audit.sensitive_attributes'), $this->config->get('audit.sensitive_parts'));
 
-        if (! is_bool($this->config->get('audit.chain.keyed'))) {
-            throw new InvalidArgumentException('audit.chain.keyed must be true or false.');
-        }
+        AuditConfigService::personalKeys($this->config);
+        AuditConfigService::morphIdColumn($this->config, 'subject_id');
+        AuditConfigService::morphIdColumn($this->config, 'causer_id');
+        AuditConfigService::erasureTombstone($this->config);
+        ActivityHashService::assertBootConfiguration($this->config);
 
         $userAgentMaxLength = $this->config->get('audit.user_agent_max_length');
 

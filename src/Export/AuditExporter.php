@@ -17,6 +17,7 @@ use Qiick\Audit\Data\ErasureSubjectData;
 use Qiick\Audit\Data\MorphReferenceData;
 use Qiick\Audit\Exceptions\AuditExportException;
 use Qiick\Audit\Models\Activity;
+use Qiick\Audit\Services\AuditConfigService;
 use Qiick\Audit\Services\SecretAttributeFloorService;
 use RuntimeException;
 use SensitiveParameter;
@@ -141,12 +142,7 @@ final class AuditExporter
     ): array {
         $publicIds = array_map(self::uuid(...), [$userPublicId, ...$publicIds]);
         $organisationId = $organisationId === null ? null : self::uuid($organisationId);
-        $tombstone = config('audit.erasure_tombstone');
-
-        if (! is_string($tombstone)) {
-            throw new LogicException('The audit erasure tombstone must be a string.');
-        }
-
+        $tombstone = AuditConfigService::erasureTombstone(config());
         $subject = new ErasureSubjectData($this->userRefs($userId), $tombstone);
         $activityModel = Activity::newConfiguredModel();
 

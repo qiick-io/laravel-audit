@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Security: fixes GHSA-qj3x-j89x-fcwg
+
 ### Changed
 
 - `conventions.adopted` drops F38 until `SECURITY.md` records the 2028-03-17 support date at the 1.0.0 tag. The tag-push `signed-tag` job moved from `security-release.yml` into `.github/workflows/signed-tag.yml`, so a `v*` tag push reports one `signed-tag / verified` check. Release-time verification stays in `release-sbom.yml`.
@@ -183,7 +187,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   validates the resulting schema and hash tags.
 - `audit:seal` appends late commits in seal order. New activity timestamps
   come from the server in UTC, including in applications using another time
-  zone. `audit:verify --json` reports breaks and warnings for monitoring.
+  zone. UTC writes replace the beta's time-zone boot check. Personal-data
+  exports use RFC 3339 timestamps with a `Z` suffix. `audit:verify --json`
+  reports breaks and warnings for monitoring.
 - Erasure records are reserved to the package and survive retention pruning.
   The direct `ActivityAnonymisedEvent` payload now contains only `rows`.
 - **Breaking before the RC:** `CleanActivityLogAction::execute()` is final,
@@ -356,8 +362,9 @@ First pre-release. Before `1.0.0` any minor version may break the public API
   the fleet-standard `AuditEraser` lands after the conformance suite, before
   1.0 (beta.1 ships `AuditAnonymiser` only).
 - Boot checks (design §4): the activity model, the logging action and the
-  clean action must extend the package's, `app.timezone` must be `UTC` (A13), and in production
-  the log must be enabled and unbuffered (A9). `Models\Activity` never
+  clean action must extend the package's. In production the log must be
+  enabled and unbuffered (A9). The beta's time-zone boot check was replaced
+  by UTC writes in 1.0.0-rc.1 (A13). `Models\Activity` never
   serialises its bigint `id`. An architecture test allows query-builder
   writes to `activity_log` only in the anonymiser and the purge, and the
   README states the trust boundary (a database role without UPDATE /

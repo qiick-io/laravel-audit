@@ -27,6 +27,18 @@ final readonly class ActivityHashService
     /** @throws InvalidArgumentException when the selected signing configuration is unusable */
     public static function fromConfig(ConfigRepository $config): self
     {
+        return new self(self::configuredKeys($config, shouldAllowMissingAppKey: false));
+    }
+
+    /** Laravel must boot before its key:generate command can provision APP_KEY. */
+    public static function assertBootConfiguration(ConfigRepository $config): void
+    {
+        self::configuredKeys($config, shouldAllowMissingAppKey: true);
+    }
+
+    /** @return array<string, string> */
+    private static function configuredKeys(ConfigRepository $config, bool $shouldAllowMissingAppKey): array
+    {
         $isKeyed = $config->get('audit.chain.keyed', true);
 
         if (! is_bool($isKeyed)) {
@@ -34,7 +46,7 @@ final readonly class ActivityHashService
         }
 
         if (! $isKeyed) {
-            return new self([]);
+            return [];
         }
 
         $dedicatedKey = $config->get('audit.chain.key');
@@ -51,13 +63,17 @@ final readonly class ActivityHashService
         $keysById = [];
 
         foreach ([$current, ...$previous] as $position => $configuredKey) {
+            if ($position === 0 && $shouldAllowMissingAppKey && $usesAppKey && ($configuredKey === null || $configuredKey === '')) {
+                continue;
+            }
+
             $path = $position === 0 ? $currentPath : $previousPath;
             $key = self::keyBytes($configuredKey, $path, $usesAppKey);
             $keyId = hash('sha256', $key);
             $keysById[$keyId] = $key;
         }
 
-        return new self($keysById);
+        return $keysById;
     }
 
     /** A dedicated key isolates the chain from changes to Laravel's encryption keys. */
