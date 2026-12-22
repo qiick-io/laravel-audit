@@ -12,6 +12,7 @@ use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Services\ActivityHashService;
 use Qiick\Audit\Services\AuditConfigService;
 use Qiick\Audit\Services\RetentionPurgeService;
+use Throwable;
 
 /**
  * The deploy check (fleet convention F2). The boot checks already stop a
@@ -38,12 +39,21 @@ final class CheckAuditCommand extends Command
             RetentionPurgeService::fromConfig($config);
             $hashes = ActivityHashService::fromConfig($config);
             AuditConfigService::pruneTime($config);
-            RetentionPurgeService::retentionLock();
             $activity = Activity::newConfiguredModel();
             $subjectIdColumn = Activity::idColumn('subject_id');
             $causerIdColumn = Activity::idColumn('causer_id');
         } catch (InvalidArgumentException $invalidConfiguration) {
             $this->error($invalidConfiguration->getMessage());
+
+            return self::FAILURE;
+        }
+
+        try {
+            RetentionPurgeService::retentionLock();
+        } catch (Throwable $lockFailure) {
+            $this->error($lockFailure instanceof InvalidArgumentException
+                ? $lockFailure->getMessage()
+                : 'The audit retention lock store is not ready. Check the backend connection and cache.default (usually CACHE_STORE).');
 
             return self::FAILURE;
         }

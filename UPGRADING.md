@@ -12,11 +12,13 @@ per log under `audit.retention.logs`. Add opt-in row caps and longer per-log
 age limits as needed. [Retention settings](README.md#retention)
 
 Live retention purges, including age-only daily prunes and Spatie cleans,
-now require a cache store with shared atomic locks. Set `cache.default` to
-such a store. With Laravel's default configuration, set `CACHE_STORE=redis`
-or use `CACHE_STORE=database` after migrating the cache lock table. Use the
-same backend and cache prefix on every host that can run a purge. The
-`null` and `array` stores are unsuitable for live prunes.
+now require a cache store with shared atomic locks. This rules out the
+`null` and `array` stores, including Laravel's stock `failover` store with
+`['database', 'array']` because its array fallback holds locks only within
+one process. Set `cache.default` to a shared lock store, such as
+`CACHE_STORE=database` with the cache lock table migrated or
+`CACHE_STORE=redis` on a shared Redis backend. Use the same backend and
+cache prefix on every host that can run a purge.
 
 In product tests, `CACHE_STORE=array` causes every live purge and
 `audit:check` to fail. Set `CACHE_STORE=file` in the test environment or set

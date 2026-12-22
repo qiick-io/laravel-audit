@@ -2,8 +2,12 @@
 
 declare(strict_types=1);
 
+use Illuminate\Cache\ApcStore;
+use Illuminate\Cache\ApcWrapper;
+use Illuminate\Cache\MemoizedStore;
 use Illuminate\Console\Scheduling\Event as ScheduledEvent;
 use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
@@ -69,12 +73,26 @@ it('rejects wrapped unsafe locks in the deploy check and before a live purge', f
 })->with([
     'failover with array primary' => [fn () => useRetentionCacheFailover(['array', 'file']), 'only within one process'],
     'failover with null primary' => [fn () => useRetentionCacheFailover(['null', 'file']), 'does not hold locks'],
+    'failover with null fallback' => [fn () => useRetentionCacheFailover(['file', 'null']), 'does not hold locks'],
     'failover with array fallback' => [fn () => useRetentionCacheFailover(['file', 'array']), 'only within one process'],
     'failover with a lockless fallback' => [fn () => useRetentionCacheFailover(['file', 'apc']), 'does not provide a lock() method'],
     'empty failover' => [fn () => useRetentionCacheFailover([]), 'has no backing stores'],
     'circular failover' => [fn () => useRetentionCacheFailover(['file', 'audit-failover']), 'form a cycle'],
     'memoized array' => [fn () => useWrappedRetentionCache(fn () => Cache::memo('array')), 'only within one process'],
     'memoized APC' => [fn () => useWrappedRetentionCache(fn () => Cache::memo('apc')), 'does not provide a lock() method'],
+    'memoized custom store with a lock method but no LockProvider' => [function (): void {
+        useWrappedRetentionCache(function (): CacheRepository {
+            $store = new class(new ApcWrapper) extends ApcStore
+            {
+                public function lock(string $name, int $seconds = 0): Lock
+                {
+                    return Cache::store('file')->lock($name, $seconds);
+                }
+            };
+
+            return Cache::repository(new MemoizedStore('audit-custom', Cache::repository($store)));
+        });
+    }, 'requires a backing store that implements LockProvider'],
     'memoized failover with array fallback' => [function (): void {
         useRetentionCacheFailover(['file', 'array']);
         useWrappedRetentionCache(fn () => Cache::memo('audit-failover'));
