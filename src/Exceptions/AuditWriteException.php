@@ -15,8 +15,8 @@ use SensitiveParameter;
  */
 final class AuditWriteException extends RuntimeException
 {
-    /** @var array{sql_state: ?string, driver_error_code: int|string|null} */
-    private array $databaseCodes = ['sql_state' => null, 'driver_error_code' => null];
+    /** @var array{sql_state: ?string, driver_error_code: int|string|null}|null */
+    private ?array $databaseCodes = null;
 
     /** @internal Laravel's original exception contains the statement and bindings. */
     public static function fromQueryException(#[SensitiveParameter] QueryException $exception): self
@@ -41,6 +41,6 @@ final class AuditWriteException extends RuntimeException
      */
     public function context(): array
     {
-        return $this->databaseCodes;
+        return $this->databaseCodes ?? ['sql_state' => null, 'driver_error_code' => null];
     }
 }

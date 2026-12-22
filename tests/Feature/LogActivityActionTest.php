@@ -269,9 +269,11 @@ it('keeps only safe database codes when an audit insert fails', function (bool $
 ]);
 
 it('keeps the normal exception constructor and reports unavailable database codes', function (): void {
-    $exception = new AuditWriteException('Operator message.', 42);
+    $previous = new RuntimeException('Original failure.');
+    $exception = new AuditWriteException('Operator message.', 42, $previous);
 
     expect($exception->getMessage())->toBe('Operator message.')
         ->and($exception->getCode())->toBe(42)
+        ->and($exception->getPrevious())->toBe($previous)
         ->and($exception->context())->toBe(['sql_state' => null, 'driver_error_code' => null]);
 });
