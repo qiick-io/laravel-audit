@@ -3,6 +3,20 @@
 This guide covers the pre-release sequence and the transition to the first
 release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
+## Unreleased
+
+The retention policy adds no migration. Existing published configs inherit
+`audit.retention.keep_latest = 10000` and have no row caps by default.
+Set `audit.retention.keep_latest = 0` to keep age-only pruning, or set it
+per log under `audit.retention.logs`. Add opt-in row caps and longer per-log
+age limits as needed. [Retention settings](README.md#retention)
+
+Set `audit.security_retention_days` to at least 730 if an older config
+explicitly uses a shorter value. The security minimum also needs to cover
+the configured general minimum. Run `php artisan audit:check` and
+`php artisan audit:prune --dry-run` before the next scheduled prune. The
+dry run reports expected deletions and any remaining cap excess.
+
 ## From 1.0.0-rc.4 to 1.0.0-rc.5
 
 Review the published configuration before updating. These values now stop

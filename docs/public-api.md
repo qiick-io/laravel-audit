@@ -38,10 +38,12 @@ the RC; `UPGRADING.md` has the beta-to-1.0 rename table.
 - `Qiick\Audit\Data\AuditActorData` (class)
 - `Qiick\Audit\Data\ErasureSubjectData` (class)
 - `Qiick\Audit\Data\MorphReferenceData` (class)
+- `Qiick\Audit\Data\RetentionPolicyData` (class)
 - `Qiick\Audit\Erasure\AuditEraser` (class)
 - `Qiick\Audit\Erasure\ErasureReport` (class)
 - `Qiick\Audit\Erasure\OrganisationScopeUnsupportedException` (class)
 - `Qiick\Audit\Events\ActivityAnonymisedEvent` (class)
+- `Qiick\Audit\Events\RetentionCapExceededEvent` (class)
 - `Qiick\Audit\Events\SubjectErasedEvent` (class)
 - `Qiick\Audit\Exceptions\AuditExportException` (class)
 - `Qiick\Audit\Exceptions\AuditWriteException` (class)
@@ -71,6 +73,11 @@ Its `context()` returns the SQLSTATE (`sql_state`) and native driver code
 (`driver_error_code`), with `null` for unavailable codes. Laravel adds these
 fields to its exception log. The message and exception chain omit SQL,
 bindings and the driver's original message.
+
+`Audit::retentionPolicy(?string $logName = null): RetentionPolicyData`
+returns the effective `keepLatest`, `minimumAgeDays`, `maxAgeDays`,
+`maxRows` and `totalMaxRows`. A null name reads the policy for unnamed
+activity. The method reads validated config without querying the audit table.
 
 ## Naming exceptions
 
@@ -122,6 +129,9 @@ Every key sits in `config/audit.php`, which documents each one:
 - `audit.retention_days`
 - `audit.security_log_names`
 - `audit.security_retention_days`
+- `audit.retention.keep_latest`
+- `audit.retention.max_rows`
+- `audit.retention.logs`
 - `audit.chain.schedule`
 - `audit.chain.keyed` (default `true`, explicit `false` enables unkeyed mode)
 - `audit.chain.key` (optional dedicated key from `AUDIT_CHAIN_KEY`)
@@ -174,13 +184,16 @@ the impersonating principal's public id, and erasure will clear it like
 
 - `Qiick\Audit\Events\ActivityAnonymisedEvent` after a direct `AuditAnonymiserContract::anonymise()` call commits, with the anonymised row count `rows`.
 - `Qiick\Audit\Events\SubjectErasedEvent` after a real `AuditEraser::erase()` call commits, with an `ErasureReport` containing counts and retention reasons. Export dispatches neither event.
+- `Qiick\Audit\Events\RetentionCapExceededEvent` when a live prune leaves a
+  log or the table above its configured cap. It carries the log name (null
+  for the table), the configured cap and the excess row count.
 
 ## Artisan commands
 
 - `audit:prune` (scheduled daily by the provider unless `audit.prune.schedule`
-  is false). `--dry-run` counts what each of the two passes would delete and
-  leaves every row untouched. Spatie's `activitylog:clean` stays available and
-  goes through the same retention floors.
+  is false). `--dry-run` previews general and security deletion counts and
+  any caps the prune would leave over budget. Spatie's `activitylog:clean`
+  uses the same policy within the selected scope.
 - `audit:check` (the deploy check: exits non-zero when the retention floors,
   the purge time of the package schedule, or the `activity_log` table, under
   the configured morph names, is wrong: every column the package reads or
@@ -273,12 +286,10 @@ migration, never in place:
   refs) and `2` (current, with indexed ownership fields). Values above `2`
   represent future additive formats. Consumers must reject unknown formats.
   Historical rows keep their original version.
-- **Retention.** Two floors (`audit.retention_days`, default 365;
-  `audit.security_retention_days`, default 730, never shorter) on `created_at`,
-  the security logs named by `audit.security_log_names` (trimmed, lower case),
-  `audit:prune` as the deleting command, scheduled daily by the package unless
-  `audit.prune.schedule` is false, `audit:prune --dry-run` as the read-only
-  preview, and `activitylog:clean` bound to the same floors.
+- **Retention.** The general and security age floors on `created_at`, per-log
+  age and newest-row settings, and optional per-log and table caps.
+  `audit:prune` applies the configured policy for every log and
+  `audit:prune --dry-run` previews that policy.
 - **Erasure and export interfaces.** `AuditEraser::erase()` with its named
   arguments and `DELETE` / `ANONYMISE` modes and the optional organisation
   scope, `AuditExporter::export()` with its named arguments and JSON shape,

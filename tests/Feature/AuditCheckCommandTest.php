@@ -27,10 +27,10 @@ it('passes on a migrated app with the package defaults', function (): void {
 });
 
 it('fails when the security floor is shorter than the general one', function (): void {
-    config()->set('audit.security_retention_days', 30);
+    config()->set('audit.retention_days', 800);
 
     $this->artisan('audit:check')
-        ->expectsOutput('audit.security_retention_days must not be shorter than audit.retention_days.')
+        ->expectsOutput('audit.security_retention_days must be an integer between 800 and 365000 days.')
         ->assertExitCode(1);
 });
 

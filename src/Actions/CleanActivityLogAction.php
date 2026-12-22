@@ -10,11 +10,11 @@ use Spatie\Activitylog\Actions\CleanActivityLogAction as SpatieCleanActivityLogA
 
 /**
  * Spatie's clean action, configured as `activitylog.actions.clean_log`, so
- * Spatie's activitylog:clean goes through the two retention floors
- * (analysis AU-l). Spatie's command takes one cutoff: on its own, a product
+ * Spatie's activitylog:clean goes through the full retention policy.
+ * Spatie's command takes one cutoff: on its own, a product
  * that still schedules it would delete the security log after 365 days, or
- * after one with `--days=1`. Here the cutoff is never below the floor of the
- * log it applies to.
+ * after one with `--days=1`. Here the cutoff only lengthens the log's
+ * configured retention.
  *
  * @api A product may extend it; boot fails unless the configured action does.
  *       execute() is final: a subclass cannot route around the floors or the
