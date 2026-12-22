@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
 use Qiick\Audit\Audit;
 use Qiick\Audit\Contracts\AuditAnonymiserContract;
@@ -17,6 +19,7 @@ use Qiick\Audit\Data\ErasureSubjectData;
 use Qiick\Audit\Data\MorphReferenceData;
 use Qiick\Audit\Erasure\AuditEraser;
 use Qiick\Audit\Erasure\ErasureReport;
+use Qiick\Audit\Export\AuditExporter;
 use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Services\ActivityChainService;
 use Qiick\Audit\Services\RetentionPurgeService;
@@ -117,6 +120,128 @@ it('leaves rows younger than the seal delay, and every row after them, for the n
     expect(sealChains())->toBe(2)
         ->and(DB::table('activity_log')->where('id', $oldAfterYoung)->value('previous_hash'))
         ->toBe(DB::table('activity_log')->where('id', $young)->value('content_hash'));
+});
+
+it('keeps the personal salt out of sealed activity serialisation and export', function (bool $isKeyed): void {
+    config()->set('audit.chain.keyed', $isKeyed);
+    $person = AuthenticatableRecord::query()->create(['name' => 'Export subject']);
+    $activity = activity()->causedBy($person)->log('Account updated');
+    $this->travel(10)->minutes();
+    $this->artisan('audit:seal')->expectsOutput('Sealed 1 rows.')->assertSuccessful();
+
+    $sealed = Activity::query()->sole();
+    expect($sealed->personal_salt)->toBeString()
+        ->and(array_key_exists('personal_salt', $sealed->toArray()))->toBeFalse()
+        ->and($sealed->toJson())->not->toContain('"personal_salt":')
+        ->and(array_key_exists('personal_salt', $sealed->makeVisible('personal_salt')->toArray()))->toBeFalse()
+        ->and(array_key_exists('personal_salt', $sealed->setVisible(['public_id', 'personal_salt'])->toArray()))->toBeFalse();
+
+    Route::get('/sealed-activity', static fn () => Activity::query()->sole());
+
+    $this->getJson('/sealed-activity')->assertOk()->assertJsonMissingPath('personal_salt');
+    app()->forgetScopedInstances();
+    $this->getJson('/sealed-activity')->assertOk()->assertJsonMissingPath('personal_salt');
+
+    $rows = app(AuditExporter::class)->export((string) $person->getKey(), (string) Str::uuid7())['activity_log']['rows'];
+
+    expect($rows)->toHaveCount(1)
+        ->and($rows[0]['public_id'])->toBe($activity?->public_id)
+        ->and($rows[0])->not->toHaveKey('personal_salt');
+})->with(['keyed' => true, 'unkeyed' => false]);
+
+it('drops the salt from native serialization without changing the model', function (): void {
+    $id = chainRow(ORGANISATION_A);
+    expect(sealChains())->toBe(1);
+    $sealed = Activity::query()->findOrFail($id);
+    $salt = $sealed->personal_salt;
+    assert(is_string($salt));
+    $sealed->personal_salt = str_repeat('f', 32);
+    $sealed->syncChanges();
+
+    $serialized = serialize($sealed);
+    $restored = unserialize($serialized, ['allowed_classes' => [Activity::class]]);
+
+    expect(str_contains($serialized, $salt))->toBeFalse()
+        ->and(str_contains($serialized, str_repeat('f', 32)))->toBeFalse()
+        ->and(str_contains($serialized, 'personal_salt'))->toBeFalse()
+        ->and($restored)->toBeInstanceOf(Activity::class)
+        ->and($restored->is($sealed))->toBeTrue()
+        ->and($restored->getRawOriginal('description'))->toBe($sealed->getRawOriginal('description'))
+        ->and($restored->getRawOriginal('personal_salt'))->toBeNull()
+        ->and($restored->getAttributes())->not->toHaveKey('personal_salt')
+        ->and($sealed->getRawOriginal('personal_salt'))->toBe($salt)
+        ->and($sealed->personal_salt)->toBe(str_repeat('f', 32));
+});
+
+it('replicates sealed activity without its seal state or generated partition', function (bool $isQuiet): void {
+    $id = chainRow(ORGANISATION_A);
+    expect(sealChains())->toBe(1);
+    $sealed = Activity::query()->findOrFail($id);
+    $replica = $isQuiet ? $sealed->replicateQuietly(['event']) : $sealed->replicate(['event']);
+    $excluded = array_diff([...Activity::reservedColumns(), 'chain_partition', 'is_erasure_record', 'event'], ['chain_key']);
+
+    expect(array_intersect($excluded, array_keys($replica->getAttributes())))->toBe([])
+        ->and($replica->organisation_id)->toBe(ORGANISATION_A)
+        ->and($replica->save())->toBeTrue()
+        ->and($replica->public_id)->not->toBe($sealed->public_id)
+        ->and($replica->refresh()->personal_salt)->toBeNull()
+        ->and($replica->chain_key)->toBe(ORGANISATION_A);
+})->with(['replicate' => false, 'replicate quietly' => true]);
+
+it('seals each row once when two database sessions contend for the same chain', function (): void {
+    $driver = DB::getDriverName();
+
+    if ($driver === 'sqlite') {
+        $this->markTestSkipped('Needs two sessions with row locks on a server engine.');
+    }
+
+    chainRow(ORGANISATION_A);
+    chainRow(ORGANISATION_A);
+    $firstConnection = DB::getDefaultConnection();
+    $secondConnection = 'second_seal_session';
+    config()->set("database.connections.{$secondConnection}", config("database.connections.{$firstConnection}"));
+    DB::connection($secondConnection)->statement($driver === 'pgsql'
+        ? "SET lock_timeout = '1s'"
+        : 'SET SESSION innodb_lock_wait_timeout = 1');
+    $sealFromSecondSession = static function () use ($firstConnection, $secondConnection): int {
+        DB::setDefaultConnection($secondConnection);
+
+        try {
+            return sealChains();
+        } finally {
+            DB::setDefaultConnection($firstConnection);
+        }
+    };
+
+    $secondSessionWaited = false;
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use ($driver, $firstConnection, $sealFromSecondSession, &$secondSessionWaited): void {
+        if ($secondSessionWaited || $query->connectionName !== $firstConnection
+            || ! str_contains($query->sql, ' in (') || ! str_ends_with($query->sql, 'for update')) {
+            return;
+        }
+
+        try {
+            $sealFromSecondSession();
+        } catch (QueryException $exception) {
+            $secondSessionWaited = $driver === 'pgsql'
+                ? $exception->getCode() === '55P03'
+                : ($exception->errorInfo[1] ?? null) === 1205;
+
+            if (! $secondSessionWaited) {
+                throw $exception;
+            }
+        }
+    });
+
+    try {
+        expect(sealChains())->toBe(2)
+            ->and($secondSessionWaited)->toBeTrue()
+            ->and($sealFromSecondSession())->toBe(0)
+            ->and(Activity::query()->orderBy('id')->get()->map(static fn (Activity $row): int => (int) $row->chain_position)->all())->toBe([1, 2])
+            ->and(verifyChains()['exit'])->toBe(0);
+    } finally {
+        DB::purge($secondConnection);
+    }
 });
 
 it('reports the first break of a chain when a sealed row is changed', function (string $column, mixed $value, string $reason): void {

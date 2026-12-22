@@ -73,12 +73,14 @@ it('fails when a column the first write needs is missing', function (): void {
     $this->artisan('audit:check')->assertExitCode(1);
 });
 
-it('ignores the purge time when the product schedules the purge itself', function (): void {
+it('rejects invalid purge config when the product schedules the purge itself', function (): void {
     config()->set('audit.prune.schedule', false);
     config()->set('audit.prune.time', '3am');
     $this->app->forgetInstance(Schedule::class);
 
-    $this->artisan('audit:check')->assertExitCode(0);
+    $this->artisan('audit:check')
+        ->expectsOutput('audit.prune.time must be a time of day as HH:MM.')
+        ->assertExitCode(1);
 });
 
 /**

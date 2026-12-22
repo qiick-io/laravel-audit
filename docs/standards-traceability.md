@@ -15,7 +15,7 @@ A1–A14.
 | OWASP Logging CS, attribution integrity | callers cannot forge the actor, credential or tenant | reserved keys, server-written organisation | A2, A3, A4: `AttributionTest` |
 | OWASP Logging CS, injection; ASVS 16.4.1 | log data stored as data, escaped by the reader | stored as is in text / JSON | A10: `IntegrationTest` |
 | OWASP Logging CS, "protect the log from being turned off" | logging cannot be turned off or silently lost | production boot checks | A9: `AuditBootChecksTest`, `ProductionBootFailsTest` |
-| ASVS 16.2.2, RFC 3339 | UTC time, unambiguous format | `app.timezone` boot check, `Z` export, `datetime` columns | A13: `BootFailsTest`, `IntegrationTest`, `ActivityLogSchemaTest` |
+| ASVS 16.2.2, RFC 3339 | UTC time, unambiguous format | UTC writes and `datetime` columns, RFC 3339 export with `Z` | A13: `LogActivityActionTest`, `ActivityLogSchemaTest`, `ExporterConformanceTest` |
 | ASVS V8 (authorization), fleet core | tenant isolation of reads | `forOrganisation()` | A5: `ActivityScopesTest` |
 | Fleet core schema | no internal ids leave the database; UUID v7 `public_id` (RFC 9562) | `Activity` | A6: `AuditActorTest`, `AuditContextTest`, `IntegrationTest` |
 | GDPR Art. 17(1), 17(3)(b) and (e) | erase personal data, keep evidence under a legal obligation | `AuditEraser`, `ActivityAnonymiser` | A7, A8, A14, E1–E14: `ActivityAnonymiserTest`, `AuditEraserTest`, `tests/Erasure` |

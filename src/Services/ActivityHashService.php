@@ -27,18 +27,38 @@ final readonly class ActivityHashService
     /** @throws InvalidArgumentException when the selected signing configuration is unusable */
     public static function fromConfig(ConfigRepository $config): self
     {
+        if (! self::isKeyed($config)) {
+            return new self([]);
+        }
+
+        return new self(self::configuredKeys($config, usesAppKey: $config->get('audit.chain.key') === null, shouldAllowMissingCurrentKey: false));
+    }
+
+    /** Laravel must boot before its key:generate command can provision APP_KEY. */
+    public static function assertBootConfiguration(ConfigRepository $config): void
+    {
+        $isKeyed = self::isKeyed($config);
+        self::configuredKeys($config, usesAppKey: false, shouldAllowMissingCurrentKey: true);
+
+        if ($isKeyed && $config->get('audit.chain.key') === null) {
+            self::configuredKeys($config, usesAppKey: true, shouldAllowMissingCurrentKey: true);
+        }
+    }
+
+    private static function isKeyed(ConfigRepository $config): bool
+    {
         $isKeyed = $config->get('audit.chain.keyed', true);
 
         if (! is_bool($isKeyed)) {
             throw new InvalidArgumentException('audit.chain.keyed must be true or false.');
         }
 
-        if (! $isKeyed) {
-            return new self([]);
-        }
+        return $isKeyed;
+    }
 
-        $dedicatedKey = $config->get('audit.chain.key');
-        $usesAppKey = $dedicatedKey === null;
+    /** @return array<string, string> */
+    private static function configuredKeys(ConfigRepository $config, bool $usesAppKey, bool $shouldAllowMissingCurrentKey): array
+    {
         $currentPath = $usesAppKey ? 'app.key' : 'audit.chain.key';
         $previousPath = $usesAppKey ? 'app.previous_keys' : 'audit.chain.previous_keys';
         $current = $config->get($currentPath);
@@ -51,13 +71,17 @@ final readonly class ActivityHashService
         $keysById = [];
 
         foreach ([$current, ...$previous] as $position => $configuredKey) {
+            if ($position === 0 && $shouldAllowMissingCurrentKey && ($configuredKey === null || ($usesAppKey && $configuredKey === ''))) {
+                continue;
+            }
+
             $path = $position === 0 ? $currentPath : $previousPath;
             $key = self::keyBytes($configuredKey, $path, $usesAppKey);
             $keyId = hash('sha256', $key);
             $keysById[$keyId] = $key;
         }
 
-        return new self($keysById);
+        return $keysById;
     }
 
     /** A dedicated key isolates the chain from changes to Laravel's encryption keys. */

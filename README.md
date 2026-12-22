@@ -12,7 +12,7 @@
 
 PHPStan at `max` and the existing CI checks cover PHP. CodeQL covers GitHub Actions and JavaScript/TypeScript.
 
-> **Pre-release.** `1.0.0-rc.4` is for testing in qiick products before
+> **Pre-release.** `1.0.0-rc.5` is for testing in qiick products before
 > `1.0.0`.
 
 Shared audit log for qiick Laravel products: the activity_log table, a secret-safe logging trait, server-side attribution, GDPR anonymisation and two-floor retention.
@@ -50,7 +50,7 @@ before upgrading from `0.1.0-beta.2`.
 ## Install
 
 ```bash
-composer require qiick/laravel-audit:1.0.0-rc.4
+composer require qiick/laravel-audit:1.0.0-rc.5
 php artisan vendor:publish --tag=audit-config
 php artisan migrate
 ```
@@ -459,14 +459,13 @@ schedule loses nothing; `audit:prune` alone is enough.
 ## Deploy check
 
 Run `php artisan audit:check` in every deploy, after `migrate`. It exits
-non-zero, naming the key, when the retention floors are invalid, when
-`audit.prune.time` is invalid while the package schedules the purge
-(`audit.prune.schedule`; a product that schedules `audit:prune` itself owns its
-time), or when the `activity_log` table (on the activity model's connection)
+non-zero when the retention floors or `audit.prune.time` are invalid, or when
+the `activity_log` table (on the activity model's connection)
 lacks a column the package writes, purges or erases by, under the configured
-morph id names. The
-boot checks already stop the misconfigurations that would lose events
-(model, actions, timezone, production switches).
+morph id names. Boot checks validate the model, actions, package purge time
+and production logging switches. The package writes timestamps in UTC even
+when the application uses a local time zone. Personal-data exports use RFC 3339
+timestamps with a `Z` suffix.
 
 ## Querying
 

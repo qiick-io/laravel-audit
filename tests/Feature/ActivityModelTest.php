@@ -103,6 +103,36 @@ it('builds the configured activity model', function (): void {
     expect(Activity::newConfiguredModel())->toBeInstanceOf(ProductActivity::class);
 });
 
+it('honours native serialization exclusions defined by a product activity model', function (): void {
+    $activity = new class extends Activity
+    {
+        protected string $transientLabel = 'request only';
+
+        /** @return list<string> */
+        public function __sleep()
+        {
+            return array_values(array_diff(parent::__sleep(), ['transientLabel', 'relations']));
+        }
+    };
+    $activity->description = 'retained audit detail';
+
+    $serialized = $activity->__serialize();
+
+    expect($serialized["\0*\0attributes"]['description'])->toBe('retained audit detail')
+        ->and(array_key_exists("\0*\0transientLabel", $serialized))->toBeFalse()
+        ->and(array_key_exists("\0*\0relations", $serialized))->toBeFalse();
+});
+
+it('honours an explicit chain key exclusion when replicating organisation activity', function (): void {
+    $organisationId = '0193a3b0-7c1d-7000-8000-00000000beef';
+    $activity = (new Activity)->setRawAttributes(['organisation_id' => $organisationId, 'chain_key' => $organisationId]);
+
+    $replica = $activity->replicate(['chain_key']);
+
+    expect($replica->organisation_id)->toBe($organisationId)
+        ->and(array_key_exists('chain_key', $replica->getAttributes()))->toBeFalse();
+});
+
 it('refuses an activity model that does not extend the package model', function (mixed $modelClass): void {
     config()->set('activitylog.activity_model', $modelClass);
 
