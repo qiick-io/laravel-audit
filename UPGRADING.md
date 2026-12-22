@@ -3,7 +3,10 @@
 This guide covers the pre-release sequence and the transition to the first
 release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
-## After 1.0.0-rc.3
+## From 1.0.0-rc.3 to 1.0.0-rc.4
+
+Run `composer update qiick/laravel-audit`. The package ships no new
+migration.
 
 Audit writes reject non-null subject or causer IDs outside 1–64 characters
 with `Qiick\Audit\Exceptions\InvalidMorphIdException`. The same limit applies

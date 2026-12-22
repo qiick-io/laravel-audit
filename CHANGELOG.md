@@ -8,6 +8,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.4] - 2026-12-22
+
+### Upgrade notes
+
+- Writes reject non-null subject or causer IDs outside 1–64 characters with
+  `InvalidMorphIdException`. Catch `AuditWriteException` when a database write
+  fails. Validate retention and sensitive-attribute config at boot. See
+  [UPGRADING](UPGRADING.md#from-100-rc3-to-100-rc4).
+
+### Added
+
+- Public exceptions `InvalidMorphIdException`, `AuditWriteException` and
+  `AuditExportException`.
+- Reserved property `erasure_organisation_id` on organisation-scoped erasure
+  proofs.
+
+### Changed
+
+- Non-null subject and causer IDs must be an integer or string of 1–64
+  characters. Direct and buffered writes raise the new exceptions.
+- Retention days, `audit.user_agent_max_length`, `audit.chain.keyed`,
+  `audit.sensitive_attributes` and `audit.sensitive_parts` are checked at
+  application boot. Missing keys on an older published config still take the
+  shipped defaults.
+- Organisation-scoped erasure writes proof rows in that organisation's chain.
+  Verification checks the organisation in the proof against the proof row and
+  the linked evidence. Historical instance proofs remain readable.
+- Export raises `AuditExportException` when stored `schema_version` is missing
+  or invalid. Version `0` remains the explicit legacy format.
+
+### Security
+
+- `AuditWriteException` omits SQL, bindings, the driver's message and the
+  original exception. `context()` returns `sql_state` and
+  `driver_error_code` when those codes are available.
+
 ## [1.0.0-rc.3] - 2026-12-21
 
 ### Upgrade notes
@@ -439,7 +475,8 @@ First pre-release. Before `1.0.0` any minor version may break the public API
   `composer.json` `require` entry with constraint rationale, usage,
   maintainer, license, known risk and an in-package exit plan.
 
-[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.3...HEAD
+[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.4...HEAD
+[1.0.0-rc.4]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.3...v1.0.0-rc.4
 [1.0.0-rc.3]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.2...v1.0.0-rc.3
 [1.0.0-rc.2]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.1...v1.0.0-rc.2
 [1.0.0-rc.1]: https://github.com/qiick-io/laravel-audit/compare/v0.1.0-beta.2...v1.0.0-rc.1
