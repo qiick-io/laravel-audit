@@ -5,7 +5,7 @@
     "package": true,
     "erasure": true,
     "conventions": {
-        "adopted": ["F36", "F37", "F38", "F41", "F44", "F45"],
+        "adopted": ["F36", "F37", "F41", "F43", "F44", "F45"],
         "divergences": {
             "F9": {
                 "reason": "The checker reads the command body and misses chunking delegated to RetentionPurgeService. The prune command and Spatie clean both use its bounded delete loop.",
