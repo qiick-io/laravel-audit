@@ -18,6 +18,12 @@ or use `CACHE_STORE=database` after migrating the cache lock table. Use the
 same backend and cache prefix on every host that can run a purge. The
 `null` and `array` stores are unsuitable for live prunes.
 
+In product tests, `CACHE_STORE=array` causes every live purge and
+`audit:check` to fail. Set `CACHE_STORE=file` in the test environment or set
+`cache.default` to `file` for the affected tests. Use a dedicated test
+directory for the cache and lock files. Dry runs can still use the array
+store. [Retention testing](README.md#retention)
+
 Set `audit.security_retention_days` to at least 730 if an older config
 explicitly uses a shorter value. The security minimum also needs to cover
 the configured general minimum. Run `php artisan audit:check` and

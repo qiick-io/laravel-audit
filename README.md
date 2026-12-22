@@ -481,20 +481,32 @@ prunes and Spatie cleans use the same atomic lock in the default cache.
 Set `cache.default` (usually through `CACHE_STORE`) to a cache store with shared
 atomic locks, such as Redis or a database cache with the lock table migrated.
 Every purge process must use the same backend and cache prefix, including
-across hosts. An overlapping live run fails before reading the audit table.
+across hosts. A failover cache requires every backing store to support shared
+atomic locks. Failing over between separate backends can split the lock,
+even when both support shared locks. Use one shared backend for retention.
+Detection of process-local and no-op locks is limited to known Laravel lock
+types. For custom stores, verify that `lock()` uses the same shared backend
+in every process.
+
+An overlapping live run fails before reading the audit table.
 The purge releases its lock when it finishes or throws. If it is killed
 before cleanup, the lock remains held until its lease expires, 24 hours
 after acquisition.
 Set `audit.prune.schedule` to `false` when you schedule it yourself. Deletes run
 in chunks on the write connection and recheck the age and hold guards.
 
+In product tests, `CACHE_STORE=array` causes live purges and `audit:check` to
+fail. Set `CACHE_STORE=file` in the test environment or set
+`config(['cache.default' => 'file'])` for the affected tests. Point the file
+store's cache and lock paths to a dedicated test directory, shared by any
+processes testing the same purge.
+
 Capped live purges require a fresh view of the audit database. If a
 `RefreshDatabase` test wraps the audit connection in a transaction, a capped
 live purge throws a `LogicException`. Use `DatabaseMigrations` or
 `DatabaseTruncation` on an isolated test database to test live capped deletes
-outside a transaction. Configure a lock-capable cache, such as a file store
-in a dedicated test directory. Use `audit:prune --dry-run` inside
-`RefreshDatabase` to assert the preview counts.
+outside a transaction. Use `audit:prune --dry-run` inside `RefreshDatabase`
+to assert the preview counts.
 
 Spatie's `activitylog:clean` uses the same policy. Its requested age can
 lengthen retention. A named clean applies only to its log and its log cap.

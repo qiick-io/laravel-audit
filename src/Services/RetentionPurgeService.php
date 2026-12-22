@@ -5,9 +5,18 @@ declare(strict_types=1);
 namespace Qiick\Audit\Services;
 
 use Closure;
+use Illuminate\Cache\ArrayLock;
 use Illuminate\Cache\ArrayStore;
+use Illuminate\Cache\CacheManager;
+use Illuminate\Cache\FailoverStore;
+use Illuminate\Cache\MemoizedStore;
+use Illuminate\Cache\NoLock;
 use Illuminate\Cache\NullStore;
+use Illuminate\Contracts\Cache\Lock;
+use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Contracts\Cache\Repository as CacheRepository;
+use Illuminate\Contracts\Cache\Store;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Carbon;
@@ -17,6 +26,7 @@ use LogicException;
 use Qiick\Audit\Data\RetentionPolicyData;
 use Qiick\Audit\Events\RetentionCapExceededEvent;
 use Qiick\Audit\Models\Activity;
+use ReflectionProperty;
 
 /**
  * Both command paths prune through the same indexed, bounded queries. Sealed
@@ -40,6 +50,12 @@ final readonly class RetentionPurgeService
     private const PURGE_LOCK = 'qiick:audit:retention-purge';
 
     private const PURGE_LOCK_SECONDS = 86400;
+
+    private const ARRAY_LOCK_PROBLEM = 'The array cache store holds locks only within one process.';
+
+    private const NO_LOCK_PROBLEM = 'The null cache store does not hold locks.';
+
+    private const LOCK_STORE_GUIDANCE = 'Set cache.default (usually CACHE_STORE) to a store with shared atomic locks for audit retention.';
 
     private function __construct(
         public int $retentionDays,
@@ -97,23 +113,71 @@ final readonly class RetentionPurgeService
     }
 
     /**
-     * Check the resolved store so aliases for the null and array drivers are
-     * rejected too. Deploy checks can validate it without acquiring a lock.
+     * Inspect the store and the actual lock before either caller can proceed.
+     * Building the lock allows the deploy check to validate it without acquiring it.
      *
      * @throws InvalidArgumentException when the store cannot coordinate live prunes
      */
-    public static function assertSharedLockStore(): void
+    public static function retentionLock(): Lock
     {
-        $store = Cache::getStore();
+        self::assertSharedLockStore(Cache::getStore());
+        $lock = Cache::lock(self::PURGE_LOCK, self::PURGE_LOCK_SECONDS);
+
+        if ($lock instanceof ArrayLock) {
+            throw new InvalidArgumentException(self::ARRAY_LOCK_PROBLEM.' '.self::LOCK_STORE_GUIDANCE);
+        }
+
+        if ($lock instanceof NoLock) {
+            throw new InvalidArgumentException(self::NO_LOCK_PROBLEM.' '.self::LOCK_STORE_GUIDANCE);
+        }
+
+        return $lock;
+    }
+
+    /** @param list<Store> $wrappingStores */
+    private static function assertSharedLockStore(Store $store, array $wrappingStores = []): void
+    {
         $problem = match (true) {
-            $store instanceof NullStore => 'The null cache store does not hold locks.',
-            $store instanceof ArrayStore => 'The array cache store holds locks only within one process.',
+            $store instanceof NullStore => self::NO_LOCK_PROBLEM,
+            $store instanceof ArrayStore => self::ARRAY_LOCK_PROBLEM,
             ! is_callable([$store, 'lock']) => 'The configured cache store does not provide a lock() method.',
+            in_array($store, $wrappingStores, true) => 'The configured cache stores form a cycle.',
             default => null,
         };
 
         if ($problem !== null) {
-            throw new InvalidArgumentException("{$problem} Set cache.default (usually CACHE_STORE) to a store with shared atomic locks for audit retention.");
+            throw new InvalidArgumentException($problem.' '.self::LOCK_STORE_GUIDANCE);
+        }
+
+        $wrappingStores[] = $store;
+
+        // Laravel 12 and 13 expose no accessors for the resolved stores inside
+        // these wrappers. Inspect their backing stores before Laravel can
+        // silently pick a fallback, including stores registered in code.
+        if ($store instanceof MemoizedStore) {
+            /** @var CacheRepository $repository */
+            $repository = new ReflectionProperty(MemoizedStore::class, 'repository')->getValue($store);
+            $backingStore = $repository->getStore();
+            self::assertSharedLockStore($backingStore, $wrappingStores);
+
+            if (! $backingStore instanceof LockProvider) {
+                throw new InvalidArgumentException('The memoized cache requires a backing store that implements LockProvider. '.self::LOCK_STORE_GUIDANCE);
+            }
+        }
+
+        if ($store instanceof FailoverStore) {
+            /** @var CacheManager $manager */
+            $manager = new ReflectionProperty(FailoverStore::class, 'cache')->getValue($store);
+            /** @var list<string> $storeNames */
+            $storeNames = new ReflectionProperty(FailoverStore::class, 'stores')->getValue($store);
+
+            if ($storeNames === []) {
+                throw new InvalidArgumentException('The failover cache store has no backing stores. '.self::LOCK_STORE_GUIDANCE);
+            }
+
+            foreach ($storeNames as $storeName) {
+                self::assertSharedLockStore($manager->store($storeName)->getStore(), $wrappingStores);
+            }
         }
     }
 
@@ -165,8 +229,7 @@ final readonly class RetentionPurgeService
             throw new LogicException('Run live audit pruning with a row cap outside an existing audit database transaction.');
         }
 
-        self::assertSharedLockStore();
-        $lock = Cache::lock(self::PURGE_LOCK, self::PURGE_LOCK_SECONDS);
+        $lock = self::retentionLock();
 
         if (! $lock->get()) {
             throw new LockTimeoutException('An audit purge is already running. Retry after it completes.');

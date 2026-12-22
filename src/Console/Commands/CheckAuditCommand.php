@@ -38,7 +38,7 @@ final class CheckAuditCommand extends Command
             RetentionPurgeService::fromConfig($config);
             $hashes = ActivityHashService::fromConfig($config);
             AuditConfigService::pruneTime($config);
-            RetentionPurgeService::assertSharedLockStore();
+            RetentionPurgeService::retentionLock();
             $activity = Activity::newConfiguredModel();
             $subjectIdColumn = Activity::idColumn('subject_id');
             $causerIdColumn = Activity::idColumn('causer_id');

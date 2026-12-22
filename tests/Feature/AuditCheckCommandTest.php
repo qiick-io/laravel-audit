@@ -31,8 +31,7 @@ it('rejects a cache store without shared retention locks', function (string $dri
     config()->set('cache.stores.audit-test-store', ['driver' => $driver]);
 
     $this->artisan('audit:check')
-        ->expectsOutputToContain($reason)
-        ->expectsOutputToContain('Set cache.default')
+        ->expectsOutputToContain("{$reason}. Set cache.default")
         ->assertFailed();
 })->with([
     'null' => ['null', 'does not hold locks'],

@@ -4,11 +4,15 @@ declare(strict_types=1);
 
 use Illuminate\Console\Scheduling\Event as ScheduledEvent;
 use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Contracts\Cache\Repository as CacheRepository;
+use Illuminate\Contracts\Cache\Store;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
@@ -50,6 +54,81 @@ it('rejects an unsafe retention cache before deleting rows and still allows a pr
 
     $this->assertDatabaseHas('activity_log', ['id' => $expired]);
 })->with(['null', 'array', 'apc']);
+
+it('rejects wrapped unsafe locks in the deploy check and before a live purge', function (Closure $configureStore, string $reason): void {
+    $configureStore();
+    $expired = insertConcurrencyRow('projects', 500);
+
+    $this->artisan('audit:check')
+        ->expectsOutputToContain("{$reason}. Set cache.default")
+        ->assertFailed();
+    expect(fn () => RetentionPurgeService::fromConfig(config())->purge(365))
+        ->toThrow(InvalidArgumentException::class, "{$reason}. Set cache.default");
+
+    $this->assertDatabaseHas('activity_log', ['id' => $expired]);
+})->with([
+    'failover with array primary' => [fn () => useRetentionCacheFailover(['array', 'file']), 'only within one process'],
+    'failover with null primary' => [fn () => useRetentionCacheFailover(['null', 'file']), 'does not hold locks'],
+    'failover with array fallback' => [fn () => useRetentionCacheFailover(['file', 'array']), 'only within one process'],
+    'failover with a lockless fallback' => [fn () => useRetentionCacheFailover(['file', 'apc']), 'does not provide a lock() method'],
+    'empty failover' => [fn () => useRetentionCacheFailover([]), 'has no backing stores'],
+    'circular failover' => [fn () => useRetentionCacheFailover(['file', 'audit-failover']), 'form a cycle'],
+    'memoized array' => [fn () => useWrappedRetentionCache(fn () => Cache::memo('array')), 'only within one process'],
+    'memoized APC' => [fn () => useWrappedRetentionCache(fn () => Cache::memo('apc')), 'does not provide a lock() method'],
+    'memoized failover with array fallback' => [function (): void {
+        useRetentionCacheFailover(['file', 'array']);
+        useWrappedRetentionCache(fn () => Cache::memo('audit-failover'));
+    }, 'only within one process'],
+    'custom store returning an array lock' => [fn () => useRetentionCacheReturningLockFrom('array'), 'only within one process'],
+    'custom store returning a no-op lock' => [fn () => useRetentionCacheReturningLockFrom('null'), 'does not hold locks'],
+]);
+
+it('allows supported wrappers and only acquires the lock for a live purge', function (): void {
+    useRetentionCacheFailover(['file']);
+    useWrappedRetentionCache(fn () => Cache::memo('audit-failover'));
+    $expired = insertConcurrencyRow('projects', 500);
+    $purger = RetentionPurgeService::fromConfig(config());
+    $lock = RetentionPurgeService::retentionLock();
+
+    expect($lock->get())->toBeTrue();
+
+    try {
+        $this->artisan('audit:check')->assertSuccessful();
+        expect(fn () => $purger->purge(365))->toThrow(LockTimeoutException::class);
+    } finally {
+        $lock->release();
+    }
+
+    expect($purger->purge(365))->toBe(['general' => 1, 'security' => 0]);
+    $this->assertDatabaseMissing('activity_log', ['id' => $expired]);
+});
+
+/** @param list<string> $stores */
+function useRetentionCacheFailover(array $stores): void
+{
+    config()->set('cache.stores.apc', ['driver' => 'apc']);
+    config()->set('cache.stores.audit-failover', ['driver' => 'failover', 'stores' => $stores]);
+    config()->set('cache.default', 'audit-failover');
+}
+
+/** @param Closure(): CacheRepository $makeRepository */
+function useWrappedRetentionCache(Closure $makeRepository): void
+{
+    config()->set('cache.stores.apc', ['driver' => 'apc']);
+    Cache::extend('audit-wrapped', $makeRepository);
+    config()->set('cache.stores.audit-wrapped', ['driver' => 'audit-wrapped']);
+    config()->set('cache.default', 'audit-wrapped');
+}
+
+function useRetentionCacheReturningLockFrom(string $driver): void
+{
+    useWrappedRetentionCache(function () use ($driver): CacheRepository {
+        $store = Mockery::mock(Store::class, LockProvider::class);
+        $store->shouldReceive('lock')->andReturn(Cache::store($driver)->lock('audit-test-lock', 1));
+
+        return Cache::repository($store);
+    });
+}
 
 /**
  * Runs $interleave once, right after the first purge has read its first
