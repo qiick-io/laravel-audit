@@ -72,6 +72,9 @@ In an application with Laravel Boost, run `php artisan boost:install` and select
 | `audit.retention_days` | `365` | general retention floor |
 | `audit.security_log_names` | `auth`, `security`, `access`, `api-keys` | the security logs, kept longer |
 | `audit.security_retention_days` | `730` | security logs retention floor |
+| `audit.retention.keep_latest` | `10000` | newest activity rows protected per log |
+| `audit.retention.max_rows` | `null` | optional row cap for the whole table |
+| `audit.retention.logs` | `[]` | per-log overrides for `keep_latest`, `max_age_days` and `max_rows` |
 | `audit.prune.schedule` | `true` | the provider schedules the purge daily |
 | `audit.prune.time` | `03:00` | when the scheduled purge runs, UTC |
 | `audit.prune.chunk_size` | `1000` | rows deleted per statement |
@@ -429,32 +432,58 @@ changing the mode on a table with sealed evidence.
 
 ## Retention
 
-Every log is kept 365 days, and the security logs 730 days: `auth`,
-`security`, `access` and `api-keys` by default (`audit.security_log_names`),
-because security events are kept two years. Log names are stored trimmed and
-in lower case, so `Auth` and `auth` are one log on every engine.
-`php artisan audit:prune` deletes in two passes on `created_at`: rows outside
-the security logs past `audit.retention_days`, then security log rows past
-`audit.security_retention_days`. The provider schedules it daily at
-`audit.prune.time` (UTC), on one server and without overlapping itself,
-through the scheduler's cache lock: every scheduler host must use the same
-cache store, with locks and the same prefix, and the overlap lock lasts 24
-hours, so a run still going after a day can meet the next one. A product
-that runs it itself sets `audit.prune.schedule` to `false`. Overlapping runs
-are safe anyway: the ids to delete are read from the write connection (never
-a replica that may lag) and each delete rechecks the cutoff.
+`php artisan audit:prune` keeps the newest 10,000 activity rows per log by
+default, even after they pass the age limit. Rows are ranked by `created_at`,
+with the higher ID first on ties. Unnamed activity has its own allowance.
+Use `keep_latest = 0` to disable the allowance.
 
-A row under legal hold (`retain_until`, UTC, set by the product on stored
-rows) is skipped until the hold has passed; a hold only lengthens retention.
-The prune preserves package erasure records so an erased row can still be
-verified after a hold or retention change. See "Legal hold" in
-`docs/reference-schema.md`.
+The default age limits and minimum ages are 365 days for general activity
+(`audit.retention_days`) and 730 days for security activity
+(`audit.security_retention_days`). The security log names are `auth`,
+`security`, `access` and `api-keys` by default. Names are trimmed and stored
+in lower case. The general minimum can be explicitly configured. The
+security minimum must be at least 730 days and at least the general minimum.
 
-Spatie's `activitylog:clean` goes through the same two floors: the package
-sets `activitylog.actions.clean_log` to its own clean action, so
-`activitylog:clean --days=1` (or a named log) never deletes a row younger than
-365 days, or a security log row younger than 730. A product that keeps it in the
-schedule loses nothing; `audit:prune` alone is enough.
+Configure optional caps and overrides in `config/audit.php`.
+
+```php
+'retention' => [
+    'keep_latest' => 10000,
+    'max_rows' => 150000,
+    'logs' => [
+        'projects' => ['keep_latest' => 2000, 'max_age_days' => 500, 'max_rows' => 25000],
+        'auth' => ['max_age_days' => 900],
+    ],
+],
+```
+
+An override inherits any omitted settings. `max_age_days` must be at
+least the applicable minimum. Age settings accept up to 365,000 days.
+The prune first removes eligible expired rows, then works toward each log
+cap and finally the table cap, oldest eligible rows first. A cap counts all
+rows in its scope, including protected activity and erasure proofs. The age floors, newest-row
+allowance, future `retain_until` holds and erasure proofs take precedence.
+`audit:prune --dry-run` shows general and security deletion counts and
+any projected cap excess. Live runs dispatch
+`Qiick\Audit\Events\RetentionCapExceededEvent` for each unmet cap.
+
+The verifier uses the configured general floor to assess historical gaps.
+Raising that floor can cause a prior purge gap to be reported as a chain
+break until the gap reaches the new floor. Set per-log age limits when
+you only need to lengthen expiry.
+
+Use `Qiick\Audit\Audit::retentionPolicy('projects')` to read the effective
+settings for a log without querying the audit table.
+
+The provider schedules the prune at `audit.prune.time` (03:00 UTC by
+default) on one server without overlapping itself. Scheduler hosts share
+a cache store and prefix. The overlap lock lasts 24 hours. Set
+`audit.prune.schedule` to `false` when you schedule it yourself. Deletes
+run in chunks on the write connection and recheck the age and hold guards.
+
+Spatie's `activitylog:clean` uses the same policy. Its requested age can
+lengthen retention. A named clean applies only to its log and its log cap.
+Run `audit:prune` to apply the table cap across all logs.
 
 ## Deploy check
 

@@ -24,6 +24,7 @@ uses(DatabaseMigrations::class);
 
 beforeEach(function (): void {
     $this->travelTo(now('UTC')->setDate(2026, 11, 25)->setTime(12, 0));
+    config()->set('audit.retention.keep_latest', 0);
     config()->set('audit.prune.chunk_size', 3);
 });
 
@@ -46,7 +47,7 @@ function afterFirstIdSelect(Closure $interleave): void
     $hasInterleaved = false;
 
     Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$hasInterleaved, $interleave): void {
-        if ($hasInterleaved || ! str_starts_with(strtolower($query->sql), 'select') || ! str_contains($query->sql, 'activity_log')) {
+        if ($hasInterleaved || ! str_contains($query->sql, 'order by') || ! str_contains($query->sql, 'activity_log')) {
             return;
         }
 
@@ -173,7 +174,7 @@ it('honours both floors and finishes when two sessions purge the same rows (Code
     $hasInterleaved = false;
 
     Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$hasInterleaved, &$secondSession, $defaultConnection): void {
-        if ($hasInterleaved || $query->connectionName !== $defaultConnection || ! str_starts_with(strtolower($query->sql), 'select')) {
+        if ($hasInterleaved || $query->connectionName !== $defaultConnection || ! str_contains($query->sql, 'order by')) {
             return;
         }
 

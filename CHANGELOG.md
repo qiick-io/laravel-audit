@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Configurable audit retention with newest-row protection per log, per-log
+  age limits and optional log and table row caps. Dry runs preview counts
+  and cap excess. Live runs dispatch `RetentionCapExceededEvent` when floors,
+  holds or protected rows keep a cap over budget. Products can read effective
+  settings with `Audit::retentionPolicy()`.
+
+### Changed
+
+- Security retention requires at least 730 days. Published configs inherit
+  `audit.retention.keep_latest = 10000`. See [UPGRADING](UPGRADING.md#unreleased).
+
 ## [1.0.0-rc.5] - 2026-12-22
 
 ### Upgrade notes

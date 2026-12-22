@@ -4,72 +4,302 @@ declare(strict_types=1);
 
 namespace Qiick\Audit\Services;
 
+use Closure;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Carbon;
 use InvalidArgumentException;
+use Qiick\Audit\Data\RetentionPolicyData;
+use Qiick\Audit\Events\RetentionCapExceededEvent;
 use Qiick\Audit\Models\Activity;
 
 /**
- * Deletes activity rows past their retention floor, a privacy obligation the
- * maintainer set on 2026-11-23: rows outside the security logs after
- * `audit.retention_days` and rows of the security logs
- * (`audit.security_log_names`) after `audit.security_retention_days`.
- *
- * Every deleting path goes through here (`audit:prune` and Spatie's
- * activitylog:clean through the package's clean action), so a caller asking
- * for a shorter age cannot purge below a floor. Each pass deletes in chunks
- * of `audit.prune.chunk_size` ids, read first because MySQL refuses a DELETE
- * whose subquery reads the same table. Two purges may overlap (the scheduler
- * prevents it, a manual run may not): every delete is idempotent and checks
- * the cutoff again, so the floors hold either way.
- *
- * A legal hold (`retain_until`, UTC) only lengthens retention: a held row
- * stays until the hold has passed and its floor has passed. Both the read
- * and the delete check the hold, so a hold set during a purge is honoured.
+ * Both command paths prune through the same indexed, bounded queries. Sealed
+ * predecessors can only disappear past the floors that audit:verify uses to
+ * recognise retention gaps. Erasure records are permanent proof.
  *
  * @internal
+ *
+ * @phpstan-type Candidate object{id: int|string, created_at: string, log_name: ?string}
+ * @phpstan-type CapReport list<RetentionCapExceededEvent>
  */
 final readonly class RetentionPurgeService
 {
+    private const SECURITY_RETENTION_FLOOR = 730;
+
+    // Keep UTC DATETIME cutoffs portable and below the date library's overflow range.
+    private const MAXIMUM_AGE_DAYS = 365000;
+
+    public const DEFAULT_KEEP_LATEST = 10000;
+
     private function __construct(
         public int $retentionDays,
         public int $securityRetentionDays,
         /** @var non-empty-list<string> lower-cased */
         public array $securityLogNames,
         private int $chunkSize,
+        private int $keepLatest,
+        private ?int $maxRows,
+        /** @var array<string, RetentionPolicyData> */
+        private array $logPolicies,
     ) {}
 
-    /**
-     * A misconfigured floor would purge early or never, so it fails before
-     * anything is deleted.
-     */
+    /** Validate all retention settings before boot or a purge. */
     public static function fromConfig(ConfigRepository $config): self
     {
-        $retentionDays = self::positiveInteger($config->get('audit.retention_days'), 'audit.retention_days must be a positive number of days.');
-        $securityRetentionDays = self::positiveInteger($config->get('audit.security_retention_days'), 'audit.security_retention_days must be a positive number of days.');
-        $chunkSize = self::positiveInteger($config->get('audit.prune.chunk_size'), 'audit.prune.chunk_size must be a positive integer.');
+        $retentionDays = self::age($config->get('audit.retention_days'), 1, 'audit.retention_days');
+        $minimumSecurityAge = max(self::SECURITY_RETENTION_FLOOR, $retentionDays);
+        $securityRetentionDays = self::age($config->get('audit.security_retention_days'), $minimumSecurityAge, 'audit.security_retention_days');
+        $chunkSize = self::integer($config->get('audit.prune.chunk_size'), 1, 'audit.prune.chunk_size must be a positive integer.');
         $securityLogNames = self::logNames($config->get('audit.security_log_names'));
 
-        if ($securityRetentionDays < $retentionDays) {
-            throw new InvalidArgumentException('audit.security_retention_days must not be shorter than audit.retention_days.');
+        $settings = self::settings($config->get('audit.retention', []), 'audit.retention', ['keep_latest', 'max_rows', 'logs']);
+        $settings += ['keep_latest' => self::DEFAULT_KEEP_LATEST, 'max_rows' => null, 'logs' => []];
+        $keepLatest = self::integer($settings['keep_latest'], 0, 'audit.retention.keep_latest must be a non-negative integer.');
+        $maxRows = self::rowCap($settings['max_rows'], 'audit.retention.max_rows');
+
+        if (! is_array($settings['logs'])) {
+            throw new InvalidArgumentException('audit.retention.logs must be a map of log names to policies.');
         }
 
-        return new self($retentionDays, $securityRetentionDays, $securityLogNames, $chunkSize);
+        $logPolicies = [];
+
+        foreach ($settings['logs'] as $name => $override) {
+            $logName = self::normaliseLogName((string) $name);
+            $configKey = "audit.retention.logs.{$name}";
+
+            if ($logName === '' || isset($logPolicies[$logName])) {
+                throw new InvalidArgumentException("{$configKey} must identify a unique, non-empty log name.");
+            }
+
+            $minimumAge = in_array($logName, $securityLogNames, true) ? $securityRetentionDays : $retentionDays;
+            $values = self::settings($override, $configKey, ['keep_latest', 'max_age_days', 'max_rows']);
+            $values += ['keep_latest' => $keepLatest, 'max_age_days' => $minimumAge, 'max_rows' => null];
+            $logPolicies[$logName] = new RetentionPolicyData(
+                self::integer($values['keep_latest'], 0, "{$configKey}.keep_latest must be a non-negative integer."),
+                $minimumAge,
+                self::age($values['max_age_days'], $minimumAge, "{$configKey}.max_age_days"),
+                self::rowCap($values['max_rows'], "{$configKey}.max_rows"),
+                $maxRows,
+            );
+        }
+
+        return new self($retentionDays, $securityRetentionDays, $securityLogNames, $chunkSize, $keepLatest, $maxRows, $logPolicies);
     }
 
-    /**
-     * A log name as the package stores it: trimmed and lower-cased, so `Auth`
-     * and `auth` are one log on every engine.
-     */
+    /** The same spelling used by the activity writer and the named clean command. */
     public static function normaliseLogName(string $logName): string
     {
         return strtolower(trim($logName));
     }
 
+    public function policyFor(?string $logName): RetentionPolicyData
+    {
+        $normalised = $logName === null ? null : self::normaliseLogName($logName);
+        $minimumAge = $this->isSecurityLog($normalised) ? $this->securityRetentionDays : $this->retentionDays;
+
+        return ($normalised === null ? null : ($this->logPolicies[$normalised] ?? null))
+            ?? new RetentionPolicyData($this->keepLatest, $minimumAge, $minimumAge, null, $this->maxRows);
+    }
+
     /**
-     * @return non-empty-list<string>
+     * Age expiry and log caps run first. The total cap then consumes the
+     * oldest eligible rows across the remaining logs.
+     *
+     * @return array{general: int, security: int, over_budget?: CapReport}
      */
+    public function purge(int $minimumAgeInDays, ?string $onlyLogName = null, bool $isDryRun = false): array
+    {
+        if ($minimumAgeInDays > self::MAXIMUM_AGE_DAYS) {
+            throw new InvalidArgumentException('The requested retention age exceeds the supported range.');
+        }
+
+        $activity = Activity::newConfiguredModel();
+        $rows = $activity->getConnection()->table($activity->getTable())->useWritePdo();
+        $now = Carbon::now('UTC');
+        $dateFormat = $activity->getDateFormat();
+        $storedNow = $now->format($dateFormat);
+        $securityCutoff = $now->copy()->subDays($this->securityRetentionDays)->format($dateFormat);
+        $onlyLogName = $onlyLogName === null ? null : self::normaliseLogName($onlyLogName);
+        /** @var list<string|null> $logNames */
+        $logNames = $onlyLogName === null ? (clone $rows)->distinct()->pluck('log_name')->all() : [$onlyLogName];
+
+        $deleted = ['general' => 0, 'security' => 0];
+        $overBudget = [];
+        $remainingScopes = [];
+
+        foreach ($logNames as $logName) {
+            $policy = $this->policyFor($logName);
+            $storedFloor = $now->copy()->subDays(max($minimumAgeInDays, $policy->minimumAgeDays))->format($dateFormat);
+            $ageCutoff = $now->copy()->subDays(max($minimumAgeInDays, $policy->maxAgeDays))->format($dateFormat);
+            $log = (clone $rows)->where('log_name', $logName);
+            $eligible = $this->eligibleRows($log, $policy->keepLatest, $storedNow, $storedFloor, $securityCutoff);
+
+            $age = $this->pruneCandidates((clone $eligible)->where('created_at', '<', $ageCutoff), $deleted, $isDryRun);
+            // This range avoids counting or processing the age candidates again
+            // during a dry run, when all the previewed rows still exist.
+            $eligible->where('created_at', '>=', $ageCutoff);
+
+            if ($policy->maxRows !== null) {
+                $excess = $this->pruneToCap($eligible, $log, $deleted, $isDryRun, $policy->maxRows, $age['count']);
+                $this->recordExcess($overBudget, $logName, $policy->maxRows, $excess);
+            }
+
+            $remainingScopes[] = $eligible;
+        }
+
+        // A named Spatie clean cannot enforce a table cap fairly without
+        // deleting in logs outside the caller's scope.
+        if ($onlyLogName === null && $this->maxRows !== null && $remainingScopes !== []) {
+            $totalCandidates = (clone $rows)->where(function (Builder $scopes) use ($remainingScopes): void {
+                foreach ($remainingScopes as $scope) {
+                    $scopes->addNestedWhereQuery($scope, 'or');
+                }
+            });
+            $excess = $this->pruneToCap($totalCandidates, $rows, $deleted, $isDryRun, $this->maxRows, array_sum($deleted));
+            $this->recordExcess($overBudget, null, $this->maxRows, $excess);
+        }
+
+        if ($overBudget !== []) {
+            $deleted['over_budget'] = $overBudget;
+
+            if (! $isDryRun) {
+                foreach ($overBudget as $warning) {
+                    event($warning);
+                }
+            }
+        }
+
+        return $deleted;
+    }
+
+    private function eligibleRows(Builder $log, int $keepLatest, string $now, string $floor, string $securityFloor): Builder
+    {
+        $eligible = (clone $log)->where('is_erasure_record', false)->where('created_at', '<', $floor)
+            ->where(fn (Builder $holds) => $holds->whereNull('retain_until')->orWhere('retain_until', '<=', $now))
+            // The database may compare names more loosely than PHP. Keep the
+            // security floor even when a legacy spelling compares equal in SQL.
+            ->where(fn (Builder $security) => $security->where('created_at', '<', $securityFloor)
+                ->orWhereNull('log_name')->orWhereNotIn('log_name', $this->securityLogNames));
+
+        if ($keepLatest > 0) {
+            $boundary = (clone $log)->where('is_erasure_record', false)
+                ->orderByDesc('created_at')->orderByDesc('id')
+                ->offset($keepLatest - 1)->first(['id', 'created_at']);
+
+            if ($boundary === null) {
+                return $eligible->whereRaw('1 = 0');
+            }
+
+            $eligible->where(fn (Builder $before) => $before->where('created_at', '<', $boundary->created_at)
+                ->orWhere(fn (Builder $tie) => $tie->where('created_at', $boundary->created_at)->where('id', '<', $boundary->id)));
+        }
+
+        return $eligible;
+    }
+
+    /**
+     * Select small batches from the writer and reapply every guard in the
+     * DELETE. Advance over selected ids even if a concurrent operation changed
+     * them. A repeatable-read snapshot may otherwise return them forever.
+     *
+     * @param  array{general: int, security: int}  $totals
+     * @param  (Closure(): int)|null  $refreshBudget
+     * @return array{count: int, last: Candidate|null}
+     */
+    private function pruneCandidates(Builder $eligible, array &$totals, bool $isDryRun, int $budget = PHP_INT_MAX, ?Closure $refreshBudget = null): array
+    {
+        $count = 0;
+        $last = null;
+
+        while ($budget !== 0) {
+            $query = clone $eligible;
+
+            if ($last !== null) {
+                $this->after($query, $last);
+            }
+
+            $limit = min($this->chunkSize, $budget);
+            /** @var list<Candidate> $candidates */
+            $candidates = $query->orderBy('created_at')->orderBy('id')->limit($limit)->get(['id', 'created_at', 'log_name'])->all();
+
+            if ($candidates === []) {
+                break;
+            }
+
+            $last = end($candidates);
+            $ids = [];
+
+            foreach ($candidates as $candidate) {
+                $ids[$this->isSecurityLog($candidate->log_name) ? 'security' : 'general'][] = $candidate->id;
+            }
+
+            $deletedInBatch = 0;
+
+            foreach ($ids as $kind => $group) {
+                $removed = $isDryRun ? count($group) : (clone $eligible)->whereIn('id', $group)->delete();
+                $totals[$kind] += $removed;
+                $deletedInBatch += $removed;
+            }
+
+            $count += $deletedInBatch;
+            $budget -= count($candidates);
+
+            if ($refreshBudget !== null && $deletedInBatch !== count($candidates)) {
+                $budget = $refreshBudget();
+            }
+
+        }
+
+        return ['count' => $count, 'last' => $last];
+    }
+
+    /** @param Candidate $cursor */
+    private function after(Builder $query, object $cursor): void
+    {
+        $query->where(fn (Builder $after) => $after->where('created_at', '>', $cursor->created_at)
+            ->orWhere(fn (Builder $tie) => $tie->where('created_at', $cursor->created_at)->where('id', '>', $cursor->id)));
+    }
+
+    private function excessRows(Builder $rows, int $maxRows, int $previewed): int
+    {
+        return max(0, $rows->count() - $previewed - $maxRows);
+    }
+
+    /**
+     * Recount after a concurrent delete or hold so the cap can use the next
+     * eligible rows. During a preview, carry the selected prefix into any
+     * later cap because those selected rows are still present in storage.
+     *
+     * @param  array{general: int, security: int}  $totals
+     */
+    private function pruneToCap(Builder $eligible, Builder $population, array &$totals, bool $isDryRun, int $maxRows, int $priorCount): int
+    {
+        $previewed = $isDryRun ? $priorCount : 0;
+        $readExcess = fn (): int => $this->excessRows($population, $maxRows, $previewed);
+        $capped = $this->pruneCandidates($eligible, $totals, $isDryRun, $readExcess(), $readExcess);
+
+        if ($isDryRun && $capped['last'] !== null) {
+            $this->after($eligible, $capped['last']);
+        }
+
+        return $this->excessRows($population, $maxRows, $isDryRun ? $previewed + $capped['count'] : 0);
+    }
+
+    /** @param CapReport $warnings */
+    private function recordExcess(array &$warnings, ?string $name, int $maxRows, int $excess): void
+    {
+        if ($excess !== 0) {
+            $warnings[] = new RetentionCapExceededEvent($name, $maxRows, $excess);
+        }
+    }
+
+    private function isSecurityLog(?string $logName): bool
+    {
+        return $logName !== null && in_array(self::normaliseLogName($logName), $this->securityLogNames, true);
+    }
+
+    /** @return non-empty-list<string> */
     private static function logNames(mixed $configuredNames): array
     {
         $message = 'audit.security_log_names must be a non-empty list of log names.';
@@ -92,90 +322,41 @@ final readonly class RetentionPurgeService
     }
 
     /**
-     * @param  int  $minimumAgeInDays  a caller's own cutoff, never below the floors
-     * @param  string|null  $onlyLogName  restrict the purge to one log (any case)
-     * @param  bool  $isDryRun  count the rows without deleting them
-     * @return array{general: int, security: int} the rows deleted or previewed by each pass
+     * @param  list<string>  $keys
+     * @return array<array-key, mixed>
      */
-    public function purge(int $minimumAgeInDays, ?string $onlyLogName = null, bool $isDryRun = false): array
+    private static function settings(mixed $value, string $path, array $keys): array
     {
-        $now = Carbon::now('UTC');
-        $deletedRows = ['general' => 0, 'security' => 0];
-
-        $onlyLogName = $onlyLogName === null ? null : self::normaliseLogName($onlyLogName);
-        $isSecurityLog = in_array($onlyLogName, $this->securityLogNames, true);
-
-        if (! $isSecurityLog) {
-            $deletedRows['general'] = $this->deleteOlderThan(
-                fn (Builder $query) => $onlyLogName === null
-                    ? $query->where(fn (Builder $logQuery) => $logQuery->whereNull('log_name')->orWhereNotIn('log_name', $this->securityLogNames))
-                    : $query->where('log_name', $onlyLogName),
-                $now->copy()->subDays(max($minimumAgeInDays, $this->retentionDays)),
-                $now,
-                $isDryRun,
-            );
+        if (! is_array($value)) {
+            throw new InvalidArgumentException("{$path} must be an array.");
         }
 
-        if ($onlyLogName === null || $isSecurityLog) {
-            $deletedRows['security'] = $this->deleteOlderThan(
-                fn (Builder $query) => $query->whereIn('log_name', $onlyLogName === null ? $this->securityLogNames : [$onlyLogName]),
-                $now->copy()->subDays(max($minimumAgeInDays, $this->securityRetentionDays)),
-                $now,
-                $isDryRun,
-            );
+        foreach (array_diff(array_keys($value), $keys) as $unknown) {
+            throw new InvalidArgumentException("{$path}.{$unknown} is not a retention setting.");
         }
 
-        return $deletedRows;
+        return $value;
     }
 
-    /**
-     * @param  callable(Builder): mixed  $scopeToLogs
-     */
-    private function deleteOlderThan(callable $scopeToLogs, Carbon $cutoff, Carbon $now, bool $isDryRun): int
+    private static function rowCap(mixed $value, string $path): ?int
     {
-        $activityModel = Activity::newConfiguredModel();
-        $connection = $activityModel->getConnection();
-        $table = $activityModel->getTable();
-        $storedCutoff = $activityModel->fromDateTime($cutoff);
-        $storedNow = $activityModel->fromDateTime($now);
-        $scopeToPastHolds = fn (Builder $holdQuery) => $holdQuery->whereNull('retain_until')->orWhere('retain_until', '<=', $storedNow);
-        $deletedRows = 0;
-        $lastId = null;
-
-        do {
-            // From the writer: a lagging read replica could keep returning rows
-            // already deleted. Starting after the last id also stops a repeatable
-            // read snapshot from re-reading rows another session deleted.
-            $query = $connection->table($table)->useWritePdo()->where('created_at', '<', $storedCutoff)->where('is_erasure_record', false)->where($scopeToPastHolds);
-            $scopeToLogs($query);
-            $ids = $query->when($lastId !== null, fn (Builder $chunkQuery) => $chunkQuery->where('id', '>', $lastId))
-                ->orderBy('id')->limit($this->chunkSize)->pluck('id')->all();
-
-            if ($ids !== []) {
-                $lastId = end($ids);
-
-                if ($isDryRun) {
-                    $deletedRows += count($ids);
-                } else {
-                    // The cutoff is checked again in the delete itself, so a row
-                    // that stopped being past its floor since the ids were read
-                    // stays.
-                    $deletedRows += $connection->table($table)
-                        ->whereIn('id', $ids)
-                        ->where('created_at', '<', $storedCutoff)
-                        ->where('is_erasure_record', false)
-                        ->where($scopeToPastHolds)
-                        ->delete();
-                }
-            }
-        } while (count($ids) === $this->chunkSize);
-
-        return $deletedRows;
+        return $value === null ? null : self::integer($value, 1, "{$path} must be null or a positive integer.");
     }
 
-    private static function positiveInteger(mixed $value, string $message): int
+    private static function age(mixed $value, int $minimum, string $path): int
     {
-        if (! is_int($value) || $value < 1) {
+        $maximum = self::MAXIMUM_AGE_DAYS;
+
+        if (! is_int($value) || $value < $minimum || $value > $maximum) {
+            throw new InvalidArgumentException("{$path} must be an integer between {$minimum} and {$maximum} days.");
+        }
+
+        return $value;
+    }
+
+    private static function integer(mixed $value, int $minimum, string $message): int
+    {
+        if (! is_int($value) || $value < $minimum) {
             throw new InvalidArgumentException($message);
         }
 

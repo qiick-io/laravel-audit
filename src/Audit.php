@@ -7,7 +7,9 @@ namespace Qiick\Audit;
 use Closure;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
+use Qiick\Audit\Data\RetentionPolicyData;
 use Qiick\Audit\Models\Activity;
+use Qiick\Audit\Services\RetentionPurgeService;
 
 /**
  * Helpers for products that log through Spatie's `activity()`.
@@ -16,6 +18,12 @@ use Qiick\Audit\Models\Activity;
  */
 final class Audit
 {
+    /** Read the effective retention settings without querying the activity table. */
+    public static function retentionPolicy(?string $logName = null): RetentionPolicyData
+    {
+        return RetentionPurgeService::fromConfig(config())->policyFor($logName);
+    }
+
     /**
      * The explicit organisation of a row:
      * `activity()->tap(Audit::inOrganisation($uuid))->log(...)`. It wins over

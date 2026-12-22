@@ -40,6 +40,7 @@ const ORGANISATION_B = '0193a3b0-7c1d-7000-8000-0000000000bb';
 
 beforeEach(function (): void {
     $this->travelTo(now('UTC')->setDate(2026, 12, 1)->setTime(12, 0));
+    config()->set('audit.retention.keep_latest', 0);
     config()->set('auth.providers.users.model', AuthenticatableRecord::class);
     CreatesKeyedRecordTables::create();
 });

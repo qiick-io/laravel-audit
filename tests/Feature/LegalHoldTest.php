@@ -24,6 +24,7 @@ const HELD_USER_KEY = '420000';
 
 beforeEach(function (): void {
     $this->travelTo(now('UTC')->setDate(2026, 12, 1)->setTime(12, 0));
+    config()->set('audit.retention.keep_latest', 0);
     config()->set('auth.providers.users.model', AuthenticatableRecord::class);
     Relation::morphMap(['user' => AuthenticatableRecord::class]);
 });
@@ -79,7 +80,7 @@ it('honours a hold set between the purge read and its delete', function (): void
     $hasInterleaved = false;
 
     Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$hasInterleaved, $heldMeanwhile): void {
-        if ($hasInterleaved || ! str_starts_with(strtolower($query->sql), 'select')) {
+        if ($hasInterleaved || ! str_contains($query->sql, 'order by')) {
             return;
         }
 
