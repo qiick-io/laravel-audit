@@ -270,6 +270,62 @@ it('applies the table cap even if protected rows keep a log cap over budget', fu
         ->and(retainedPolicyIds())->toBe([$held, $insideFloor, $kept]);
 });
 
+it('retries a deferred table cap once a busy log has used its share', function (): void {
+    config()->set('audit.prune.max_rows_per_run', 100);
+    config()->set('audit.retention', [
+        'keep_latest' => 0,
+        'max_age_days' => 900,
+        'max_rows' => 40,
+        'logs' => ['a' => ['max_rows' => 3]],
+    ]);
+
+    foreach (range(1, 3) as $row) {
+        retentionRow('a', 500);
+    }
+
+    foreach (range(1, 8) as $log) {
+        foreach (range(1, 10) as $row) {
+            retentionRow("other-{$log}", 750 - $row);
+        }
+    }
+
+    // Start with the table pass, after the nine age passes and one log cap.
+    Cache::put(retentionProgressKey(), 10);
+
+    foreach (range(1, 60) as $day) {
+        $this->travel(1)->day();
+        foreach (range(1, 15) as $row) {
+            retentionRow('a', 500);
+        }
+
+        $result = Audit::prune();
+        expect($result->generalRows)->toBeLessThanOrEqual(100)
+            ->and($result->hasRemainingWork)->toBeFalse()
+            ->and(retainedPolicyIds())->toHaveCount(40);
+    }
+});
+
+it('gives a log cap precedence when both caps exceed their limits by exactly one row', function (): void {
+    config()->set('audit.prune.max_rows_per_run', 2);
+    config()->set('audit.retention', [
+        'keep_latest' => 0,
+        'max_age_days' => 900,
+        'max_rows' => 4,
+        'logs' => ['a' => ['max_rows' => 2]],
+    ]);
+
+    retentionRow('a', 500);
+    $kept = [retentionRow('a', 490), retentionRow('a', 480), retentionRow('b', 850), retentionRow('b', 810)];
+    Cache::put(retentionProgressKey(), 3);
+
+    $result = Audit::prune();
+
+    expect($result->generalRows)->toBe(1)
+        ->and($result->hasRemainingWork)->toBeFalse()
+        ->and($result->unmetCaps)->toBe([])
+        ->and(retainedPolicyIds())->toBe($kept);
+});
+
 it('ends with the same rows under a tight budget as under a single large run', function (bool $hasLogCaps, bool $hasTableCap): void {
     foreach ([103, 832, 1107] as $seed) {
         $random = new Randomizer(new Mt19937($seed));
@@ -698,6 +754,31 @@ it('recounts the cap and tries the next row when a hold is added during deletion
 
     expect($hasInterleaved)->toBeTrue()
         ->and(retainedPolicyIds())->toBe([$held, $withinFloor]);
+});
+
+it('stops cap pruning when a concurrent deletion already satisfies the cap', function (): void {
+    config()->set('audit.prune.chunk_size', 1);
+    config()->set('audit.retention', ['keep_latest' => 0, 'max_age_days' => 900, 'max_rows' => 2]);
+    $removed = retentionRow('projects', 500);
+    $kept = [retentionRow('projects', 490), retentionRow('projects', 480)];
+    $hasInterleaved = false;
+
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use ($removed, &$hasInterleaved): void {
+        if ($hasInterleaved || ! str_contains($query->sql, ' >= ') || ! str_contains($query->sql, 'order by')) {
+            return;
+        }
+
+        $hasInterleaved = true;
+        DB::table('activity_log')->where('id', $removed)->delete();
+    });
+
+    $result = Audit::prune();
+
+    expect($hasInterleaved)->toBeTrue()
+        ->and($result->generalRows)->toBe(0)
+        ->and($result->hasRemainingWork)->toBeFalse()
+        ->and($result->unmetCaps)->toBe([])
+        ->and(retainedPolicyIds())->toBe($kept);
 });
 
 it('rejects a caller-supplied age that would overflow the cutoff', function (): void {

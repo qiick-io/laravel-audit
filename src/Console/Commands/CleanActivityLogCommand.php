@@ -19,9 +19,13 @@ class CleanActivityLogCommand extends SpatieCleanActivityLogCommand
 
         $this->comment('Cleaning activity log...');
 
-        $maxAgeInDays = (int) filter_var($this->option('days') ?? config('activitylog.clean_after_days'), FILTER_VALIDATE_INT);
+        $maxAgeInDays = filter_var(
+            $this->option('days') ?? config('activitylog.clean_after_days'),
+            FILTER_VALIDATE_INT,
+            ['options' => ['min_range' => 1]],
+        );
 
-        if ($maxAgeInDays < 1) {
+        if ($maxAgeInDays === false) {
             $this->error('The days option must be a positive integer.');
 
             return self::FAILURE;

@@ -16,8 +16,10 @@ passes share the budget and rotate after incomplete runs. Tune
 `audit.prune.max_rows_per_run` and `audit.prune.max_seconds_per_run` for the
 deployment. Additional manual purges have their own run budgets.
 
-The table cap waits for per-log cap deletions that can still proceed. A
-limited run may defer the table cap until a later run.
+The table cap waits for per-log cap deletions that can still proceed. If a
+capped log receives as many rows eligible for pruning per run as the whole
+run budget, the table cap can keep waiting. Age limits still apply, and the
+prune reports unmet caps it can measure.
 
 Products can record the typed result of `Audit::prune()` and cache
 `Audit::readiness()` for settings pages. Keep the full `audit:check` in
