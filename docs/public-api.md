@@ -36,6 +36,7 @@ the RC; `UPGRADING.md` has the beta-to-1.0 rename table.
 - `Qiick\Audit\Contracts\OrganisationResolverContract` (interface)
 - `Qiick\Audit\Data\AnonymisationReportData` (class)
 - `Qiick\Audit\Data\AuditActorData` (class)
+- `Qiick\Audit\Data\AuditReadinessData` (class)
 - `Qiick\Audit\Data\ErasureSubjectData` (class)
 - `Qiick\Audit\Data\MorphReferenceData` (class)
 - `Qiick\Audit\Data\RetentionPolicyData` (class)
@@ -85,6 +86,10 @@ bounded purge or returns its preview. `generalRows` and `securityRows` are
 the removed or previewed counts. `hasRemainingWork` signals an incomplete
 pass due to the run budget. `unmetCaps` contains the cap reports measured
 in the run. Callers can run another purge to reevaluate remaining rows.
+
+`Audit::readiness(): AuditReadinessData` returns `isReady` and diagnostic
+`problems`. It checks configuration, schema metadata and the retention lock
+without scanning stored hash formats.
 
 ## Naming exceptions
 
@@ -196,14 +201,16 @@ the impersonating principal's public id, and erasure will clear it like
 - `Qiick\Audit\Events\SubjectErasedEvent` after a real `AuditEraser::erase()` call commits, with an `ErasureReport` containing counts and retention reasons. Export dispatches neither event.
 - `Qiick\Audit\Events\RetentionCapExceededEvent` when a live prune leaves a
   log or the table above its configured cap. It carries the log name (null
-  for the table), the configured cap and the excess row count.
+  for the table), the configured cap and the excess row count. The event can
+  also fire when the run budget stopped a cap with a measured excess.
 
 ## Artisan commands
 
 - `audit:prune` (scheduled daily by the provider unless `audit.prune.schedule`
   is false). `--dry-run` previews general and security deletion counts and
   any caps the prune would leave over budget. Spatie's `activitylog:clean`
-  uses the same policy within the selected scope.
+  uses the same policy within the selected scope and also warns when the
+  run budget leaves work pending.
 - `audit:check` exits non-zero if the retention floors, scheduled purge time
   or retention lock store are invalid. It also checks the `activity_log`
   table under the configured morph names, including the columns the package

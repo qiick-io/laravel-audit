@@ -16,6 +16,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use Qiick\Audit\Audit;
 use Qiick\Audit\Exceptions\AuditWriteException;
 use Qiick\Audit\Services\ActivityChainService;
 
@@ -45,8 +46,33 @@ it('checks readiness without scanning stored hashes in quick mode', function ():
         ->expectsOutput('Audit configuration, table schema and retention lock are ready.')
         ->assertSuccessful();
 
+    $ready = Audit::readiness();
+    expect($ready->isReady)->toBeTrue()->and($ready->problems)->toBe([]);
+
     Schema::table('activity_log', fn (Blueprint $table) => $table->dropIndex('activity_log_request_id_index'));
     $this->artisan('audit:check', ['--quick' => true])->assertFailed();
+    $failed = Audit::readiness();
+    expect($failed->isReady)->toBeFalse()
+        ->and($failed->problems)->toContain('The activity_log table has no index on (request_id).');
+});
+
+it('returns a typed failure when the audit database cannot be reached', function (): void {
+    Exceptions::fake();
+    $failure = new PDOException('Simulated audit database connection failure.');
+    DB::extend('audit-unreachable', fn () => throw $failure);
+    config()->set('database.connections.audit-unreachable', ['driver' => 'audit-unreachable']);
+    $connection = config('database.default');
+    config()->set('database.default', 'audit-unreachable');
+
+    try {
+        $result = Audit::readiness();
+    } finally {
+        config()->set('database.default', $connection);
+    }
+
+    expect($result->isReady)->toBeFalse()
+        ->and($result->problems)->toBe(['The activity log schema is not ready. Check the audit database connection.']);
+    Exceptions::assertReported(fn (PDOException $reported): bool => $reported === $failure);
 });
 
 it('rejects a cache store without shared retention locks', function (string $driver, string $reason): void {

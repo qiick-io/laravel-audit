@@ -79,8 +79,8 @@ In an application with Laravel Boost, run `php artisan boost:install` and select
 | `audit.prune.schedule` | `true` | the provider schedules the purge daily |
 | `audit.prune.time` | `03:00` | when the scheduled purge runs, UTC |
 | `audit.prune.chunk_size` | `1000` | rows deleted per statement |
-| `audit.prune.max_rows_per_run` | `5000` | shared row budget across all passes |
-| `audit.prune.max_seconds_per_run` | `30` | elapsed-time budget checked between database operations |
+| `audit.prune.max_rows_per_run` | `20000` | shared row budget across all passes |
+| `audit.prune.max_seconds_per_run` | `30` | elapsed-time budget checked after the first candidate batch |
 | `audit.migrations.load` | `true` (`AUDIT_MIGRATIONS_LOAD`) | load the package's `activity_log` migration |
 | `audit.columns` | `subject_id` / `causer_id` | morph id columns (externa 1.x only changes them) |
 
@@ -503,20 +503,25 @@ after acquisition.
 Set `audit.prune.schedule` to `false` when you schedule it yourself. Deletes run
 in chunks on the write connection and recheck the age and hold guards.
 
-Each run can delete up to `audit.prune.max_rows_per_run` rows (5,000 by
+Each run can delete up to `audit.prune.max_rows_per_run` rows (20,000 by
 default) and has a time budget of `audit.prune.max_seconds_per_run` (30
-seconds by default). Both limits apply across all logs and passes, including
-previews. The time limit is checked between database operations, so an
-in-flight statement can finish after the deadline. The next run reevaluates
-the remaining rows under the current policy.
+seconds by default). Age and cap passes share the budget and can reclaim
+unused shares. After an incomplete live run, the shared cache records where
+the next run should start so busy logs cannot keep the other passes from
+running. A preview starts from the first pass and leaves that position
+untouched.
+
+The time budget allows one guarded candidate batch even when initial reads
+take longer than the configured time. Once that batch has run, the purge
+checks the deadline between operations. The row limit still applies.
 
 Products can call `Qiick\Audit\Audit::prune()` or
 `Audit::prune(isDryRun: true)` to record a `RetentionPurgeResultData` with
 `generalRows`, `securityRows`, `hasRemainingWork` and `unmetCaps`. The
 remaining-work flag can be true when the deadline stopped the run before it
 could finish checking candidates. The cap list covers caps measured during
-that run. The `audit:prune` command also reports when the budget stopped the
-run.
+that run. The `audit:prune` and `activitylog:clean` commands also report when
+the budget stopped the run.
 
 In product tests, `CACHE_STORE=array` causes live purges and `audit:check` to
 fail. Set `CACHE_STORE=file` in the test environment or set
@@ -547,12 +552,12 @@ and production logging switches. The package writes timestamps in UTC even
 when the application uses a local time zone. Personal-data exports use RFC 3339
 timestamps with a `Z` suffix.
 
-For a settings page, cache the result of `audit:check --quick`. It validates
+For a settings page, cache the typed result of `Audit::readiness()`. It validates
 retention configuration, prune time, signing configuration, the activity
 table's columns, widths, generated chain partition and indexes, and acquires
 and releases a short retention lock probe. It skips the stored hash format
-scan. Use the full check at deploy time and `audit:verify` to verify chain
-integrity.
+scan, as does `audit:check --quick`. Use the full check at deploy time and
+`audit:verify` to verify chain integrity.
 
 ## Querying
 

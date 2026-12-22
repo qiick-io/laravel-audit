@@ -105,7 +105,7 @@ return [
         'chunk_size' => 1000,
 
         /* Bound the total work across all logs and passes in one run. */
-        'max_rows_per_run' => 5000,
+        'max_rows_per_run' => 20000,
         'max_seconds_per_run' => 30,
     ],
 

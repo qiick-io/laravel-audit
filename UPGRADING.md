@@ -9,12 +9,16 @@ Set `audit.retention.max_age_days` for one default age limit across unnamed
 entries and logs without an explicit override. A missing or null value
 preserves the previous default of using the applicable retention floor.
 
-Prunes now stop after 5,000 deletions or 30 seconds between database
-operations by default. Tune `audit.prune.max_rows_per_run` and
-`audit.prune.max_seconds_per_run` for the deployment. If the run reports
-remaining work, the next run reevaluates the remaining rows. Products can
-record the typed result of `Audit::prune()` and use `audit:check --quick` for
-cached settings-page readiness. Keep the full `audit:check` in deployments.
+The default daily schedule runs once at 03:00 UTC and can remove at most
+20,000 rows per day. Each run also has a 30-second budget, with one guarded
+candidate batch allowed even if setup consumed that time. Age and cap
+passes share the budget and rotate after incomplete runs. Tune
+`audit.prune.max_rows_per_run` and `audit.prune.max_seconds_per_run` for the
+deployment. Additional manual purges have their own run budgets.
+
+Products can record the typed result of `Audit::prune()` and cache
+`Audit::readiness()` for settings pages. Keep the full `audit:check` in
+deployments.
 
 ## From 1.0.0-rc.5 to 1.0.0-rc.6
 

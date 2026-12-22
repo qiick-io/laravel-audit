@@ -132,6 +132,41 @@ it('bounds age pruning across logs and shares the count with security deletions'
         ->and(retainedPolicyIds())->toBe([]);
 });
 
+it('rotates a one-row budget through busy, quiet and table cap passes', function (): void {
+    config()->set('audit.prune.max_rows_per_run', 1);
+    config()->set('audit.retention', ['keep_latest' => 0, 'max_age_days' => 600, 'max_rows' => 2]);
+    $quiet = retentionRow('zzz-quiet', 900);
+    $overCap = retentionRow('table-candidate', 550);
+    $kept = [retentionRow('table-candidate', 500), retentionRow('table-candidate', 480)];
+
+    foreach (range(1, 3) as $run) {
+        retentionRow('aaa-busy', 750 + $run);
+        retentionRow('aaa-busy', 700 + $run);
+
+        $result = Audit::prune();
+        expect($result->generalRows)->toBe(1)
+            ->and($result->hasRemainingWork)->toBeTrue();
+    }
+
+    expect(retainedPolicyIds())->toContain(...$kept)->not->toContain($quiet, $overCap);
+});
+
+it('reclaims unused shares after quiet logs have had a chance to prune', function (): void {
+    config()->set('audit.prune.max_rows_per_run', 3);
+    config()->set('audit.retention.keep_latest', 0);
+    retentionRow('aaa-busy', 700);
+    retentionRow('aaa-busy', 701);
+    retentionRow('aaa-busy', 702);
+    $kept = retentionRow('zzz-quiet', 300);
+
+    $result = Audit::prune(isDryRun: true);
+    expect($result->generalRows)->toBe(3)
+        ->and($result->hasRemainingWork)->toBeFalse()
+        ->and(retainedPolicyIds())->toHaveCount(4);
+    expect(Audit::prune()->generalRows)->toBe(3)
+        ->and(retainedPolicyIds())->toBe([$kept]);
+});
+
 it('reports an unfinished log cap and resumes it on the next run', function (): void {
     config()->set('audit.prune.max_rows_per_run', 1);
     config()->set('audit.retention.keep_latest', 0);
@@ -152,16 +187,26 @@ it('reports an unfinished log cap and resumes it on the next run', function (): 
         ->and(retainedPolicyIds())->toBe([$kept]);
 });
 
-it('stops issuing deletes after a slow database operation and resumes on the next run', function (string $operation, int $deleted): void {
+it('guarantees one batch even when reads consume the time budget and then rotates to the next log', function (string $operation, int $delayOn): void {
     config()->set('audit.prune.max_seconds_per_run', 1);
     config()->set('audit.prune.chunk_size', 1);
     config()->set('audit.retention.keep_latest', 0);
-    retentionRow('projects', 510);
-    retentionRow('projects', 500);
+    $oldest = retentionRow('aaa-projects', 510);
+    $next = retentionRow('aaa-projects', 500);
+    $quiet = retentionRow('zzz-quiet', 900);
     $hasDelayed = false;
+    $matched = 0;
 
-    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use ($operation, &$hasDelayed): void {
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use ($operation, $delayOn, &$hasDelayed, &$matched): void {
         if ($hasDelayed || ! str_contains($query->sql, 'activity_log') || ! str_contains($query->sql, $operation)) {
+            return;
+        }
+
+        if ($operation === 'order by' && ! str_contains($query->sql, 'created_at')) {
+            return;
+        }
+
+        if (++$matched !== $delayOn) {
             return;
         }
 
@@ -171,23 +216,26 @@ it('stops issuing deletes after a slow database operation and resumes on the nex
 
     $result = Audit::prune();
     expect($hasDelayed)->toBeTrue()
-        ->and($result->generalRows)->toBe($deleted)
+        ->and($result->generalRows)->toBe(1)
         ->and($result->hasRemainingWork)->toBeTrue()
-        ->and(retainedPolicyIds())->toHaveCount(2 - $deleted);
+        ->and(retainedPolicyIds())->toBe([$next, $quiet])->not->toContain($oldest);
 
     $resumed = Audit::prune();
-    expect($resumed->generalRows)->toBe(2 - $deleted)
+    expect($resumed->generalRows)->toBe(2)
         ->and($resumed->hasRemainingWork)->toBeFalse()
         ->and(retainedPolicyIds())->toBe([]);
 })->with([
-    'log discovery' => ['select distinct', 0],
-    'candidate read' => ['order by', 0],
+    'log discovery' => ['select distinct', 1],
+    'candidate read' => ['order by', 1],
+    'later candidate read' => ['order by', 2],
     'delete' => ['delete from', 1],
 ]);
 
-it('defers cap counting when an age query uses the remaining time', function (): void {
+it('still gives a cap its first delete batch if an empty age query used the time budget', function (): void {
     config()->set('audit.prune.max_seconds_per_run', 1);
+    config()->set('audit.prune.chunk_size', 1);
     config()->set('audit.retention', ['keep_latest' => 0, 'max_age_days' => 600, 'max_rows' => 1]);
+    retentionRow('projects', 550);
     retentionRow('projects', 500);
     $kept = retentionRow('projects', 450);
     $hasDelayed = false;
@@ -205,8 +253,8 @@ it('defers cap counting when an age query uses the remaining time', function ():
     });
 
     $result = Audit::prune();
-    expect($countQueries)->toBe(0)
-        ->and($result->generalRows)->toBe(0)
+    expect($countQueries)->toBe(1)
+        ->and($result->generalRows)->toBe(1)
         ->and($result->hasRemainingWork)->toBeTrue()
         ->and($result->unmetCaps)->toBe([]);
 

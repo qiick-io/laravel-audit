@@ -48,7 +48,7 @@ final readonly class RetentionPurgeService
 
     private const DEFAULT_KEEP_LATEST = 10000;
 
-    private const DEFAULT_MAX_ROWS_PER_RUN = 5000;
+    private const DEFAULT_MAX_ROWS_PER_RUN = 20000;
 
     private const DEFAULT_MAX_SECONDS_PER_RUN = 30;
 
@@ -57,6 +57,8 @@ final readonly class RetentionPurgeService
     private const PURGE_LOCK = 'qiick:audit:retention-purge';
 
     private const PURGE_LOCK_SECONDS = 86400;
+
+    private const FAIR_START_KEY = 'qiick:audit:retention-next-pass:';
 
     private const ARRAY_LOCK_PROBLEM = 'The array cache store holds locks only within one process.';
 
@@ -217,8 +219,7 @@ final readonly class RetentionPurgeService
     }
 
     /**
-     * Age expiry and log caps run first. The total cap then consumes the
-     * oldest eligible rows across the remaining logs.
+     * Age and cap passes take turns under the shared retention lock.
      */
     public function purge(int $minimumAgeInDays, ?string $onlyLogName = null, bool $isDryRun = false): RetentionPurgeResultData
     {
@@ -272,76 +273,152 @@ final readonly class RetentionPurgeService
     private function purgeRows(Builder $rows, string $dateFormat, int $minimumAgeInDays, ?string $onlyLogName, bool $isDryRun): RetentionPurgeResultData
     {
         $deadline = hrtime(true) + $this->maxSecondsPerRun * self::NANOSECONDS_PER_SECOND;
-        $now = Carbon::now('UTC');
-        $storedNow = $now->format($dateFormat);
-        $securityCutoff = $now->copy()->subDays($this->securityRetentionDays)->format($dateFormat);
-        /** @var list<string|null> $logNames */
-        $logNames = $onlyLogName === null ? (clone $rows)->distinct()->pluck('log_name')->all() : [$onlyLogName];
-
+        $passes = $this->retentionPasses($rows, $dateFormat, $minimumAgeInDays, $onlyLogName);
+        $passCount = count($passes);
+        $cursorKey = self::FAIR_START_KEY.hash('sha256', serialize([$rows->getConnection()->getDatabaseName(), $rows->from, $onlyLogName]));
+        $start = $isDryRun ? 0 : $this->startingPass($cursorKey, $passCount);
+        $next = $start;
+        $queue = array_merge(array_keys(array_slice($passes, $start, preserve_keys: true)), array_keys(array_slice($passes, 0, $start, true)));
         $deleted = ['general' => 0, 'security' => 0];
-        $overBudget = [];
-        $remainingScopes = [];
-        $hasRemainingWork = false;
+        $unmetCaps = [];
+        $previewedScopes = [];
+        $pending = [];
+        $hasAttemptedBatch = false;
 
-        foreach ($logNames as $logName) {
-            if (hrtime(true) >= $deadline) {
-                $hasRemainingWork = true;
+        for ($position = 0; $position < count($queue); $position++) {
+            $index = $queue[$position];
+
+            if ($this->hasReachedDeadline($deadline, $hasAttemptedBatch)) {
+                $pending[$index] = true;
+                $next = $index;
 
                 break;
             }
 
+            $pass = $passes[$index];
+            $available = $this->maxRowsPerRun - array_sum($deleted);
+            $remainingPasses = count($queue) - $position;
+            $share = intdiv($available, $remainingPasses) + ($available % $remainingPasses === 0 ? 0 : 1);
+            $eligible = $this->withoutPreviewedRows($pass['eligible'], $rows, $previewedScopes);
+            $population = $this->withoutPreviewedRows($pass['population'], $rows, $previewedScopes);
+            $maxRows = $pass['maxRows'];
+            $readExcess = $maxRows === null ? null : fn (): int => $this->excessRows($population, $maxRows);
+            $capBudget = $readExcess === null ? null : $readExcess();
+            $outcome = $this->pruneCandidates($eligible, $deleted, $isDryRun, $deadline, $hasAttemptedBatch, $share, $capBudget, $readExcess);
+            $pending[$index] = $outcome['hasRemainingWork'];
+
+            if ($outcome['hasRemainingWork'] && $share < $available) {
+                // Reclaim spare capacity from passes that did not use their share.
+                $queue[] = $index;
+            }
+
+            if ($isDryRun && isset($outcome['last'])) {
+                // Earlier preview scopes already account for any overlap in this prefix.
+                $previewed = clone $pass['eligible'];
+                $this->through($previewed, $outcome['last']);
+                $previewedScopes[] = $previewed;
+            }
+
+            if ($maxRows !== null && ! $this->hasReachedDeadline($deadline, $hasAttemptedBatch)) {
+                $actual = $this->withoutPreviewedRows($pass['actual'], $rows, $previewedScopes);
+                $this->recordExcess($unmetCaps, $index, $pass['name'], $maxRows, $this->excessRows($actual, $maxRows));
+            }
+
+            if ($available > 0) {
+                $next = ($index + 1) % $passCount;
+            }
+        }
+
+        $hasRemainingWork = in_array(true, $pending, true);
+
+        if (! $isDryRun) {
+            if ($hasRemainingWork) {
+                // A pass that ran out of budget yields its first slot to a different pass.
+                Cache::put($cursorKey, $next === $start ? ($start + 1) % $passCount : $next);
+            } elseif ($start !== 0) {
+                Cache::forget($cursorKey);
+            }
+
+            foreach ($unmetCaps as $warning) {
+                event($warning);
+            }
+        }
+
+        return new RetentionPurgeResultData($deleted['general'], $deleted['security'], $hasRemainingWork, array_values($unmetCaps));
+    }
+
+    private function startingPass(string $key, int $passCount): int
+    {
+        $position = Cache::get($key, 0);
+
+        return is_int($position) && $position >= 0 && $position < $passCount ? $position : 0;
+    }
+
+    /**
+     * Age and cap passes get separate shares. A cap counts the population
+     * after projected age expiry so an incomplete age pass cannot cause it
+     * to delete additional rows that would otherwise stay within the cap.
+     *
+     * @return list<array{eligible: Builder, population: Builder, actual: Builder, maxRows: ?int, name: ?string}>
+     */
+    private function retentionPasses(Builder $rows, string $dateFormat, int $minimumAgeInDays, ?string $onlyLogName): array
+    {
+        $now = Carbon::now('UTC');
+        $storedNow = $now->format($dateFormat);
+        $securityCutoff = $now->copy()->subDays($this->securityRetentionDays)->format($dateFormat);
+        /** @var list<string|null> $logNames */
+        $logNames = $onlyLogName === null ? (clone $rows)->distinct()->orderBy('log_name')->pluck('log_name')->all() : [$onlyLogName];
+        $passes = [];
+        $expiryScopes = [];
+        $capScopes = [];
+
+        foreach ($logNames as $logName) {
             $policy = $this->policyFor($logName);
             $storedFloor = $now->copy()->subDays(max($minimumAgeInDays, $policy->minimumAgeDays))->format($dateFormat);
             $ageCutoff = $now->copy()->subDays(max($minimumAgeInDays, $policy->maxAgeDays))->format($dateFormat);
             $log = (clone $rows)->where('log_name', $logName);
             $eligible = $this->eligibleRows($log, $policy->keepLatest, $storedNow, $storedFloor, $securityCutoff);
+            $expiry = (clone $eligible)->where('created_at', '<', $ageCutoff);
+            $cap = $eligible->where('created_at', '>=', $ageCutoff);
 
-            $age = $this->pruneCandidates((clone $eligible)->where('created_at', '<', $ageCutoff), $deleted, $isDryRun, $deadline);
-
-            if ($age['hasRemainingWork']) {
-                $hasRemainingWork = true;
-
-                break;
-            }
-
-            // This range avoids counting or processing the age candidates again
-            // during a dry run, when all the previewed rows still exist.
-            $eligible->where('created_at', '>=', $ageCutoff);
+            $passes[] = ['eligible' => $expiry, 'population' => $log, 'actual' => $log, 'maxRows' => null, 'name' => $logName];
 
             if ($policy->maxRows !== null) {
-                $cap = $this->pruneToCap($eligible, $log, $deleted, $isDryRun, $policy->maxRows, $age['count'], $deadline);
-                $this->recordExcess($overBudget, $logName, $policy->maxRows, $cap['excess']);
-
-                if ($cap['hasRemainingWork']) {
-                    $hasRemainingWork = true;
-
-                    break;
-                }
+                $population = (clone $log)->whereNotIn('id', (clone $expiry)->select('id'));
+                $passes[] = ['eligible' => $cap, 'population' => $population, 'actual' => $log, 'maxRows' => $policy->maxRows, 'name' => $logName];
             }
 
-            $remainingScopes[] = $eligible;
+            $expiryScopes[] = $expiry;
+            $capScopes[] = $cap;
         }
 
-        // A named Spatie clean cannot enforce a table cap fairly without
-        // deleting in logs outside the caller's scope.
-        if (! $hasRemainingWork && $onlyLogName === null && $this->maxRows !== null && $remainingScopes !== []) {
-            $totalCandidates = (clone $rows)->where(function (Builder $scopes) use ($remainingScopes): void {
-                foreach ($remainingScopes as $scope) {
-                    $scopes->addNestedWhereQuery($scope, 'or');
-                }
-            });
-            $cap = $this->pruneToCap($totalCandidates, $rows, $deleted, $isDryRun, $this->maxRows, array_sum($deleted), $deadline);
-            $this->recordExcess($overBudget, null, $this->maxRows, $cap['excess']);
-            $hasRemainingWork = $cap['hasRemainingWork'];
+        if ($onlyLogName === null && $this->maxRows !== null && $capScopes !== []) {
+            $population = $this->withoutPreviewedRows($rows, $rows, $expiryScopes);
+            $passes[] = ['eligible' => $this->combineScopes($rows, $capScopes), 'population' => $population, 'actual' => $rows, 'maxRows' => $this->maxRows, 'name' => null];
         }
 
-        if (! $isDryRun) {
-            foreach ($overBudget as $warning) {
-                event($warning);
+        return $passes;
+    }
+
+    /** @param list<Builder> $scopes */
+    private function combineScopes(Builder $rows, array $scopes): Builder
+    {
+        return (clone $rows)->where(function (Builder $groups) use ($scopes): void {
+            foreach ($scopes as $scope) {
+                $groups->addNestedWhereQuery($scope, 'or');
             }
-        }
+        });
+    }
 
-        return new RetentionPurgeResultData($deleted['general'], $deleted['security'], $hasRemainingWork, $overBudget);
+    /** @param list<Builder> $previewed */
+    private function withoutPreviewedRows(Builder $scope, Builder $rows, array $previewed): Builder
+    {
+        return $previewed === [] ? $scope : (clone $scope)->whereNotIn('id', $this->combineScopes($rows, $previewed)->select('id'));
+    }
+
+    private function hasReachedDeadline(int|float $deadline, bool $hasAttemptedBatch): bool
+    {
+        return $hasAttemptedBatch && hrtime(true) >= $deadline;
     }
 
     private function eligibleRows(Builder $log, int $keepLatest, string $now, string $floor, string $securityFloor): Builder
@@ -370,22 +447,20 @@ final readonly class RetentionPurgeService
     }
 
     /**
-     * Select small batches from the writer and reapply every guard in the
-     * DELETE. Advance over selected ids even if a concurrent operation changed
-     * them. A repeatable-read snapshot may otherwise return them forever.
+     * Reapply the eligibility guards in the DELETE. A candidate that changed
+     * concurrently still advances the cursor so a snapshot cannot loop on it.
      *
      * @param  array{general: int, security: int}  $totals
-     * @param  (Closure(): int)|null  $refreshBudget
-     * @return array{count: int, last: Candidate|null, hasRemainingWork: bool}
+     * @param  (Closure(): int)|null  $refreshCap
+     * @return array{hasRemainingWork: bool, last?: Candidate|null}
      */
-    private function pruneCandidates(Builder $eligible, array &$totals, bool $isDryRun, int|float $deadline, ?int $capBudget = null, ?Closure $refreshBudget = null): array
+    private function pruneCandidates(Builder $eligible, array &$totals, bool $isDryRun, int|float $deadline, bool &$hasAttemptedBatch, int $share, ?int $capBudget, ?Closure $refreshCap): array
     {
-        $count = 0;
         $last = null;
 
         while ($capBudget !== 0) {
-            if (hrtime(true) >= $deadline) {
-                return ['count' => $count, 'last' => $last, 'hasRemainingWork' => true];
+            if ($this->hasReachedDeadline($deadline, $hasAttemptedBatch)) {
+                return ['hasRemainingWork' => true];
             }
 
             $query = clone $eligible;
@@ -394,11 +469,10 @@ final readonly class RetentionPurgeService
                 $this->after($query, $last);
             }
 
-            $remaining = $this->maxRowsPerRun - array_sum($totals);
-            $limit = min($this->chunkSize, $remaining, $capBudget ?? $remaining);
+            $limit = min($this->chunkSize, $share, $capBudget ?? $share);
 
             if ($limit === 0) {
-                return ['count' => $count, 'last' => $last, 'hasRemainingWork' => $query->exists()];
+                return ['hasRemainingWork' => $query->exists(), 'last' => $last];
             }
 
             /** @var list<Candidate> $candidates */
@@ -406,6 +480,10 @@ final readonly class RetentionPurgeService
 
             if ($candidates === []) {
                 break;
+            }
+
+            if ($this->hasReachedDeadline($deadline, $hasAttemptedBatch)) {
+                return ['hasRemainingWork' => true];
             }
 
             $last = end($candidates);
@@ -418,29 +496,26 @@ final readonly class RetentionPurgeService
             $deletedInBatch = 0;
 
             foreach ($ids as $kind => $group) {
-                if (hrtime(true) >= $deadline) {
-                    return ['count' => $count + $deletedInBatch, 'last' => $last, 'hasRemainingWork' => true];
-                }
-
                 $removed = $isDryRun ? count($group) : (clone $eligible)->whereIn('id', $group)->delete();
                 $totals[$kind] += $removed;
                 $deletedInBatch += $removed;
             }
 
-            $count += $deletedInBatch;
+            $hasAttemptedBatch = true;
+            $share -= $deletedInBatch;
 
-            if ($refreshBudget !== null && $deletedInBatch !== count($candidates)) {
-                if (hrtime(true) >= $deadline) {
-                    return ['count' => $count, 'last' => $last, 'hasRemainingWork' => true];
+            if ($refreshCap !== null && $deletedInBatch !== count($candidates)) {
+                if ($this->hasReachedDeadline($deadline, $hasAttemptedBatch)) {
+                    return ['hasRemainingWork' => true];
                 }
 
-                $capBudget = $refreshBudget();
+                $capBudget = $refreshCap();
             } elseif ($capBudget !== null) {
-                $capBudget -= count($candidates);
+                $capBudget -= $deletedInBatch;
             }
         }
 
-        return ['count' => $count, 'last' => $last, 'hasRemainingWork' => false];
+        return ['hasRemainingWork' => false, 'last' => $last];
     }
 
     /** @param Candidate $cursor */
@@ -450,46 +525,25 @@ final readonly class RetentionPurgeService
             ->orWhere(fn (Builder $tie) => $tie->where('created_at', $cursor->created_at)->where('id', '>', $cursor->id)));
     }
 
-    private function excessRows(Builder $rows, int $maxRows, int $previewed): int
+    /** @param Candidate $cursor */
+    private function through(Builder $query, object $cursor): void
     {
-        return max(0, $rows->count() - $previewed - $maxRows);
+        $query->where(fn (Builder $through) => $through->where('created_at', '<', $cursor->created_at)
+            ->orWhere(fn (Builder $tie) => $tie->where('created_at', $cursor->created_at)->where('id', '<=', $cursor->id)));
     }
 
-    /**
-     * Recount after a concurrent delete or hold so the cap can use the next
-     * eligible rows. During a preview, carry the selected prefix into any
-     * later cap because those selected rows are still present in storage.
-     *
-     * @param  array{general: int, security: int}  $totals
-     * @return array{excess: ?int, hasRemainingWork: bool}
-     */
-    private function pruneToCap(Builder $eligible, Builder $population, array &$totals, bool $isDryRun, int $maxRows, int $priorCount, int|float $deadline): array
+    private function excessRows(Builder $rows, int $maxRows): int
     {
-        if (hrtime(true) >= $deadline) {
-            return ['excess' => null, 'hasRemainingWork' => true];
-        }
-
-        $previewed = $isDryRun ? $priorCount : 0;
-        $readExcess = fn (): int => $this->excessRows($population, $maxRows, $previewed);
-        $capped = $this->pruneCandidates($eligible, $totals, $isDryRun, $deadline, $readExcess(), $readExcess);
-
-        if ($isDryRun && $capped['last'] !== null) {
-            $this->after($eligible, $capped['last']);
-        }
-
-        return [
-            'excess' => hrtime(true) >= $deadline
-                ? null
-                : $this->excessRows($population, $maxRows, $isDryRun ? $previewed + $capped['count'] : 0),
-            'hasRemainingWork' => $capped['hasRemainingWork'],
-        ];
+        return max(0, $rows->count() - $maxRows);
     }
 
-    /** @param CapReport $warnings */
-    private function recordExcess(array &$warnings, ?string $name, int $maxRows, ?int $excess): void
+    /** @param array<int, RetentionCapExceededEvent> $warnings */
+    private function recordExcess(array &$warnings, int $index, ?string $name, int $maxRows, int $excess): void
     {
-        if ($excess !== null && $excess !== 0) {
-            $warnings[] = new RetentionCapExceededEvent($name, $maxRows, $excess);
+        if ($excess !== 0) {
+            $warnings[$index] = new RetentionCapExceededEvent($name, $maxRows, $excess);
+        } else {
+            unset($warnings[$index]);
         }
     }
 

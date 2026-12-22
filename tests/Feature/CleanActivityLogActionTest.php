@@ -6,6 +6,7 @@ use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Qiick\Audit\Actions\CleanActivityLogAction;
+use Qiick\Audit\Console\Commands\CleanActivityLogCommand;
 use Spatie\Activitylog\Actions\CleanActivityLogAction as SpatieCleanActivityLogAction;
 
 /*
@@ -43,6 +44,38 @@ function rowsLeft(): array
 it('is the configured clean action', function (): void {
     expect(config('activitylog.actions.clean_log'))->toBe(CleanActivityLogAction::class)
         ->and(new CleanActivityLogAction)->toBeInstanceOf(SpatieCleanActivityLogAction::class);
+});
+
+it('keeps the action count and reports budget exhaustion from the command', function (): void {
+    config()->set('audit.prune.max_rows_per_run', 1);
+    insertCleanRow('projects', 500);
+    insertCleanRow('projects', 450);
+
+    $this->artisan('activitylog:clean', ['log' => 'projects', '--force' => true])
+        ->expectsOutputToContain('Deleted 1 record(s) from the activity log.')
+        ->expectsOutputToContain('Eligible work may remain for the next run.')
+        ->assertSuccessful();
+
+    expect(app(CleanActivityLogAction::class)->execute(365, 'projects'))->toBe(1)
+        ->and(rowsLeft())->toBe([]);
+});
+
+it('rejects invalid Spatie clean ages', function (string $days): void {
+    $kept = insertCleanRow('projects', 500);
+
+    $this->artisan('activitylog:clean', ['--days' => $days, '--force' => true])
+        ->expectsOutput('The days option must be a positive integer.')
+        ->assertFailed();
+
+    expect(rowsLeft())->toBe([$kept]);
+})->with(['invalid', '0']);
+
+it('honours the Spatie clean production confirmation', function (): void {
+    $kept = insertCleanRow('projects', 500);
+    $command = Mockery::mock(CleanActivityLogCommand::class)->makePartial();
+    $command->shouldReceive('confirmToProceed')->once()->andReturnFalse();
+
+    expect($command->handle())->toBe(1)->and(rowsLeft())->toBe([$kept]);
 });
 
 it('never deletes rows younger than their floor, even with --days=1', function (): void {

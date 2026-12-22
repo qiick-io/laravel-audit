@@ -7,6 +7,7 @@ namespace Qiick\Audit\Tests\Support;
 use Illuminate\Foundation\Application;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Process;
+use Illuminate\Support\Str;
 use Orchestra\Testbench\TestCase;
 use Qiick\Audit\Laravel\AuditServiceProvider;
 use Spatie\Activitylog\ActivitylogServiceProvider;
@@ -46,8 +47,9 @@ abstract class PackageTestCase extends TestCase
         $app['config']->set('app.key', 'base64:'.base64_encode(random_bytes(32)));
         $app['config']->set('app.timezone', 'UTC');
 
-        // Use a real lock store without sharing locks between parallel test workers.
-        $cachePath = $app->storagePath('framework/cache/test-'.getmypid());
+        // Isolate both locks and the retention rotation cursor per application.
+        $cachePath = $app->storagePath('framework/cache/test-'.Str::uuid());
+        $this->beforeApplicationDestroyed(fn () => $app['files']->deleteDirectory($cachePath));
         $app['config']->set('cache.default', 'file');
         $app['config']->set('cache.stores.file', [
             'driver' => 'file',

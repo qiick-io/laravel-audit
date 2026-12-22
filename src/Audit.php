@@ -7,9 +7,11 @@ namespace Qiick\Audit;
 use Closure;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
+use Qiick\Audit\Data\AuditReadinessData;
 use Qiick\Audit\Data\RetentionPolicyData;
 use Qiick\Audit\Data\RetentionPurgeResultData;
 use Qiick\Audit\Models\Activity;
+use Qiick\Audit\Services\AuditReadinessService;
 use Qiick\Audit\Services\RetentionPurgeService;
 
 /**
@@ -31,6 +33,12 @@ final class Audit
         $purger = RetentionPurgeService::fromConfig(config());
 
         return $purger->purge($purger->retentionDays, isDryRun: $isDryRun);
+    }
+
+    /** Check settings-page readiness without scanning stored hashes. */
+    public static function readiness(): AuditReadinessData
+    {
+        return app(AuditReadinessService::class)->check(config(), isQuick: true);
     }
 
     /**
