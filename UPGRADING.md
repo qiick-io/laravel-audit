@@ -3,7 +3,7 @@
 This guide covers the pre-release sequence and the transition to the first
 release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
-## Unreleased
+## From 1.0.0-rc.5 to 1.0.0-rc.6
 
 The retention policy adds no migration. Existing published configs inherit
 `audit.retention.keep_latest = 10000` and have no row caps by default.
@@ -19,6 +19,11 @@ one process. Set `cache.default` to a shared lock store, such as
 `CACHE_STORE=database` with the cache lock table migrated or
 `CACHE_STORE=redis` on a shared Redis backend. Use the same backend and
 cache prefix on every host that can run a purge.
+
+While a live purge holds the lock, a second live `audit:prune` or
+`activitylog:clean` run fails before reading the audit table. A capped live
+purge throws a `LogicException` if the audit database connection is already
+in a transaction.
 
 In product tests, `CACHE_STORE=array` causes every live purge and
 `audit:check` to fail. Set `CACHE_STORE=file` in the test environment or set

@@ -101,7 +101,7 @@ it('rejects wrapped unsafe locks in the deploy check and before a live purge', f
     'custom store returning a no-op lock' => [fn () => useRetentionCacheReturningLockFrom('null'), 'does not hold locks'],
 ]);
 
-it('allows supported wrappers and only acquires the lock for a live purge', function (): void {
+it('allows supported wrappers and checks independently of a held purge lock', function (): void {
     useRetentionCacheFailover(['file']);
     useWrappedRetentionCache(fn () => Cache::memo('audit-failover'));
     $expired = insertConcurrencyRow('projects', 500);

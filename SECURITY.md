@@ -5,7 +5,7 @@
 | Version | Security fixes | Supported until |
 | --- | --- | --- |
 | `1.x` (from `1.0.0`) | Yes, as a patch release | Set at the `1.0.0` release |
-| Latest `1.0.0-rc.*` (now `1.0.0-rc.5`) | Fixed in the next release candidate or in `1.0.0` (not a supported line) | none |
+| Latest `1.0.0-rc.*` (now `1.0.0-rc.6`) | Fixed in the next release candidate or in `1.0.0` (not a supported line) | none |
 | `0.1.0-beta.*`, untagged `develop` | No: upgrade to the latest release candidate | ended |
 
 The first supported line is `1.x`. Its end date (`YYYY-MM-DD`) is set when
