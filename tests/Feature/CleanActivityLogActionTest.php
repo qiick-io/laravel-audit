@@ -19,6 +19,7 @@ uses(DatabaseMigrations::class);
 
 beforeEach(function (): void {
     $this->travelTo(now('UTC')->setDate(2026, 11, 24)->setTime(12, 0));
+    config()->set('audit.retention.keep_latest', 0);
 });
 
 function insertCleanRow(?string $logName, int $ageInDays): int
@@ -103,7 +104,7 @@ it('deletes nothing when the retention config is invalid', function (): void {
     $row = insertCleanRow('auth', 400);
 
     expect(fn () => app(CleanActivityLogAction::class)->execute(1))
-        ->toThrow(InvalidArgumentException::class, 'audit.security_retention_days must not be shorter than audit.retention_days.')
+        ->toThrow(InvalidArgumentException::class, 'audit.security_retention_days must be an integer between 730 and 365000 days.')
         ->and(rowsLeft())->toBe([$row]);
 });
 

@@ -7,27 +7,31 @@ namespace Qiick\Audit\Console\Commands;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 use InvalidArgumentException;
 use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Services\ActivityHashService;
 use Qiick\Audit\Services\AuditConfigService;
 use Qiick\Audit\Services\RetentionPurgeService;
+use RuntimeException;
+use Throwable;
 
 /**
  * The deploy check (fleet convention F2). The boot checks already stop a
  * misconfigured model or production switch; this command covers what
  * only fails later: the activity_log table as it really is, and the signing
- * material the chain needs. It also checks the configured retention floors
- * and purge time. The table check covers columns the package writes, purges, erases or
- * chains by under the configured morph names, their widths, the indexes the
- * package queries by, and the format of every stored hash (first logged
- * write, first prune, first audit:verify).
+ * material the chain needs. It also checks the configured retention floors,
+ * purge time and lock store. The table check covers the columns the package
+ * writes, purges, erases or chains by under the configured morph names, their
+ * widths, the indexes the package queries by, and every stored hash format.
  *
  * @internal The command name `audit:check` is the public surface, not the class.
  */
 final class CheckAuditCommand extends Command
 {
     private const string BETA_SCHEMA_FIX = 'For a disposable beta database, run php artisan migrate:fresh --seed. See UPGRADING.md#from-010-beta2-to-100-rc1.';
+
+    private const LOCK_PROBE_SECONDS = 10;
 
     protected $signature = 'audit:check';
 
@@ -44,6 +48,24 @@ final class CheckAuditCommand extends Command
             $causerIdColumn = Activity::idColumn('causer_id');
         } catch (InvalidArgumentException $invalidConfiguration) {
             $this->error($invalidConfiguration->getMessage());
+
+            return self::FAILURE;
+        }
+
+        try {
+            // Give each check its own key so it can run alongside a purge or another deploy check.
+            $lock = RetentionPurgeService::retentionLock('qiick:audit:retention-check:'.Str::uuid(), self::LOCK_PROBE_SECONDS);
+
+            if (! $lock->get() || ! $lock->release()) {
+                throw new RuntimeException('Could not acquire and release the audit retention lock probe.');
+            }
+        } catch (Throwable $lockFailure) {
+            if ($lockFailure instanceof InvalidArgumentException) {
+                $this->error($lockFailure->getMessage());
+            } else {
+                report($lockFailure);
+                $this->error('The audit retention lock store is not ready. Check the backend connection and cache.default (usually CACHE_STORE).');
+            }
 
             return self::FAILURE;
         }

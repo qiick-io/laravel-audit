@@ -112,7 +112,7 @@ it('rejects invalid audit configuration in every environment', function (string 
 
     expect(fn () => bootChecks()->assert())->toThrow(InvalidArgumentException::class, $message);
 })->with([
-    ['audit.retention_days', '365', 'audit.retention_days must be a positive number of days.'],
+    ['audit.retention_days', '365', 'audit.retention_days must be an integer between 1 and 365000 days.'],
     ['audit.chain.keyed', 'true', 'audit.chain.keyed must be true or false.'],
     ['audit.user_agent_max_length', '512', 'audit.user_agent_max_length must be a positive integer.'],
     ['audit.user_agent_max_length', 0, 'audit.user_agent_max_length must be a positive integer.'],

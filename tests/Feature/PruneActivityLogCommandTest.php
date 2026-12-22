@@ -20,6 +20,7 @@ uses(DatabaseMigrations::class);
 
 beforeEach(function (): void {
     $this->travelTo(now('UTC')->setDate(2026, 11, 24)->setTime(12, 0));
+    config()->set('audit.retention.keep_latest', 0);
 });
 
 function insertActivityRow(?string $logName, int $ageInDays, int $extraSeconds = 0): int
@@ -98,17 +99,18 @@ it('keeps a security log written in another case or with spaces (review)', funct
 
 it('reads the floors and the security log name from the config', function (): void {
     config()->set('audit.retention_days', 30);
-    config()->set('audit.security_retention_days', 90);
+    config()->set('audit.security_retention_days', 800);
     config()->set('audit.security_log_names', ['Security']);
     $default31 = insertActivityRow('default', 31);
     $default29 = insertActivityRow('default', 29);
-    $security89 = insertActivityRow('security', 89);
-    $security91 = insertActivityRow('security', 91);
+    $securityWithinFloor = insertActivityRow('security', 799);
+    $securityPastFloor = insertActivityRow('security', 801);
     $auth31 = insertActivityRow('auth', 31);
 
     $this->artisan('audit:prune')->assertSuccessful();
 
-    expect(remainingActivityIds())->toBe([$default29, $security89]);
+    expect(remainingActivityIds())->toBe([$default29, $securityWithinFloor])
+        ->and(remainingActivityIds())->not->toContain($default31, $securityPastFloor, $auth31);
 });
 
 it('deletes in chunks and reports both passes', function (): void {
@@ -125,7 +127,7 @@ it('deletes in chunks and reports both passes', function (): void {
     $kept = insertActivityRow('auth', 400);
 
     $this->artisan('audit:prune')
-        ->expectsOutput('Purged 5 rows older than 365 days and 3 security log rows (auth, security, access, api-keys) older than 730 days.')
+        ->expectsOutput('Purged 5 general rows and 3 security rows.')
         ->assertSuccessful();
 
     expect(remainingActivityIds())->toBe([$kept]);
@@ -135,22 +137,24 @@ it('deletes nothing when nothing is old', function (): void {
     $kept = insertActivityRow('default', 1);
 
     $this->artisan('audit:prune')
-        ->expectsOutput('Purged 0 rows older than 365 days and 0 security log rows (auth, security, access, api-keys) older than 730 days.')
+        ->expectsOutput('Purged 0 general rows and 0 security rows.')
         ->assertSuccessful();
 
     expect(remainingActivityIds())->toBe([$kept]);
 });
 
 it('previews both purge passes with --dry-run without deleting evidence', function (): void {
+    config()->set('audit.prune.chunk_size', 1);
     $oldDefault = insertActivityRow('default', 400);
+    $oldDefaultTie = insertActivityRow('default', 400);
     $oldAuth = insertActivityRow('auth', 800);
     $kept = insertActivityRow('default', 1);
 
     $this->artisan('audit:prune', ['--dry-run' => true])
-        ->expectsOutput('Would purge 1 rows older than 365 days and 1 security log rows (auth, security, access, api-keys) older than 730 days.')
+        ->expectsOutput('Would purge 2 general rows and 1 security rows.')
         ->assertSuccessful();
 
-    expect(remainingActivityIds())->toBe([$oldDefault, $oldAuth, $kept]);
+    expect(remainingActivityIds())->toBe([$oldDefault, $oldDefaultTie, $oldAuth, $kept]);
 });
 
 it('refuses retention settings that would purge early or never', function (string $key, mixed $value, string $message): void {
@@ -161,10 +165,10 @@ it('refuses retention settings that would purge early or never', function (strin
 
     expect(remainingActivityIds())->toBe([$row]);
 })->with([
-    ['audit.retention_days', 0, 'audit.retention_days must be a positive number of days.'],
-    ['audit.retention_days', '365', 'audit.retention_days must be a positive number of days.'],
-    ['audit.security_retention_days', -1, 'audit.security_retention_days must be a positive number of days.'],
-    ['audit.security_retention_days', 300, 'audit.security_retention_days must not be shorter than audit.retention_days.'],
+    ['audit.retention_days', 0, 'audit.retention_days must be an integer between 1 and 365000 days.'],
+    ['audit.retention_days', '365', 'audit.retention_days must be an integer between 1 and 365000 days.'],
+    ['audit.security_retention_days', -1, 'audit.security_retention_days must be an integer between 730 and 365000 days.'],
+    ['audit.security_retention_days', 300, 'audit.security_retention_days must be an integer between 730 and 365000 days.'],
     ['audit.security_log_names', [], 'audit.security_log_names must be a non-empty list of log names.'],
     ['audit.security_log_names', ['auth', ''], 'audit.security_log_names must be a non-empty list of log names.'],
     ['audit.security_log_names', ['auth', 7], 'audit.security_log_names must be a non-empty list of log names.'],
@@ -174,10 +178,10 @@ it('refuses retention settings that would purge early or never', function (strin
 ]);
 
 it('accepts equal floors and the smallest values', function (): void {
-    config()->set('audit.retention_days', 1);
-    config()->set('audit.security_retention_days', 1);
+    config()->set('audit.retention_days', 730);
+    config()->set('audit.security_retention_days', 730);
     config()->set('audit.prune.chunk_size', 1);
-    $old = insertActivityRow('auth', 2);
+    insertActivityRow('auth', 731);
 
     $this->artisan('audit:prune')->assertSuccessful();
 

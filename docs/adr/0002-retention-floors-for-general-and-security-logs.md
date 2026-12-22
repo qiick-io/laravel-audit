@@ -10,20 +10,39 @@ Accepted
 
 ## Context
 
-A single retention timer either deletes security evidence too early or keeps ordinary activity too long.
+A single retention timer either deletes security evidence too early or keeps
+ordinary activity too long. Age alone also removes the history of quiet
+installations and gives busy installations no row budget.
 
 ## Decision
 
-Default retention is 365 days for general activity and 730 days for security log names (including `auth`). Prune runs separate passes so the floors cannot be conflated. Products may raise floors; they must not silently lower security retention below the package default without an explicit configuration choice.
+Default retention is 365 days for general activity and 730 days for security
+log names (including `auth`). Products can explicitly change the general
+floor. The security floor can only increase from the package default and
+must be at least the general floor.
+
+Each log can set a longer age limit, a newest-row allowance (10,000 by
+default), and a row cap. A table-wide row cap is also available. The prune
+applies age expiry, then per-log caps, then the table cap. Caps remove the
+oldest eligible rows. Floors, newest rows, active legal holds and persisted
+erasure proof take precedence. Deletions stay in the window where the
+current chain verifier can recognise a retention gap.
 
 ## Alternatives considered
 
 - One retention for every log name: rejected; security investigations need a longer floor.
-- Unlimited retention: rejected; personal data in logs needs a bound.
+- Age-only retention: rejected as the only policy because quiet and busy
+  installations need different controls.
+- Hard row limits: rejected because the oldest row may be evidence still
+  within a retention floor or on legal hold.
 
 ## Consequences
 
-Scheduled prune is on by default. Legal holds use `retain_until` to lengthen retention per row without rewriting the floors.
+Scheduled prune is on by default. Quiet logs can retain a configured amount
+of history past their age limits. Legal holds use `retain_until` to lengthen
+retention per row. An unmet cap produces an event and command warning.
+Operators can preview policy changes. The existing indexes and chain
+verification mechanism support the policy without a migration.
 
 ## Links
 

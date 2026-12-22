@@ -3,10 +3,17 @@
 declare(strict_types=1);
 
 use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Contracts\Cache\Lock;
+use Illuminate\Contracts\Cache\LockProvider;
+use Illuminate\Contracts\Cache\Store;
+use Illuminate\Contracts\Redis\Factory as RedisFactory;
+use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Qiick\Audit\Exceptions\AuditWriteException;
@@ -26,11 +33,94 @@ it('passes on a migrated app with the package defaults', function (): void {
         ->assertExitCode(0);
 });
 
-it('fails when the security floor is shorter than the general one', function (): void {
-    config()->set('audit.security_retention_days', 30);
+it('rejects a cache store without shared retention locks', function (string $driver, string $reason): void {
+    config()->set('cache.default', 'audit-test-store');
+    config()->set('cache.stores.audit-test-store', ['driver' => $driver]);
 
     $this->artisan('audit:check')
-        ->expectsOutput('audit.security_retention_days must not be shorter than audit.retention_days.')
+        ->expectsOutputToContain("{$reason}. Set cache.default")
+        ->assertFailed();
+})->with([
+    'null' => ['null', 'does not hold locks'],
+    'array' => ['array', 'only within one process'],
+    'no lock method' => ['apc', 'does not provide a lock() method'],
+]);
+
+it('reports an unreachable retention lock backend', function (): void {
+    Exceptions::fake();
+    config()->set('cache.default', 'audit-test-redis');
+    config()->set('cache.stores.audit-test-redis', [
+        'driver' => 'redis',
+        'connection' => 'audit-test-locks',
+    ]);
+    $failure = new RuntimeException('Simulated Redis connection failure.');
+    $redis = Mockery::mock(RedisFactory::class);
+    $redis->shouldReceive('connection')->once()->with('audit-test-locks')
+        ->andThrow($failure);
+    $this->app->instance('redis', $redis);
+
+    $this->artisan('audit:check')
+        ->expectsOutput('The audit retention lock store is not ready. Check the backend connection and cache.default (usually CACHE_STORE).')
+        ->doesntExpectOutputToContain('Simulated Redis connection failure.')
+        ->assertFailed();
+
+    Exceptions::assertReported(fn (RuntimeException $reported): bool => $reported === $failure);
+});
+
+it('requires the database cache lock table and releases the check lock', function (): void {
+    Exceptions::fake();
+    config()->set('cache.default', 'audit-test-database');
+    config()->set('cache.stores.audit-test-database', [
+        'driver' => 'database',
+        'table' => 'audit_test_cache',
+        'lock_table' => 'audit_test_cache_locks',
+        'lock_lottery' => [0, 100],
+    ]);
+
+    $this->artisan('audit:check')
+        ->expectsOutputToContain('The audit retention lock store is not ready.')
+        ->assertFailed();
+
+    Exceptions::assertReported(fn (QueryException $failure): bool => str_contains($failure->getSql(), 'audit_test_cache_locks'));
+
+    Schema::create('audit_test_cache_locks', function (Blueprint $table): void {
+        $table->string('key')->primary();
+        $table->string('owner');
+        $table->integer('expiration');
+    });
+
+    try {
+        $this->artisan('audit:check')->assertSuccessful();
+        $this->assertDatabaseCount('audit_test_cache_locks', 0);
+    } finally {
+        Schema::drop('audit_test_cache_locks');
+    }
+});
+
+it('fails when the retention lock probe cannot acquire or release its lock', function (bool $isAcquired): void {
+    Exceptions::fake();
+    $lock = Mockery::mock(Lock::class);
+    $lock->shouldReceive('get')->once()->andReturn($isAcquired);
+    $lock->shouldReceive('release')->times($isAcquired ? 1 : 0)->andReturnFalse();
+    $store = Mockery::mock(Store::class, LockProvider::class);
+    $store->shouldReceive('lock')->once()->with(Mockery::type('string'), 10)->andReturn($lock);
+    Cache::extend('audit-test-lock-probe', fn () => Cache::repository($store));
+    config()->set('cache.stores.audit-test-lock-probe', ['driver' => 'audit-test-lock-probe']);
+    config()->set('cache.default', 'audit-test-lock-probe');
+
+    $this->artisan('audit:check')
+        ->expectsOutputToContain('The audit retention lock store is not ready.')
+        ->assertFailed();
+})->with([
+    'cannot acquire' => false,
+    'cannot release' => true,
+]);
+
+it('fails when the security floor is shorter than the general one', function (): void {
+    config()->set('audit.retention_days', 800);
+
+    $this->artisan('audit:check')
+        ->expectsOutput('audit.security_retention_days must be an integer between 800 and 365000 days.')
         ->assertExitCode(1);
 });
 
