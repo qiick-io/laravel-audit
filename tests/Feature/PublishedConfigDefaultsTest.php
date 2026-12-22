@@ -88,6 +88,16 @@ final class PublishedConfigDefaultsTest extends PackageTestCase
         $this->refreshApplication();
     }
 
+    public function test_an_empty_morph_column_stops_laravel_boot(): void
+    {
+        $this->publishedColumns = ['subject_id' => ''];
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('audit.columns.subject_id must name a column.');
+
+        $this->refreshApplication();
+    }
+
     public function test_an_explicit_false_is_kept(): void
     {
         $this->publishedPurge = ['schedule' => false];

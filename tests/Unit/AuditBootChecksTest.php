@@ -119,3 +119,61 @@ it('rejects invalid audit configuration in every environment', function (string 
     ['audit.sensitive_attributes', 'password', 'audit.sensitive_attributes must be a list of attribute names.'],
     ['audit.sensitive_attributes', [42], 'audit.sensitive_attributes must be a list of attribute names.'],
 ]);
+
+it('rejects invalid erasure and morph configuration at boot', function (string $key, mixed $value, string $exceptionClass, string $message): void {
+    config()->set($key, $value);
+
+    expect(bootChecks()->assert(...))->toThrow($exceptionClass, $message);
+})->with([
+    'personal keys scalar' => ['audit.personal_keys', 'email', InvalidArgumentException::class, 'audit.personal_keys must be a list of property keys.'],
+    'personal keys map' => ['audit.personal_keys', ['address' => 'email'], InvalidArgumentException::class, 'audit.personal_keys must be a list of property keys.'],
+    'personal keys member' => ['audit.personal_keys', [42], InvalidArgumentException::class, 'audit.personal_keys must be a list of property keys.'],
+    'blank subject column' => ['audit.columns.subject_id', '', InvalidArgumentException::class, 'audit.columns.subject_id must name a column.'],
+    'missing causer column' => ['audit.columns.causer_id', null, InvalidArgumentException::class, 'audit.columns.causer_id must name a column.'],
+    'tombstone array' => ['audit.erasure_tombstone', ['bad-config'], LogicException::class, 'The audit erasure tombstone must be a string.'],
+    'blank tombstone' => ['audit.erasure_tombstone', ' ', InvalidArgumentException::class, 'audit.erasure_tombstone must not be empty.'],
+]);
+
+it('validates dedicated signing configuration at boot', function (mixed $current, mixed $previous, string $message): void {
+    config()->set('audit.chain.key', $current);
+    config()->set('audit.chain.previous_keys', $previous);
+
+    expect(bootChecks()->assert(...))->toThrow(InvalidArgumentException::class, $message);
+})->with([
+    'short key' => ['short', [], 'audit.chain.key must supply 32 key bytes.'],
+    'invalid base64' => ['base64:invalid!', [], 'audit.chain.key must supply 32 key bytes.'],
+    'previous keys scalar' => [str_repeat('k', 32), 'old-key', 'audit.chain.previous_keys must be a list of keys.'],
+    'previous keys map' => [str_repeat('k', 32), ['old' => str_repeat('o', 32)], 'audit.chain.previous_keys must be a list of keys.'],
+    'invalid previous key' => [str_repeat('k', 32), ['short'], 'audit.chain.previous_keys must supply 32 key bytes.'],
+]);
+
+it('rejects invalid Laravel key material selected for signing at boot', function (string $key, mixed $value, string $message): void {
+    config()->set($key, $value);
+
+    expect(bootChecks()->assert(...))->toThrow(InvalidArgumentException::class, $message);
+})->with([
+    'short app key' => ['app.key', 'short', 'app.key must supply 16 or 32 key bytes.'],
+    'invalid previous app key' => ['app.previous_keys', ['short'], 'app.previous_keys must supply 16 or 32 key bytes.'],
+]);
+
+it('allows initial Laravel key generation when the app key has not been configured', function (?string $appKey): void {
+    config()->set('app.key', $appKey);
+
+    bootChecks()->assert();
+
+    expect(true)->toBeTrue();
+})->with(['unset app key' => [null], 'empty app key' => ['']]);
+
+it('validates audit signing values at boot even when unused', function (bool $isKeyed, mixed $current, mixed $previous, string $message): void {
+    config()->set('audit.chain.keyed', $isKeyed);
+    config()->set('audit.chain.key', $current);
+    config()->set('audit.chain.previous_keys', $previous);
+
+    expect(bootChecks()->assert(...))->toThrow(InvalidArgumentException::class, $message);
+})->with([
+    'short dedicated key in unkeyed mode' => [false, 'short', [], 'audit.chain.key must supply 32 key bytes.'],
+    'blank dedicated key in unkeyed mode' => [false, '', [], 'audit.chain.key must supply 32 key bytes.'],
+    'previous keys scalar in unkeyed mode' => [false, null, 'old-key', 'audit.chain.previous_keys must be a list of keys.'],
+    'previous keys scalar with app key' => [true, null, 'old-key', 'audit.chain.previous_keys must be a list of keys.'],
+    'short previous key with app key' => [true, null, ['short'], 'audit.chain.previous_keys must supply 32 key bytes.'],
+]);

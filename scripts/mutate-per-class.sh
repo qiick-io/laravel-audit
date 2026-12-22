@@ -23,6 +23,7 @@ cd "$ROOT"
 # Concerns\HasActivityTrait (one-line delegations to listed classes).
 CLASSES=(
   'Qiick\Audit\Laravel\AuditBootChecks'
+  'Qiick\Audit\Services\AuditConfigService'
   'Qiick\Audit\Services\RetentionPurgeService'
   'Qiick\Audit\Actions\CleanActivityLogAction'
   'Qiick\Audit\Console\Commands\PruneActivityLogCommand'
