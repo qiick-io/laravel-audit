@@ -1,7 +1,6 @@
 <?php
 
 declare(strict_types=1);
-use Qiick\Audit\Services\RetentionPurgeService;
 
 /*
  * qiick/laravel-audit configuration.
@@ -62,7 +61,7 @@ return [
 
     'retention' => [
         // Keep this many newest activity rows per log, even past the age limit.
-        'keep_latest' => RetentionPurgeService::DEFAULT_KEEP_LATEST,
+        'keep_latest' => 10000,
 
         // Total row cap. Floors, legal holds, proofs and keep_latest take precedence.
         'max_rows' => null,

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Qiick\Audit\Console\Commands;
 
 use Illuminate\Console\Command;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use InvalidArgumentException;
 use Qiick\Audit\Services\RetentionPurgeService;
@@ -20,16 +21,16 @@ final class PruneActivityLogCommand extends Command
 
     public function handle(ConfigRepository $config): int
     {
+        $isDryRun = $this->option('dry-run') === true;
+
         try {
             $purger = RetentionPurgeService::fromConfig($config);
-        } catch (InvalidArgumentException $invalidConfiguration) {
-            $this->error($invalidConfiguration->getMessage());
+            $deletedRows = $purger->purge($purger->retentionDays, isDryRun: $isDryRun);
+        } catch (InvalidArgumentException|LockTimeoutException $failure) {
+            $this->error($failure->getMessage());
 
             return self::FAILURE;
         }
-
-        $isDryRun = $this->option('dry-run') === true;
-        $deletedRows = $purger->purge($purger->retentionDays, isDryRun: $isDryRun);
 
         $verb = $isDryRun ? 'Would purge' : 'Purged';
 

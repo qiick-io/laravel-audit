@@ -5,10 +5,13 @@ declare(strict_types=1);
 namespace Qiick\Audit\Services;
 
 use Closure;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 use InvalidArgumentException;
+use LogicException;
 use Qiick\Audit\Data\RetentionPolicyData;
 use Qiick\Audit\Events\RetentionCapExceededEvent;
 use Qiick\Audit\Models\Activity;
@@ -30,7 +33,11 @@ final readonly class RetentionPurgeService
     // Keep UTC DATETIME cutoffs portable and below the date library's overflow range.
     private const MAXIMUM_AGE_DAYS = 365000;
 
-    public const DEFAULT_KEEP_LATEST = 10000;
+    private const DEFAULT_KEEP_LATEST = 10000;
+
+    private const PURGE_LOCK = 'qiick:audit:retention-purge';
+
+    private const PURGE_LOCK_SECONDS = 86400;
 
     private function __construct(
         public int $retentionDays,
@@ -115,12 +122,54 @@ final readonly class RetentionPurgeService
         }
 
         $activity = Activity::newConfiguredModel();
-        $rows = $activity->getConnection()->table($activity->getTable())->useWritePdo();
+        $connection = $activity->getConnection();
+        $onlyLogName = $onlyLogName === null ? null : self::normaliseLogName($onlyLogName);
+        $purge = fn (): array => $this->purgeRows(
+            $connection->table($activity->getTable())->useWritePdo(),
+            $activity->getDateFormat(),
+            $minimumAgeInDays,
+            $onlyLogName,
+            $isDryRun,
+        );
+
+        if ($isDryRun) {
+            return $purge();
+        }
+
+        // A caller's transaction may already have taken a snapshot before
+        // another purge committed. The lock cannot make that count current.
+        if ($connection->transactionLevel() > 0 && $this->hasCapForScope($onlyLogName)) {
+            throw new LogicException('Run live audit pruning with a row cap outside an existing audit database transaction.');
+        }
+
+        $lock = Cache::lock(self::PURGE_LOCK, self::PURGE_LOCK_SECONDS);
+
+        if (! $lock->get()) {
+            throw new LockTimeoutException('An audit purge is already running. Retry after it completes.');
+        }
+
+        try {
+            return $purge();
+        } finally {
+            $lock->release();
+        }
+    }
+
+    private function hasCapForScope(?string $onlyLogName): bool
+    {
+        if ($onlyLogName !== null) {
+            return ($this->logPolicies[$onlyLogName]->maxRows ?? null) !== null;
+        }
+
+        return $this->maxRows !== null || array_any($this->logPolicies, fn (RetentionPolicyData $policy): bool => $policy->maxRows !== null);
+    }
+
+    /** @return array{general: int, security: int, over_budget?: CapReport} */
+    private function purgeRows(Builder $rows, string $dateFormat, int $minimumAgeInDays, ?string $onlyLogName, bool $isDryRun): array
+    {
         $now = Carbon::now('UTC');
-        $dateFormat = $activity->getDateFormat();
         $storedNow = $now->format($dateFormat);
         $securityCutoff = $now->copy()->subDays($this->securityRetentionDays)->format($dateFormat);
-        $onlyLogName = $onlyLogName === null ? null : self::normaliseLogName($onlyLogName);
         /** @var list<string|null> $logNames */
         $logNames = $onlyLogName === null ? (clone $rows)->distinct()->pluck('log_name')->all() : [$onlyLogName];
 

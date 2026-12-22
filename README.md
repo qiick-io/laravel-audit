@@ -476,10 +476,16 @@ Use `Qiick\Audit\Audit::retentionPolicy('projects')` to read the effective
 settings for a log without querying the audit table.
 
 The provider schedules the prune at `audit.prune.time` (03:00 UTC by
-default) on one server without overlapping itself. Scheduler hosts share
-a cache store and prefix. The overlap lock lasts 24 hours. Set
-`audit.prune.schedule` to `false` when you schedule it yourself. Deletes
-run in chunks on the write connection and recheck the age and hold guards.
+default) on one server without overlapping itself. Scheduled and manual
+prunes and Spatie cleans use the same atomic lock in the default cache.
+Every process running these commands must share a cache backend and prefix,
+including across hosts.
+An overlapping live run fails before reading the audit table. The lock is
+released when the purge exits and its lease expires after 24 hours. Capped
+deletes require a call outside an existing audit database transaction so
+their counts use a fresh database view. Dry runs can still preview the policy.
+Set `audit.prune.schedule` to `false` when you schedule it yourself. Deletes run
+in chunks on the write connection and recheck the age and hold guards.
 
 Spatie's `activitylog:clean` uses the same policy. Its requested age can
 lengthen retention. A named clean applies only to its log and its log cap.
