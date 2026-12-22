@@ -16,6 +16,7 @@ use Qiick\Audit\Actions\LogActivityAction;
 use Qiick\Audit\Anonymisation\ActivityAnonymiser;
 use Qiick\Audit\AuditContext;
 use Qiick\Audit\Console\Commands\CheckAuditCommand;
+use Qiick\Audit\Console\Commands\CleanActivityLogCommand;
 use Qiick\Audit\Console\Commands\PruneActivityLogCommand;
 use Qiick\Audit\Console\Commands\SealActivityChainCommand;
 use Qiick\Audit\Console\Commands\VerifyActivityChainCommand;
@@ -33,6 +34,7 @@ use Qiick\Audit\Services\AuditConfigService;
 use Qiick\Audit\Services\SettingsChangeLogService;
 use Spatie\Activitylog\Actions\CleanActivityLogAction as SpatieCleanActivityLogAction;
 use Spatie\Activitylog\Actions\LogActivityAction as SpatieLogActivityAction;
+use Spatie\Activitylog\Commands\CleanActivitylogCommand as SpatieCleanActivityLogCommand;
 use Spatie\Activitylog\Models\Activity as SpatieActivity;
 use Spatie\Activitylog\Support\ActivityBuffer;
 use Spatie\Activitylog\Support\ActivityLogger as SpatieActivityLogger;
@@ -187,6 +189,7 @@ final class AuditServiceProvider extends ServiceProvider
         $config = $this->app->make('config');
         $config->set('activitylog.clean_after_days', $config->get('audit.retention_days'));
 
+        $this->app->bind(SpatieCleanActivityLogCommand::class, CleanActivityLogCommand::class);
         $this->commands([PruneActivityLogCommand::class, CheckAuditCommand::class, SealActivityChainCommand::class, VerifyActivityChainCommand::class]);
 
         $this->callAfterResolving(Schedule::class, function (Schedule $schedule) use ($config): void {

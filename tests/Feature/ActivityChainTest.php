@@ -17,6 +17,7 @@ use Qiick\Audit\Contracts\AuditAnonymiserContract;
 use Qiick\Audit\Data\AnonymisationReportData;
 use Qiick\Audit\Data\ErasureSubjectData;
 use Qiick\Audit\Data\MorphReferenceData;
+use Qiick\Audit\Data\RetentionPurgeResultData;
 use Qiick\Audit\Erasure\AuditEraser;
 use Qiick\Audit\Erasure\ErasureReport;
 use Qiick\Audit\Export\AuditExporter;
@@ -300,7 +301,7 @@ it('accepts the gaps the retention prune leaves, at the start and inside a chain
 
     $purge = RetentionPurgeService::fromConfig(config())->purge(365);
 
-    expect($purge['general'])->toBe(0)
+    expect($purge->generalRows)->toBe(0)
         ->and(DB::table('activity_log')->whereIn('id', [$prunedFirst, $prunedMiddle])->exists())->toBeTrue();
 
     // The rows are general-log rows past the floor once moved out of `auth`.
@@ -785,8 +786,8 @@ it('keeps erasure evidence for a surviving row after its original retention wind
     DB::table('activity_log')->where('id', $erased)->update(['retain_until' => now('UTC')->addDays(900)]);
     $this->travel(740)->days();
 
-    expect(RetentionPurgeService::fromConfig(config())->purge(0, isDryRun: true))->toBe(['general' => 0, 'security' => 0])
-        ->and(RetentionPurgeService::fromConfig(config())->purge(0))->toBe(['general' => 0, 'security' => 0])
+    expect(RetentionPurgeService::fromConfig(config())->purge(0, isDryRun: true))->toEqual(new RetentionPurgeResultData(0, 0, false, []))
+        ->and(RetentionPurgeService::fromConfig(config())->purge(0))->toEqual(new RetentionPurgeResultData(0, 0, false, []))
         ->and(DB::table('activity_log')->count())->toBe(2)
         ->and(verifyChains()['exit'])->toBe(0);
 });
@@ -814,7 +815,7 @@ it('verifies a retention gap when a late commit expires before its seal predeces
     $lateId = chainRow(ORGANISATION_A, minutesAgo: 60 * 24 * 366, attributes: ['log_name' => 'general']);
     $lastId = chainRow(ORGANISATION_A);
     expect(sealChains())->toBe(2)
-        ->and(RetentionPurgeService::fromConfig(config())->purge(0))->toBe(['general' => 1, 'security' => 0])
+        ->and(RetentionPurgeService::fromConfig(config())->purge(0))->toEqual(new RetentionPurgeResultData(1, 0, false, []))
         ->and(DB::table('activity_log')->where('id', $lateId)->exists())->toBeFalse()
         ->and(DB::table('activity_log')->where('id', $lastId)->exists())->toBeTrue()
         ->and(verifyChains()['output'])->toContain('Verified 2 rows; 1 gaps');
@@ -824,7 +825,7 @@ it('accepts a prefix gap after the actual retention prune', function (): void {
     chainRow(null, minutesAgo: 60 * 24 * 366, attributes: ['log_name' => 'general']);
     chainRow(null);
     expect(sealChains())->toBe(2)
-        ->and(RetentionPurgeService::fromConfig(config())->purge(0))->toBe(['general' => 1, 'security' => 0])
+        ->and(RetentionPurgeService::fromConfig(config())->purge(0))->toEqual(new RetentionPurgeResultData(1, 0, false, []))
         ->and(verifyChains()['output'])->toContain('Verified 1 rows; 1 gaps');
 });
 

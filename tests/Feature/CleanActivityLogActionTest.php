@@ -6,6 +6,7 @@ use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Qiick\Audit\Actions\CleanActivityLogAction;
+use Qiick\Audit\Console\Commands\CleanActivityLogCommand;
 use Spatie\Activitylog\Actions\CleanActivityLogAction as SpatieCleanActivityLogAction;
 
 /*
@@ -45,6 +46,46 @@ it('is the configured clean action', function (): void {
         ->and(new CleanActivityLogAction)->toBeInstanceOf(SpatieCleanActivityLogAction::class);
 });
 
+it('keeps the action count and reports budget exhaustion from the command', function (): void {
+    config()->set('audit.prune.max_rows_per_run', 1);
+    insertCleanRow('projects', 500);
+    insertCleanRow('projects', 450);
+
+    $this->artisan('activitylog:clean', ['log' => 'projects', '--force' => true])
+        ->expectsOutputToContain('Deleted 1 record(s) from the activity log.')
+        ->expectsOutputToContain('Eligible work may remain for the next run.')
+        ->assertSuccessful();
+
+    expect(app(CleanActivityLogAction::class)->execute(365, 'projects'))->toBe(1)
+        ->and(rowsLeft())->toBe([]);
+});
+
+it('includes direct security deletions in the Spatie action count', function (): void {
+    insertCleanRow('auth', 850);
+    $kept = insertCleanRow('auth', 729);
+
+    expect(app(CleanActivityLogAction::class)->execute(365, 'auth'))->toBe(1)
+        ->and(rowsLeft())->toBe([$kept]);
+});
+
+it('rejects invalid Spatie clean ages', function (string $days): void {
+    $kept = insertCleanRow('projects', 500);
+
+    $this->artisan('activitylog:clean', ['--days' => $days, '--force' => true])
+        ->expectsOutput('The days option must be a positive integer.')
+        ->assertFailed();
+
+    expect(rowsLeft())->toBe([$kept]);
+})->with(['invalid', '0']);
+
+it('honours the Spatie clean production confirmation', function (): void {
+    $kept = insertCleanRow('projects', 500);
+    $command = Mockery::mock(CleanActivityLogCommand::class)->makePartial();
+    $command->shouldReceive('confirmToProceed')->once()->andReturnFalse();
+
+    expect($command->handle())->toBe(1)->and(rowsLeft())->toBe([$kept]);
+});
+
 it('never deletes rows younger than their floor, even with --days=1', function (): void {
     $general10 = insertCleanRow('default', 10);
     $general400 = insertCleanRow('default', 400);
@@ -53,7 +94,9 @@ it('never deletes rows younger than their floor, even with --days=1', function (
     $auth800 = insertCleanRow('auth', 800);
 
     $this->artisan('activitylog:clean', ['--days' => 1, '--force' => true])
+        ->expectsOutput('Cleaning activity log...')
         ->expectsOutputToContain('Deleted 3 record(s) from the activity log.')
+        ->expectsOutput('All done!')
         ->assertSuccessful();
 
     expect(rowsLeft())->toBe([$general10, $auth400])
