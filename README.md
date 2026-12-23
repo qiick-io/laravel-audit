@@ -81,7 +81,7 @@ In an application with Laravel Boost, run `php artisan boost:install` and select
 | `audit.prune.time` | `03:00` | when the scheduled purge runs, UTC |
 | `audit.prune.chunk_size` | `1000` | rows deleted per statement |
 | `audit.prune.max_rows_per_run` | `20000` | shared row budget across all passes |
-| `audit.prune.max_seconds_per_run` | `30` | elapsed-time budget checked before every statement on the activity table |
+| `audit.prune.max_seconds_per_run` | `30` | elapsed-time budget, checked before every statement on the activity table after the first batch |
 | `audit.prune.lock_timeout_seconds` | `5` | longest lock wait of a purge statement, `null` for no limit |
 | `audit.prune.statement_timeout_seconds` | `10` | longest run of a purge statement, `null` for no limit. MySQL applies it to reads only |
 | `audit.migrations.load` | `true` (`AUDIT_MIGRATIONS_LOAD`) | load the package's `activity_log` migration |
@@ -518,11 +518,12 @@ The table-cap pass waits while any per-log cap can still delete eligible
 rows. A per-log cap blocked by retention floors, protected rows or legal
 holds does not prevent the table cap from deleting other eligible rows.
 
-The purge checks the time budget before every statement on the activity table,
-so none starts after it. Such a run ends normally with its counts and
-`hasRemainingWork`, and the next run starts at the next pass. If the first
-reads alone use up the budget, a run deletes nothing: raise
-`audit.prune.max_seconds_per_run`.
+The time budget allows one guarded batch even when the first reads take longer
+than the configured time, so slow reads cannot stall every purge. After that
+batch, the purge checks the budget before every statement on the activity
+table, and none starts past it. Such a run ends normally with its counts and
+`hasRemainingWork`, and the next run starts at the next pass. A batch deletes
+rows or clears expired context, and the session limits below apply to it too.
 
 On MySQL, MariaDB and PostgreSQL, each of those statements also has short
 session limits: `audit.prune.lock_timeout_seconds` (5) for a lock wait and
@@ -541,7 +542,8 @@ limits to `null` behind a transaction-pooling proxy such as PgBouncer.
 its maximum age and the security minimum, the purge removes the properties in
 `audit.retention.context_keys` from it: by default the IP address, the user
 agent, and the identifier typed at a failed sign-in or its hash. This applies
-to every log. The entry itself stays.
+to every log. The entry itself stays. **The removal cannot be undone.** Set
+`context_keys` to an empty list to turn it off.
 
 - Only keys at the top level of `properties` are removed. The description and
   `attribute_changes` stay as they are.

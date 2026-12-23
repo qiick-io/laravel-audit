@@ -255,20 +255,41 @@ it('previews no more context than one run clears', function (): void {
 
 it('rolls a batch back when the deadline passes before its proof is written', function (): void {
     config()->set('audit.prune.max_seconds_per_run', 1);
-    $ids = [contextRow('auth', 900), contextRow('auth', 890)];
+    config()->set('audit.prune.chunk_size', 1);
+    contextRow('auth', 900);
+    $second = contextRow('auth', 890);
     $this->artisan('audit:seal')->assertSuccessful();
     $hasDelayed = false;
-    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$hasDelayed): void {
-        if (! $hasDelayed && str_starts_with($query->sql, 'update')) {
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use ($second, &$hasDelayed): void {
+        if (! $hasDelayed && str_starts_with($query->sql, 'update') && in_array($second, $query->bindings, true)) {
             $hasDelayed = true;
             PurgeClock::advance(seconds: 1);
         }
     });
 
-    expect(Audit::prune())->toEqual(new RetentionPurgeResultData(0, 0, true, []))
+    expect(Audit::prune())->toEqual(new RetentionPurgeResultData(0, 0, true, [], 1))
         ->and($hasDelayed)->toBeTrue()
-        ->and(idsWithContext())->toBe($ids);
+        ->and(idsWithContext())->toBe([$second]);
     $this->artisan('audit:verify')->assertSuccessful();
-    expect(Audit::prune()->clearedContextRows)->toBe(2);
+    expect(Audit::prune()->clearedContextRows)->toBe(1);
     $this->artisan('audit:verify')->assertSuccessful();
+});
+
+it('clears one batch when the first reads used up the time budget, then stops', function (): void {
+    config()->set('audit.prune.max_seconds_per_run', 1);
+    config()->set('audit.prune.chunk_size', 1);
+    contextRow('auth', 910, ['old' => ['ip' => '192.0.2.7']]);
+    contextRow('auth', 900);
+    $second = contextRow('auth', 890);
+    $hasDelayed = false;
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$hasDelayed): void {
+        if (! $hasDelayed && str_contains($query->sql, 'select distinct')) {
+            $hasDelayed = true;
+            PurgeClock::advance(seconds: 1);
+        }
+    });
+
+    // Reading an entry without context to clear is not yet a batch.
+    expect(Audit::prune())->toEqual(new RetentionPurgeResultData(0, 0, true, [], 1))
+        ->and(idsWithContext())->toBe([$second]);
 });

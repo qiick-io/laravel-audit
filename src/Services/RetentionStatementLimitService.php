@@ -13,8 +13,8 @@ use Qiick\Audit\Exceptions\RetentionDeadlineException;
 use Throwable;
 
 /**
- * Bounds every statement one purge runs on the activity table: none starts
- * past the deadline, and the database session gives each one short lock and
+ * Bounds every statement one purge runs on the activity table: once the first
+ * batch is done, none starts past the deadline, and the database session gives each one short lock and
  * statement timeouts. Other statements keep the normal session, because the
  * cache can share this connection: a limit that failed the release of the
  * purge lock would leave it held for its whole lease.
@@ -32,6 +32,8 @@ final class RetentionStatementLimitService
     private bool $isActive = false;
 
     private bool $isLimited = false;
+
+    private bool $isDeadlineEnforced = false;
 
     /** @var array<string, int|float|string> */
     private array $originalSettings = [];
@@ -56,7 +58,7 @@ final class RetentionStatementLimitService
      * @param  Closure(): TResult  $work
      * @return TResult
      *
-     * @throws RetentionDeadlineException when the next statement would start past the deadline
+     * @throws RetentionDeadlineException when the next statement would start past an enforced deadline
      */
     public function run(Closure $work): mixed
     {
@@ -82,6 +84,12 @@ final class RetentionStatementLimitService
         }
     }
 
+    /** Called after the first batch, so slow reads before it cannot stall every purge. */
+    public function enforceDeadline(): void
+    {
+        $this->isDeadlineEnforced = true;
+    }
+
     /** Runs cleanup or reporting whose own failure must not replace the error that led to it. */
     public static function withoutMasking(Closure $cleanup): void
     {
@@ -100,7 +108,7 @@ final class RetentionStatementLimitService
 
         $isActivityStatement = preg_match($this->activityTarget, $query) === 1;
 
-        if ($isActivityStatement && hrtime(true) >= $this->deadline) {
+        if ($this->isDeadlineEnforced && $isActivityStatement && hrtime(true) >= $this->deadline) {
             throw new RetentionDeadlineException('The activity purge reached its time budget.');
         }
 

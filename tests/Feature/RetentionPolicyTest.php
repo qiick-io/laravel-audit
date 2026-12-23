@@ -409,7 +409,7 @@ it('reports an unfinished log cap and resumes it on the next run', function (): 
         ->and(retainedPolicyIds())->toBe([$kept]);
 });
 
-it('starts no statement past the time budget and then rotates to the next log', function (string $operation, int $delayOn, int $deletedRows): void {
+it('guarantees one batch even when reads consume the time budget and then rotates to the next log', function (string $operation, int $delayOn): void {
     config()->set('audit.prune.max_seconds_per_run', 1);
     config()->set('audit.prune.chunk_size', 1);
     config()->set('audit.retention.keep_latest', 0);
@@ -438,65 +438,70 @@ it('starts no statement past the time budget and then rotates to the next log', 
 
     $result = Audit::prune();
     expect($hasDelayed)->toBeTrue()
-        ->and($result->generalRows)->toBe($deletedRows)
+        ->and($result->generalRows)->toBe(1)
         ->and($result->hasRemainingWork)->toBeTrue()
-        ->and(Cache::get(retentionProgressKey()))->toBe(1)
-        ->and(retainedPolicyIds())->toBe(array_slice([$oldest, $next, $quiet], $deletedRows));
+        ->and(retainedPolicyIds())->toBe([$next, $quiet])->not->toContain($oldest);
 
     $resumed = Audit::prune();
-    expect($resumed->generalRows)->toBe(3 - $deletedRows)
+    expect($resumed->generalRows)->toBe(2)
         ->and($resumed->hasRemainingWork)->toBeFalse()
         ->and(retainedPolicyIds())->toBe([]);
 })->with([
-    'log discovery' => ['select distinct', 1, 0],
-    'candidate read' => ['order by', 1, 0],
-    'later candidate read' => ['order by', 2, 1],
-    'delete' => ['delete from', 1, 1],
+    'log discovery' => ['select distinct', 1],
+    'candidate read' => ['order by', 1],
+    'later candidate read' => ['order by', 2],
+    'delete' => ['delete from', 1],
 ]);
 
-it('counts on when runs stop before they know their passes', function (): void {
+it('still gives a cap its first delete batch if an empty age query used the time budget', function (): void {
     config()->set('audit.prune.max_seconds_per_run', 1);
-    config()->set('audit.retention.keep_latest', 1);
-    retentionRow('a', 500);
-    retentionRow('a', 400);
-    Cache::put(retentionProgressKey(), 3);
-    $hasDelayed = false;
-    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$hasDelayed): void {
-        if (! $hasDelayed && str_contains($query->sql, 'select distinct')) {
-            $hasDelayed = true;
-            PurgeClock::advance(seconds: 1);
-        }
-    });
-
-    // One pass only: position 4 wraps around to it at the next run.
-    expect(Audit::prune()->hasRemainingWork)->toBeTrue()
-        ->and(Cache::get(retentionProgressKey()))->toBe(4)
-        ->and(Audit::prune()->generalRows)->toBe(1)
-        ->and(Cache::get(retentionProgressKey()))->toBeNull();
-});
-
-it('stops a cap whose count used the remaining time and starts at the next pass', function (): void {
-    config()->set('audit.prune.max_seconds_per_run', 1);
+    config()->set('audit.prune.chunk_size', 1);
     config()->set('audit.retention', ['keep_latest' => 0, 'max_age_days' => 600, 'max_rows' => 1]);
     retentionRow('projects', 550);
+    retentionRow('projects', 500);
     $kept = retentionRow('projects', 450);
     $hasDelayed = false;
+    $countQueries = 0;
 
-    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$hasDelayed): void {
-        if (! $hasDelayed && str_contains($query->sql, 'count(*)')) {
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$hasDelayed, &$countQueries): void {
+        if (str_contains($query->sql, 'count(*)')) {
+            $countQueries++;
+        }
+
+        if (! $hasDelayed && str_contains($query->sql, 'order by') && str_contains($query->sql, 'activity_log')) {
             $hasDelayed = true;
             PurgeClock::advance(seconds: 1);
         }
     });
 
     $result = Audit::prune();
-    expect($result->generalRows)->toBe(0)
+    expect($countQueries)->toBe(1)
+        ->and($result->generalRows)->toBe(1)
         ->and($result->hasRemainingWork)->toBeTrue()
-        ->and($result->unmetCaps)->toBe([])
-        ->and(Cache::get(retentionProgressKey()))->toBe(1);
+        ->and($result->unmetCaps)->toBe([]);
 
     expect(Audit::prune()->generalRows)->toBe(1)
         ->and(retainedPolicyIds())->toBe([$kept]);
+});
+
+it('counts on when runs fail before they know their passes', function (): void {
+    config()->set('audit.retention.keep_latest', 0);
+    retentionRow('a', 500);
+    Cache::put(retentionProgressKey(), 3);
+    $hasFailed = false;
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$hasFailed): void {
+        if (! $hasFailed && str_contains($query->sql, 'select distinct')) {
+            $hasFailed = true;
+
+            throw new RuntimeException('Simulated timeout.');
+        }
+    });
+
+    // One pass only: position 4 wraps around to it at the next run.
+    expect(fn () => Audit::prune())->toThrow(RuntimeException::class, 'Simulated timeout.')
+        ->and(Cache::get(retentionProgressKey()))->toBe(4)
+        ->and(Audit::prune()->generalRows)->toBe(1)
+        ->and(Cache::get(retentionProgressKey()))->toBeNull();
 });
 
 it('rotates after a failed run, keeps its error and still releases the lock', function (bool $isDryRun): void {

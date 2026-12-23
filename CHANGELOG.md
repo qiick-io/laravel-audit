@@ -11,8 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Upgrade notes
 
 - The first purge after the upgrade clears IP addresses, user agents and
-  typed sign-in identifiers from old entries that `keep_latest` keeps. This
-  cannot be undone. See [UPGRADING](UPGRADING.md#from-100-rc7-to-100-rc8).
+  typed sign-in identifiers from old entries that `keep_latest` keeps. **This
+  cannot be undone.** To keep them, set `audit.retention.context_keys` to an
+  empty list in the same deployment. See [UPGRADING](UPGRADING.md#from-100-rc7-to-100-rc8).
 
 ### Added
 
@@ -31,9 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - README and install docs no longer pin the current release candidate. Install with `qiick/laravel-audit:^1.0@rc` until `1.0.0`. The Packagist badge includes prereleases.
-- The purge checks its time budget before every statement on the activity
-  table. A run whose first reads use up the budget no longer deletes one
-  batch past it (#110).
+- After its first batch, the purge checks its time budget before every
+  statement on the activity table (#110).
 
 ### Fixed
 

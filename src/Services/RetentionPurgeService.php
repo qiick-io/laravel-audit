@@ -310,10 +310,10 @@ final readonly class RetentionPurgeService
         $unmetCaps = [];
 
         try {
-            $hasRemainingWork = $limits->run(function () use ($rows, $dateFormat, $minimumAgeInDays, $onlyLogName, $isDryRun, $position, &$passes, &$totals, &$unmetCaps): bool {
+            $hasRemainingWork = $limits->run(function () use ($rows, $dateFormat, $minimumAgeInDays, $onlyLogName, $isDryRun, $position, $limits, &$passes, &$totals, &$unmetCaps): bool {
                 $passes = $this->retentionPasses($rows, $dateFormat, $minimumAgeInDays, $onlyLogName);
 
-                return $this->runPasses($passes, $rows, $isDryRun, $position, $totals, $unmetCaps);
+                return $this->runPasses($passes, $rows, $limits, $isDryRun, $position, $totals, $unmetCaps);
             });
         } catch (RetentionDeadlineException) {
             // No statement was interrupted, so the counts are exact.
@@ -350,7 +350,7 @@ final readonly class RetentionPurgeService
      * @param  RunTotals  $totals
      * @param  array<int, RetentionCapExceededEvent>  $unmetCaps
      */
-    private function runPasses(array $passes, Builder $rows, bool $isDryRun, int $position, array &$totals, array &$unmetCaps): bool
+    private function runPasses(array $passes, Builder $rows, RetentionStatementLimitService $limits, bool $isDryRun, int $position, array &$totals, array &$unmetCaps): bool
     {
         $queue = array_keys($passes);
         $earlierPasses = array_splice($queue, 0, $position % max(1, count($passes)));
@@ -382,8 +382,8 @@ final readonly class RetentionPurgeService
 
             $outcome = match (true) {
                 $deferTableCap => ['hasRemainingWork' => true],
-                $pass['maxRows'] === null && $pass['isContext'] => ['hasRemainingWork' => $this->clearExpiredContext($eligible, $totals, $isDryRun, $share)],
-                default => $this->pruneCandidates($eligible, $totals, $isDryRun, $share, $capBudget, $readExcess),
+                $pass['maxRows'] === null && $pass['isContext'] => ['hasRemainingWork' => $this->clearExpiredContext($eligible, $limits, $totals, $isDryRun, $share)],
+                default => $this->pruneCandidates($eligible, $limits, $totals, $isDryRun, $share, $capBudget, $readExcess),
             };
             $pending[$index] = $outcome['hasRemainingWork'];
 
@@ -586,7 +586,7 @@ final readonly class RetentionPurgeService
      *
      * @param  RunTotals  $totals
      */
-    private function clearExpiredContext(Builder $expired, array &$totals, bool $isDryRun, int $share): bool
+    private function clearExpiredContext(Builder $expired, RetentionStatementLimitService $limits, array &$totals, bool $isDryRun, int $share): bool
     {
         $action = new ClearExpiredContextAction(config(), $this->contextKeys);
         $remaining = clone $expired;
@@ -607,6 +607,11 @@ final readonly class RetentionPurgeService
             $ids = array_column(array_filter($entries, $action->hasContext(...)), 'id');
             $cleared = $isDryRun || $ids === [] ? count($ids) : $action->execute($expired, $ids);
             $totals['context'] += $cleared;
+
+            if ($ids !== []) {
+                $limits->enforceDeadline();
+            }
+
             $share -= $cleared;
         }
 
@@ -621,7 +626,7 @@ final readonly class RetentionPurgeService
      * @param  (Closure(): int)|null  $refreshCap
      * @return array{hasRemainingWork: bool, last?: Candidate|null}
      */
-    private function pruneCandidates(Builder $eligible, array &$totals, bool $isDryRun, int $share, ?int $capBudget, ?Closure $refreshCap): array
+    private function pruneCandidates(Builder $eligible, RetentionStatementLimitService $limits, array &$totals, bool $isDryRun, int $share, ?int $capBudget, ?Closure $refreshCap): array
     {
         $last = null;
 
@@ -660,6 +665,7 @@ final readonly class RetentionPurgeService
                 $deletedInBatch += $removed;
             }
 
+            $limits->enforceDeadline();
             $share -= $deletedInBatch;
 
             if ($refreshCap !== null && $deletedInBatch !== count($candidates)) {

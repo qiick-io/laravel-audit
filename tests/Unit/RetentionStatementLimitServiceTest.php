@@ -191,15 +191,19 @@ it('leaves the session alone without limits, on SQLite and in a transaction of t
     expect(RecordedStatements::$queries)->toBe([sessionStatements('pgsql')['activity']]);
 });
 
-it('refuses to start an activity statement past the deadline and still runs others', function (): void {
+it('refuses to start an activity statement past an enforced deadline and still runs others', function (): void {
     $connection = recordedConnection('mysql');
     $limits = limitsFor($connection, secondsLeft: 0);
+    ['read' => $read, 'limit' => $limit, 'restore' => $restore, 'activity' => $activity] = sessionStatements('mysql');
 
-    expect(fn () => $limits->run(function () use ($connection): void {
+    expect(fn () => $limits->run(function () use ($connection, $limits): void {
+        $connection->table('activity_log')->get();
+        $limits->enforceDeadline();
         $connection->table('cache_locks')->get();
         $connection->table('activity_log')->get();
     }))->toThrow(RetentionDeadlineException::class, 'The activity purge reached its time budget.')
-        ->and(RecordedStatements::$queries)->toBe(['select * from `cache_locks`']);
+        // The statement before the deadline was enforced still had its session limits.
+        ->and(RecordedStatements::$queries)->toBe([$read, $limit, $activity, $restore, 'select * from `cache_locks`', $restore]);
 });
 
 it('restores the session when the work fails or when applying the limits fails', function (string $refused): void {

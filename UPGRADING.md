@@ -7,22 +7,45 @@ release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
 No migration is needed. Existing published configs inherit the new settings.
 
-**Old entries lose their identifying context.** `keep_latest` can keep an
-entry for years. Once such an entry is older than its maximum age and
-`audit.security_retention_days`, the purge now removes the properties `ip`,
-`ip_address`, `user_agent`, `identifier` and `identifier_hash` from it, in
-every log. The entry stays, and entries under a legal hold are not touched.
-This cannot be undone. Before deploying:
+### Context expiry is irreversible: decide before upgrading
 
-- If your product stores typed identifiers under other property names, list
-  every key in `audit.retention.context_keys`. The list replaces the default.
+**The first purge after the upgrade permanently removes data from old entries.
+Only a database backup can bring it back.** The purge runs daily at 03:00 UTC
+by default.
+
+`keep_latest` can keep an entry for years. Once such an entry is older than
+its maximum age and `audit.security_retention_days`, the purge now removes the
+properties `ip`, `ip_address`, `user_agent`, `identifier` and
+`identifier_hash` from it, in every log. The entry stays, and entries under a
+legal hold are not touched.
+
+To turn the expiry off, set an empty list in `config/audit.php` in the same
+deployment that installs rc.8, so that it is active before the first purge.
+Do not deploy it earlier: rc.7 refuses to boot with this key.
+
+```php
+'retention' => [
+    // ...
+    'context_keys' => [],
+],
+```
+
+If the expiry stays on:
+
 - If one of the default names means something else in your entries, remove it
-  from the list. An empty list turns the expiry off.
-- Run `php artisan audit:prune --dry-run` to see how many entries change.
+  from the list. `identifier` in particular applies to every log.
+- If your product stores typed identifiers under other property names, add
+  them. Your list replaces the default, so name every key.
+- Check the effect without changing anything: with the scheduled purge off
+  (`audit.prune.schedule = false`), deploy, then run
+  `php artisan audit:prune --dry-run`. It prints how many entries one run
+  would change. Turn the schedule on again afterwards.
 
 Each run writes `audit` / `anonymised` proof records for the changed entries,
 so `audit:verify` keeps passing. The changes count toward
 `audit.prune.max_rows_per_run`.
+
+### Purge limits
 
 **Purge statements have time limits.** On MySQL, MariaDB and PostgreSQL, a
 purge statement on the activity table now waits at most 5 seconds for a lock
@@ -33,13 +56,14 @@ the next pass. If a large table needs longer reads, raise
 transaction-pooling proxy such as PgBouncer, where session settings can reach
 other clients.
 
-**The time budget is strict.** No statement on the activity table starts after
-`audit.prune.max_seconds_per_run`. Previously one batch was deleted even when
-the first reads had used up the budget. If runs report remaining work and
-delete nothing, raise the budget.
+**The time budget is checked more often.** A run still completes one batch when
+its first reads used up the budget. After that, no statement on the activity
+table starts past `audit.prune.max_seconds_per_run`.
 
-**Products with their own copies** of these limits, or of the context expiry,
-can remove them. Until then both work together. Replace any match on the text
+### Products with their own copies
+
+Products with their own copies of these limits, or of the context expiry, can
+remove them. Until then both work together. Replace any match on the text
 of a readiness problem with its code:
 
 ```php
