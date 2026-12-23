@@ -9,7 +9,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * The shared activity_log table (final for 1.0).
+ * The shared activity_log table (design §3, final for 1.0).
  *
  * Spatie's standard name and columns, so Spatie keeps working unchanged, with:
  * - string(64) morph ids, so bigint, UUID and ULID keys all fit;
