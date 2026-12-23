@@ -36,6 +36,7 @@ CLASSES=(
   'Qiick\Audit\Data\ErasureSubjectData'
   'Qiick\Audit\Data\AuditReadinessData'
   'Qiick\Audit\Data\MorphReferenceData'
+  'Qiick\Audit\Data\RetentionPurgeResultData'
   'Qiick\Audit\Audit'
   'Qiick\Audit\AuditContext'
   'Qiick\Audit\Data\AuditActorData'

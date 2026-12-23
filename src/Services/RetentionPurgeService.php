@@ -593,13 +593,13 @@ final readonly class RetentionPurgeService
 
         while ($share > 0) {
             $entries = (clone $remaining)->orderBy('created_at')->orderBy('id')
-                ->limit(min($this->chunkSize, $share))->get(['id', 'created_at', 'log_name', 'properties'])->all();
+                ->limit(min($this->chunkSize, $share))->get(['id', 'created_at', 'properties'])->all();
 
             if ($entries === []) {
                 return false;
             }
 
-            /** @var Candidate $last */
+            /** @var object{id: int|string, created_at: string} $last */
             $last = end($entries);
             $remaining = clone $expired;
             $this->after($remaining, $last);
@@ -672,7 +672,7 @@ final readonly class RetentionPurgeService
         return ['hasRemainingWork' => false, 'last' => $last];
     }
 
-    /** @param Candidate $cursor */
+    /** @param object{id: int|string, created_at: string} $cursor */
     private function after(Builder $query, object $cursor): void
     {
         $query->where(fn (Builder $after) => $after->where('created_at', '>', $cursor->created_at)

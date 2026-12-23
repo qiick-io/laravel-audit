@@ -171,11 +171,13 @@ it('never records proof for entries the purge deletes', function (int $keepLates
 
 it('removes only configured top-level keys and preserves the rest of the document', function (string $stored, ?string $expected): void {
     $id = contextRow('auth', 900, $stored);
+    $preview = Audit::prune(isDryRun: true);
     $result = Audit::prune();
     $properties = DB::table('activity_log')->where('id', $id)->value('properties');
 
     expect($result->hasRemainingWork)->toBeFalse()
         ->and($result->clearedContextRows)->toBe(json_decode($stored) == json_decode((string) $expected) ? 0 : 1)
+        ->and($preview)->toEqual($result)
         ->and(json_decode((string) $properties))->toEqual(json_decode((string) $expected));
 })->with([
     'empty values' => ['{"ip":null,"a":{}}', '{"a":{}}'],
