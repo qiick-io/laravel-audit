@@ -28,6 +28,11 @@ oldest eligible rows. Floors, newest rows, active legal holds and persisted
 erasure proof take precedence. Deletions stay in the window where the
 current chain verifier can recognise a retention gap.
 
+Since 2026-12-23, a row that only the newest-row allowance keeps loses its
+identifying request context (IP address, user agent, typed identifiers) once
+it is past its age limit and the security floor. The change is recorded as an
+erasure, so the chain stays verifiable.
+
 ## Alternatives considered
 
 - One retention for every log name: rejected; security investigations need a longer floor.

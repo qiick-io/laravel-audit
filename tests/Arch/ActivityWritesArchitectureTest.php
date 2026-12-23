@@ -5,7 +5,8 @@ declare(strict_types=1);
 /*
  * Analysis AU-i: the model refuses to update or delete an audit row, but
  * the query builder is outside the model. Inside the package, only the
- * anonymiser, the retention purge and the chain seal (which fills only the
+ * anonymiser, the retention purge (which also clears the expired context of
+ * the rows it keeps) and the chain seal (which fills only the
  * empty chain columns), and the eraser (which deletes the personal salt a
  * product anonymiser left on the rows it scrubbed) write to activity_log that way; this
  * test fails when any other source file calls update() or delete() on a
@@ -43,6 +44,7 @@ it('writes to activity_log through the query builder only in the anonymiser and 
     sort($writingFiles);
 
     expect($writingFiles)->toBe([
+        'Actions/ClearExpiredContextAction.php',
         'Anonymisation/ActivityAnonymiser.php',
         'Erasure/AuditEraser.php',
         'Services/ActivityChainService.php',

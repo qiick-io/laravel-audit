@@ -3,6 +3,77 @@
 This guide covers the pre-release sequence and the transition to the first
 release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
+## From 1.0.0-rc.7 to 1.0.0-rc.8
+
+No migration is needed. Existing published configs inherit the new settings.
+
+### Context expiry is irreversible: decide before upgrading
+
+**The first purge after the upgrade permanently removes data from old entries.
+Only a database backup can bring it back.** The purge runs daily at 03:00 UTC
+by default.
+
+`keep_latest` can keep an entry for years. Once such an entry is older than
+its maximum age and `audit.security_retention_days`, the purge now removes the
+properties `ip`, `ip_address`, `user_agent`, `identifier` and
+`identifier_hash` from it, in every log. The entry stays, and entries under a
+legal hold are not touched.
+
+To turn the expiry off, set an empty list in `config/audit.php` in the same
+deployment that installs rc.8, so that it is active before the first purge.
+Do not deploy it earlier: rc.7 refuses to boot with this key.
+
+```php
+'retention' => [
+    // ...
+    'context_keys' => [],
+],
+```
+
+If the expiry stays on:
+
+- If one of the default names means something else in your entries, remove it
+  from the list. `identifier` in particular applies to every log.
+- If your product stores typed identifiers under other property names, add
+  them. Your list replaces the default, so name every key.
+- Check the effect without changing anything: with the scheduled purge off
+  (`audit.prune.schedule = false`), deploy, then run
+  `php artisan audit:prune --dry-run`. It prints how many entries one run
+  would change. Turn the schedule on again afterwards.
+
+Each run writes `audit` / `anonymised` proof records for the changed entries,
+so `audit:verify` keeps passing. Every entry the expiry reads
+counts toward `audit.prune.max_rows_per_run`.
+
+### Purge limits
+
+**Purge statements have time limits.** On MySQL, MariaDB and PostgreSQL, a
+purge statement on the activity table now waits at most 5 seconds for a lock
+and runs for at most 10. A statement that reaches a limit fails the run with
+its `QueryException`. Deleted rows stay deleted, and the next run starts at
+the next pass. If a large table needs longer reads, raise
+`audit.prune.statement_timeout_seconds`. Set both limits to `null` behind a
+transaction-pooling proxy such as PgBouncer, where session settings can reach
+other clients.
+
+**The time budget is checked more often.** A run still completes one batch when
+its first reads used up the budget. After that, no statement on the activity
+table starts past `audit.prune.max_seconds_per_run`.
+
+### Products with their own copies
+
+Products with their own copies of these limits, or of the context expiry, can
+remove them. Until then both work together. Replace any match on the text
+of a readiness problem with its code:
+
+```php
+$readiness = Audit::readiness();
+$blockingCodes = array_filter(
+    $readiness->codes,
+    fn (AuditReadinessProblemEnum $code): bool => ! $code->isSchemaProblem(),
+);
+```
+
 ## From 1.0.0-rc.6 to 1.0.0-rc.7
 
 Set `audit.retention.max_age_days` for one default age limit across unnamed
