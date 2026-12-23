@@ -71,6 +71,10 @@ return [
 
         // Optional per-log overrides for keep_latest, max_age_days and max_rows.
         'logs' => [],
+
+        // Properties removed from entries that keep_latest keeps past their
+        // age limit and security_retention_days. An empty list keeps them.
+        'context_keys' => ['ip', 'ip_address', 'user_agent', 'identifier', 'identifier_hash'],
     ],
 
     'chain' => [
@@ -107,6 +111,14 @@ return [
         /* Bound the total work across all logs and passes in one run. */
         'max_rows_per_run' => 20000,
         'max_seconds_per_run' => 30,
+
+        /*
+         * Database session limits for the purge's statements on the activity
+         * table: each lock wait and each statement. Null keeps the session's
+         * own limit. MySQL applies the statement limit to reads only.
+         */
+        'lock_timeout_seconds' => 5,
+        'statement_timeout_seconds' => 10,
     ],
 
     'migrations' => [

@@ -39,6 +39,10 @@ class CleanActivityLogCommand extends SpatieCleanActivityLogCommand
         $amountDeleted = $result->generalRows + $result->securityRows;
         $this->info("Deleted {$amountDeleted} record(s) from the activity log.");
 
+        if ($result->clearedContextRows > 0) {
+            $this->info("Cleared the identifying context of {$result->clearedContextRows} expired record(s) that keep_latest keeps.");
+        }
+
         if ($result->hasRemainingWork) {
             $this->warn('The retention run budget was reached. Eligible work may remain for the next run.');
         }

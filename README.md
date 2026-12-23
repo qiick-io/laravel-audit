@@ -9,11 +9,11 @@
 # qiick/laravel-audit
 
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/qiick-io/laravel-audit/badge)](https://scorecard.dev/viewer/?uri=github.com/qiick-io/laravel-audit)
+[![Packagist](https://img.shields.io/packagist/v/qiick/laravel-audit?include_prereleases)](https://packagist.org/packages/qiick/laravel-audit)
 
 PHPStan at `max` and the existing CI checks cover PHP. CodeQL covers GitHub Actions and JavaScript/TypeScript.
 
-> **Pre-release.** `1.0.0-rc.7` is for testing in qiick products before
-> `1.0.0`.
+> **Pre-release.** This package is a 1.0 release candidate. See [CHANGELOG.md](./CHANGELOG.md).
 
 Shared audit log for qiick Laravel products: the activity_log table, a secret-safe logging trait, server-side attribution, GDPR anonymisation and two-floor retention.
 
@@ -50,7 +50,7 @@ before upgrading from `0.1.0-beta.2`.
 ## Install
 
 ```bash
-composer require qiick/laravel-audit:1.0.0-rc.7
+composer require qiick/laravel-audit:^1.0@rc
 php artisan vendor:publish --tag=audit-config
 php artisan migrate
 ```
@@ -76,11 +76,14 @@ In an application with Laravel Boost, run `php artisan boost:install` and select
 | `audit.retention.max_age_days` | `null` | default age limit for all logs. `null` uses each log's floor |
 | `audit.retention.max_rows` | `null` | optional row cap for the whole table |
 | `audit.retention.logs` | `[]` | per-log overrides for `keep_latest`, `max_age_days` and `max_rows` |
+| `audit.retention.context_keys` | `ip`, `ip_address`, `user_agent`, `identifier`, `identifier_hash` | properties cleared from expired entries that `keep_latest` keeps |
 | `audit.prune.schedule` | `true` | the provider schedules the purge daily |
 | `audit.prune.time` | `03:00` | when the scheduled purge runs, UTC |
 | `audit.prune.chunk_size` | `1000` | rows deleted per statement |
 | `audit.prune.max_rows_per_run` | `20000` | shared row budget across all passes |
-| `audit.prune.max_seconds_per_run` | `30` | elapsed-time budget checked after the first candidate batch |
+| `audit.prune.max_seconds_per_run` | `30` | elapsed-time budget, checked before every statement on the activity table after the first batch |
+| `audit.prune.lock_timeout_seconds` | `5` | longest lock wait of a purge statement, `null` for no limit |
+| `audit.prune.statement_timeout_seconds` | `10` | longest run of a purge statement, `null` for no limit. MySQL applies it to reads only |
 | `audit.migrations.load` | `true` (`AUDIT_MIGRATIONS_LOAD`) | load the package's `activity_log` migration |
 | `audit.columns` | `subject_id` / `causer_id` | morph id columns (externa 1.x only changes them) |
 
@@ -508,20 +511,59 @@ default) and has a time budget of `audit.prune.max_seconds_per_run` (30
 seconds by default). Age and cap passes share the budget and can reclaim
 unused shares. After an incomplete live run, the shared cache records where
 the next run should start so busy logs cannot keep the other passes from
-running. A preview starts from the first pass and leaves that position
-untouched.
+running. A preview starts from the same pass, reports what the next live run
+would do on unchanged data, and leaves that position untouched.
 
 The table-cap pass waits while any per-log cap can still delete eligible
 rows. A per-log cap blocked by retention floors, protected rows or legal
 holds does not prevent the table cap from deleting other eligible rows.
 
-The time budget allows one guarded candidate batch even when initial reads
-take longer than the configured time. Once that batch has run, the purge
-checks the deadline between operations. The row limit still applies.
+The time budget allows one guarded batch even when the first reads take longer
+than the configured time, so slow reads cannot stall every purge. After that
+batch, the purge checks the budget before every statement on the activity
+table, and none starts past it. Such a run ends normally with its counts and
+`hasRemainingWork`, and the next run starts at the next pass. A batch deletes
+rows or checks entries for expired context, and the session limits below apply to it too.
+
+On MySQL, MariaDB and PostgreSQL, each of those statements also has short
+session limits: `audit.prune.lock_timeout_seconds` (5) for a lock wait and
+`audit.prune.statement_timeout_seconds` (10) for the statement. The purge
+restores the previous values before any statement on another table and when it
+ends. If it cannot restore them, it closes the connection. A statement that
+reaches a limit fails the run with its `QueryException`, and the next run
+starts at the next pass. Three cases have no session limit: a running `DELETE`
+or `UPDATE` on MySQL (only its lock waits), a statement Laravel retries on a
+new connection, and a purge inside a transaction of the caller. Set both
+limits to `null` behind a transaction-pooling proxy such as PgBouncer.
+
+### Context expiry
+
+`keep_latest` can keep an entry for years. Once such an entry is older than
+its maximum age and the security minimum, the purge removes the properties in
+`audit.retention.context_keys` from it: by default the IP address, the user
+agent, and the identifier typed at a failed sign-in or its hash. This applies
+to every log. The entry itself stays. **The removal cannot be undone.** Set
+`context_keys` to an empty list to turn it off.
+
+- Only keys at the top level of `properties` are removed. The description and
+  `attribute_changes` stay as they are.
+- Properties that PHP cannot read as JSON, such as a key that starts with a
+  null byte, are left untouched, so they keep their context.
+- Entries under a legal hold are not touched until the hold ends.
+- Each change sets `anonymised_at` and is recorded like an erasure, so
+  `audit:verify` accepts it.
+- `api_key_id` and `api_key_created_by` cannot be listed. Only an erasure
+  clears them.
+
+The expiry shares the row and time budget of the run. Every entry it reads
+counts toward the row budget, also one it leaves unchanged because the key is
+only nested. If the budget ends first, the next run continues behind the last
+entry read.
 
 Products can call `Qiick\Audit\Audit::prune()` or
 `Audit::prune(isDryRun: true)` to record a `RetentionPurgeResultData` with
-`generalRows`, `securityRows`, `hasRemainingWork` and `unmetCaps`. The
+`generalRows`, `securityRows`, `hasRemainingWork`, `unmetCaps` and
+`clearedContextRows`. The
 remaining-work flag can be true when the deadline stopped the run before it
 could finish checking candidates. The cap list covers caps measured during
 that run. The `audit:prune` and `activitylog:clean` commands also report when
@@ -560,7 +602,11 @@ For a settings page, cache the typed result of `Audit::readiness()`. It validate
 retention configuration, prune time, signing configuration, the activity
 table's columns, widths, generated chain partition and indexes, and acquires
 and releases a short retention lock probe. It skips the stored hash format
-scan, as does `audit:check --quick`. Use the full check at deploy time and
+scan, as does `audit:check --quick`. `codes` holds an
+`AuditReadinessProblemEnum` for each entry of `problems`, in the same order:
+branch on the code, because the text can change. An upgrade command that checks
+before its migrations can ignore the codes for which `isSchemaProblem()` is
+true. Use the full check at deploy time and
 `audit:verify` to verify chain integrity.
 
 ## Querying
