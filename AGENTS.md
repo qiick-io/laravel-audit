@@ -60,5 +60,6 @@ Follow these rules from the first task. Read the linked topics when indicated an
 Shared Laravel 12–13 audit logging on PHP 8.4 and later. Spatie Activitylog v5 sets the PHP floor. The development stack uses Testbench, Pest, Pint and PHPStan at level `max`.
 
 - Security and privacy changes are red-first. Keep `composer.lock` out of git and use the maintainer's Git author identity. Agents never create tags or publish to Packagist.
+- For a user-visible change, add a fragment `changelog.d/<pr-or-branch-slug>.md` (see [`changelog.d/README.md`](changelog.d/README.md)). Never add entries to `CHANGELOG.md`.
 - Run a focused test with `composer test -- --filter=<name>`. Before pushing, run `composer test`, `composer lint` and `composer analyse`. Apply the mutation requirements in the linked topic.
 - Read [docs/agents/laravel-audit.md](docs/agents/laravel-audit.md) before changing audit attribution, reserved properties, redaction, schema, public API, anonymisation, retention or tests.
