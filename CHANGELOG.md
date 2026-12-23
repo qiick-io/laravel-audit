@@ -8,6 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.9] - 2026-12-23
+
+### Added
+
+- `Audit::withStatementLimits()` runs a product's own purge step, or the entry with its result, with the lock and statement timeouts of `audit.prune`.
+- `Audit::clearExpiredContext()` removes chosen properties from a batch of old entries and records the change in the audit chain. It never changes entries under a legal hold, erasure proofs or entries younger than `audit.security_retention_days`.
+
+### Changed
+
+- **Contributing:** a pull request now records its changes in its own file in `changelog.d/` instead of `CHANGELOG.md`. The release pull request folds the files into the new version section. CI fails when a pull request adds lines under `[Unreleased]`.
+
+### Upgrade notes
+
+- No migration. Products that use `RetentionStatementLimitService` or `ClearExpiredContextAction` should switch to the two methods above, because internal classes can change in any release. See [UPGRADING](UPGRADING.md#from-100-rc8-to-100-rc9).
+
 ## [1.0.0-rc.8] - 2026-12-23
 
 ### Upgrade notes
@@ -584,7 +599,8 @@ First pre-release. Before `1.0.0` any minor version may break the public API
   `composer.json` `require` entry with constraint rationale, usage,
   maintainer, license, known risk and an in-package exit plan.
 
-[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.8...HEAD
+[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.9...HEAD
+[1.0.0-rc.9]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.8...v1.0.0-rc.9
 [1.0.0-rc.8]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.7...v1.0.0-rc.8
 [1.0.0-rc.7]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.6...v1.0.0-rc.7
 [1.0.0-rc.6]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.5...v1.0.0-rc.6
