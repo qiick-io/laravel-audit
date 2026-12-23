@@ -1,0 +1,244 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Foundation\Testing\DatabaseMigrations;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Str;
+use Qiick\Audit\Audit;
+use Qiick\Audit\Data\RetentionPurgeResultData;
+
+/*
+ * Data minimisation: the newest-entries rule can keep an entry for years. Past
+ * the larger of its maximum age and the security floor, it loses what
+ * identifies the visitor, and the audit chain records the change.
+ */
+
+uses(DatabaseMigrations::class);
+
+const EXPIRING_CONTEXT = ['ip' => '192.0.2.7', 'ip_address' => '192.0.2.7', 'user_agent' => 'Browser', 'identifier' => 'ada@example.com', 'identifier_hash' => 'abc'];
+
+beforeEach(function (): void {
+    $this->travelTo(now('UTC')->setDate(2026, 12, 23)->setTime(12, 0));
+});
+
+/** @param array<string, mixed>|string|null $properties */
+function contextRow(?string $logName, int $age, array|string|null $properties = [...EXPIRING_CONTEXT, 'actor_kind' => 'user'], array $attributes = []): int
+{
+    return (int) DB::table('activity_log')->insertGetId([
+        'public_id' => (string) Str::uuid7(),
+        'log_name' => $logName,
+        'description' => 'Context fixture',
+        'properties' => is_array($properties) ? json_encode($properties) : $properties,
+        'created_at' => now('UTC')->subDays($age),
+        ...$attributes,
+    ]);
+}
+
+/** @return array<string, mixed>|null */
+function storedContext(int $id): ?array
+{
+    return json_decode((string) DB::table('activity_log')->where('id', $id)->value('properties'), true);
+}
+
+/** @return list<int> the ids that still have an IP address */
+function idsWithContext(): array
+{
+    return DB::table('activity_log')->where('is_erasure_record', false)->orderBy('id')->pluck('id')
+        ->map(fn (mixed $id): int => (int) $id)->filter(fn (int $id): bool => isset(storedContext($id)['ip']))->values()->all();
+}
+
+it('clears the context of kept entries of every log and keeps the chain verifiable', function (): void {
+    $expired = [contextRow('auth', 731), contextRow('projects', 731), contextRow(null, 731)];
+    $exact = contextRow('auth', 730);
+    $this->artisan('audit:seal')->assertSuccessful();
+
+    $this->artisan('audit:prune', ['--dry-run' => true])
+        ->expectsOutput('Would clear the identifying context of 3 expired rows that keep_latest keeps.')
+        ->assertSuccessful();
+    expect(idsWithContext())->toBe([...$expired, $exact]);
+
+    $this->artisan('audit:prune')
+        ->expectsOutput('Purged 0 general rows and 0 security rows.')
+        ->expectsOutput('Cleared the identifying context of 3 expired rows that keep_latest keeps.')
+        ->assertSuccessful();
+
+    foreach ($expired as $id) {
+        expect(storedContext($id))->toBe(['actor_kind' => 'user']);
+        $row = DB::table('activity_log')->find($id);
+        expect($row->personal_salt)->toBeNull()->and($row->anonymised_at)->not->toBeNull();
+    }
+
+    expect(idsWithContext())->toBe([$exact])
+        ->and(DB::table('activity_log')->where('is_erasure_record', true)->count())->toBe(1);
+    $this->artisan('audit:verify')->assertSuccessful();
+
+    // A second run finds nothing, and the proof joins the chain.
+    $this->artisan('audit:prune')->doesntExpectOutputToContain('identifying context')->assertSuccessful();
+    $this->travel(10)->minutes();
+    $this->artisan('audit:seal')->assertSuccessful();
+    $this->artisan('audit:verify')->assertSuccessful();
+    expect(DB::table('activity_log')->where('is_erasure_record', true)->count())->toBe(1);
+});
+
+it('waits for the larger of the maximum age, the security floor and the requested age', function (): void {
+    config()->set('audit.security_retention_days', 800);
+    config()->set('audit.retention.logs.projects', ['max_age_days' => 900]);
+    $kept = [contextRow('projects', 900), contextRow('other', 800)];
+    contextRow('projects', 901);
+    contextRow('other', 801);
+
+    $this->artisan('activitylog:clean', ['--days' => 901, '--force' => true])
+        ->doesntExpectOutputToContain('identifying context')->assertSuccessful();
+    $this->artisan('activitylog:clean', ['--force' => true])
+        ->expectsOutput('Cleared the identifying context of 2 expired record(s) that keep_latest keeps.')
+        ->assertSuccessful();
+
+    expect(idsWithContext())->toBe($kept);
+});
+
+it('leaves held entries, erasure proofs and other logs of a named clean alone', function (): void {
+    $held = contextRow('auth', 900, attributes: ['retain_until' => now('UTC')->addSecond()]);
+    $other = contextRow('projects', 900);
+    $proof = contextRow('audit', 900, attributes: ['is_erasure_record' => true]);
+    $lapsed = contextRow('auth', 900, attributes: ['retain_until' => now('UTC')]);
+
+    $this->artisan('activitylog:clean', ['log' => 'auth', '--force' => true])->assertSuccessful();
+
+    expect(idsWithContext())->toBe([$held, $other])
+        ->and(storedContext($lapsed))->toBe(['actor_kind' => 'user'])
+        ->and(Audit::prune()->clearedContextRows)->toBe(1)
+        ->and(storedContext($proof))->toHaveKey('ip')
+        ->and(idsWithContext())->toBe([$held]);
+});
+
+it('honours a hold set between the read and the change', function (): void {
+    $held = contextRow('auth', 900);
+    $cleared = contextRow('auth', 890);
+    $hasInterleaved = false;
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use ($held, &$hasInterleaved): void {
+        if (! $hasInterleaved && str_contains($query->sql, 'properties') && str_contains($query->sql, 'order by')) {
+            $hasInterleaved = true;
+            DB::table('activity_log')->where('id', $held)->update(['retain_until' => now('UTC')->addDay()]);
+        }
+    });
+
+    expect(Audit::prune()->clearedContextRows)->toBe(1)
+        ->and($hasInterleaved)->toBeTrue()
+        ->and(idsWithContext())->toBe([$held])
+        ->and(storedContext($cleared))->toBe(['actor_kind' => 'user']);
+});
+
+it('never records proof for entries the purge deletes', function (int $keepLatest, int $clearedRows): void {
+    config()->set('audit.retention.keep_latest', $keepLatest);
+    config()->set('audit.prune.max_rows_per_run', 1);
+    $sameTime = [contextRow('auth', 900), contextRow('auth', 900), contextRow('auth', 900), contextRow('auth', 899)];
+
+    do {
+        $result = Audit::prune();
+        $cleared = ($cleared ?? 0) + $result->clearedContextRows;
+    } while ($result->hasRemainingWork);
+
+    expect($cleared)->toBe($clearedRows)
+        ->and(DB::table('activity_log')->where('is_erasure_record', false)->orderBy('id')->pluck('id')->map(fn (mixed $id): int => (int) $id)->all())
+        ->toBe($keepLatest === 0 ? [] : array_slice($sameTime, -$keepLatest));
+})->with([[0, 0], [2, 2], [3, 3]]);
+
+it('removes only configured top-level keys and preserves the rest of the document', function (string $stored, ?string $expected): void {
+    $id = contextRow('auth', 900, $stored);
+    $result = Audit::prune();
+    $properties = DB::table('activity_log')->where('id', $id)->value('properties');
+
+    expect($result->hasRemainingWork)->toBeFalse()
+        ->and($result->clearedContextRows)->toBe(json_decode($stored) == json_decode((string) $expected) ? 0 : 1)
+        ->and(json_decode((string) $properties))->toEqual(json_decode((string) $expected));
+})->with([
+    'empty values' => ['{"ip":null,"a":{}}', '{"a":{}}'],
+    'only context' => ['{"ip":"192.0.2.7"}', '{}'],
+    'nested key' => ['{"old":{"ip":"192.0.2.7"}}', '{"old":{"ip":"192.0.2.7"}}'],
+    'value and list' => ['["ip"]', '["ip"]'],
+    'null byte in a value' => ['{"ip":"192.0.2.7","typed":"a\u0000b"}', '{"typed":"a\u0000b"}'],
+]);
+
+it('drops properties PHP cannot read, because their context cannot be told apart', function (): void {
+    $id = contextRow('auth', 900, '{"ip":"192.0.2.7","\u0000key":1}');
+
+    expect(Audit::prune()->clearedContextRows)->toBe(1)
+        ->and(DB::table('activity_log')->where('id', $id)->value('properties'))->toBeNull();
+});
+
+it('uses the configured keys, and an empty list keeps the context', function (): void {
+    $id = contextRow('auth', 900, ['ip' => '192.0.2.7', 'typed-phone' => '1', 'typedXphone' => '2']);
+    config()->set('audit.retention.context_keys', []);
+    expect(Audit::prune())->toEqual(new RetentionPurgeResultData(0, 0, false, []));
+
+    config()->set('audit.retention.context_keys', ['typed-phone']);
+    expect(Audit::prune()->clearedContextRows)->toBe(1)
+        ->and(storedContext($id))->toBe(['ip' => '192.0.2.7', 'typedXphone' => '2']);
+});
+
+it('defaults the keys for a published policy without them', function (): void {
+    config()->set('audit.retention', ['max_age_days' => 500]);
+    $id = contextRow('auth', 900);
+
+    expect(Audit::prune()->clearedContextRows)->toBe(1)
+        ->and(storedContext($id))->toBe(['actor_kind' => 'user']);
+});
+
+it('shares the row budget with the deletions and does not count entries it leaves', function (): void {
+    config()->set('audit.prune.max_rows_per_run', 2);
+    config()->set('audit.prune.chunk_size', 1);
+    config()->set('audit.retention.keep_latest', 5);
+    contextRow('auth', 1000, ['old' => ['ip' => '192.0.2.7']]);
+    foreach (range(1, 4) as $row) {
+        contextRow('auth', 950 - $row);
+    }
+    foreach (range(1, 6) as $row) {
+        contextRow('projects', 450 - $row, null);
+    }
+
+    $first = Audit::prune();
+    expect($first->generalRows)->toBe(1)
+        ->and($first->clearedContextRows)->toBe(1)
+        ->and($first->hasRemainingWork)->toBeTrue()
+        ->and(count(idsWithContext()))->toBe(3);
+
+    $second = Audit::prune();
+    expect($second->clearedContextRows)->toBe(2)->and($second->hasRemainingWork)->toBeTrue()
+        ->and(Audit::prune())->toEqual(new RetentionPurgeResultData(0, 0, false, [], 1))
+        ->and(idsWithContext())->toBe([]);
+});
+
+it('previews no more context than one run clears', function (): void {
+    config()->set('audit.prune.max_rows_per_run', 2);
+    foreach (range(1, 3) as $row) {
+        contextRow('auth', 900);
+    }
+
+    expect(Audit::prune(isDryRun: true))->toEqual(new RetentionPurgeResultData(0, 0, true, [], 2))
+        ->and(count(idsWithContext()))->toBe(3)
+        ->and(Audit::prune())->toEqual(new RetentionPurgeResultData(0, 0, true, [], 2))
+        ->and(count(idsWithContext()))->toBe(1);
+});
+
+it('rolls a batch back when the deadline passes before its proof is written', function (): void {
+    config()->set('audit.prune.max_seconds_per_run', 1);
+    $ids = [contextRow('auth', 900), contextRow('auth', 890)];
+    $this->artisan('audit:seal')->assertSuccessful();
+    $hasDelayed = false;
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$hasDelayed): void {
+        if (! $hasDelayed && str_starts_with($query->sql, 'update')) {
+            $hasDelayed = true;
+            usleep(1_100_000);
+        }
+    });
+
+    expect(Audit::prune())->toEqual(new RetentionPurgeResultData(0, 0, true, []))
+        ->and($hasDelayed)->toBeTrue()
+        ->and(idsWithContext())->toBe($ids);
+    $this->artisan('audit:verify')->assertSuccessful();
+    expect(Audit::prune()->clearedContextRows)->toBe(2);
+    $this->artisan('audit:verify')->assertSuccessful();
+});

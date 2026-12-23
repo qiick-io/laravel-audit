@@ -1,0 +1,218 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Qiick\Audit\Services;
+
+use Closure;
+use Illuminate\Database\Connection;
+use Illuminate\Database\MySqlConnection;
+use Illuminate\Database\PostgresConnection;
+use Qiick\Audit\Exceptions\RetentionDeadlineException;
+use Throwable;
+
+/**
+ * Bounds every statement one purge runs on the activity table: none starts
+ * past the deadline, and the database session gives each one short lock and
+ * statement timeouts. Other statements keep the normal session, because the
+ * cache can share this connection: a limit that failed the release of the
+ * purge lock would leave it held for its whole lease.
+ *
+ * shortcut: a running DELETE or UPDATE on MySQL has no time limit, only its
+ * lock waits do, and a statement Laravel retries on a new connection runs
+ * without the limits. Upgrade when either has a server setting or a hook.
+ *
+ * @internal
+ */
+final class RetentionStatementLimitService
+{
+    private const int MILLISECONDS_PER_SECOND = 1000;
+
+    private readonly string $activityTarget;
+
+    private bool $isActive = false;
+
+    private bool $isLimited = false;
+
+    /** @var array<string, string> */
+    private array $originalSettings = [];
+
+    public function __construct(
+        private readonly Connection $connection,
+        string $table,
+        private readonly int|float $deadline,
+        private readonly ?int $lockTimeoutSeconds,
+        private readonly ?int $statementTimeoutSeconds,
+    ) {
+        // The exact quoted name: a lock table may be named activity_log_locks,
+        // sit in a schema named activity_log or, on PostgreSQL, differ only in
+        // case. So only the keywords ignore case.
+        $quotedTable = preg_quote($connection->getQueryGrammar()->wrapTable($table), '/');
+        $this->activityTarget = "/\\b(?i:from|into|update|join) {$quotedTable}(?!\\.)/";
+    }
+
+    /**
+     * @template TResult
+     *
+     * @param  Closure(): TResult  $work
+     * @return TResult
+     *
+     * @throws RetentionDeadlineException when the next statement would start past the deadline
+     */
+    public function run(Closure $work): mixed
+    {
+        // PostgreSQL refuses to restore a setting in a failed transaction, and
+        // dropping the session would take the caller's own work with it.
+        $hasSessionLimits = $this->connection->transactionLevel() === 0;
+        $this->isActive = true;
+        // Laravel cannot unregister the hook, so it stays inert after the run.
+        $this->connection->beforeExecuting(fn (string $query) => $this->beforeStatement($query, $hasSessionLimits));
+
+        try {
+            return $work();
+        } finally {
+            $this->isActive = false;
+
+            // Also when the last statement already restored them: a rollback
+            // on PostgreSQL brings back the values from before its transaction.
+            try {
+                $this->setSession($this->originalSettings);
+            } catch (Throwable $restoreFailure) {
+                $this->dropSession($restoreFailure);
+            }
+        }
+    }
+
+    /** Runs cleanup or reporting whose own failure must not replace the error that led to it. */
+    public static function withoutMasking(Closure $cleanup): void
+    {
+        try {
+            $cleanup();
+        } catch (Throwable $cleanupFailure) {
+            rescue(static fn () => report($cleanupFailure), report: false);
+        }
+    }
+
+    private function beforeStatement(string $query, bool $hasSessionLimits): void
+    {
+        if (! $this->isActive) {
+            return;
+        }
+
+        $isActivityStatement = preg_match($this->activityTarget, $query) === 1;
+
+        if ($isActivityStatement && hrtime(true) >= $this->deadline) {
+            throw new RetentionDeadlineException('The activity purge reached its time budget.');
+        }
+
+        if (! $hasSessionLimits || $isActivityStatement === $this->isLimited) {
+            return;
+        }
+
+        // The statements that change the session run through this hook too.
+        $this->isActive = false;
+
+        try {
+            if ($isActivityStatement) {
+                $this->limitSession();
+            } else {
+                $this->liftSessionLimits();
+            }
+        } finally {
+            $this->isActive = true;
+        }
+    }
+
+    private function limitSession(): void
+    {
+        $limits = $this->sessionLimits();
+
+        if ($limits !== []) {
+            // Kept before the change, so a failure halfway is still undone.
+            $this->originalSettings = $this->readSession(array_keys($limits));
+            $this->setSession($limits);
+        }
+
+        $this->isLimited = true;
+    }
+
+    private function liftSessionLimits(): void
+    {
+        try {
+            $this->setSession($this->originalSettings);
+        } catch (Throwable $restoreFailure) {
+            // Dropping the session now would let the rest of the purge's own
+            // transaction commit in parts. Roll it back; run() drops the session.
+            if ($this->connection->transactionLevel() > 0) {
+                throw $restoreFailure;
+            }
+
+            $this->dropSession($restoreFailure);
+        }
+
+        $this->isLimited = false;
+    }
+
+    /** A session that keeps the short limits must not serve other work. Drop it first: reporting can fail too. */
+    private function dropSession(Throwable $restoreFailure): void
+    {
+        $this->connection->disconnect();
+        self::withoutMasking(static fn () => report($restoreFailure));
+    }
+
+    /** @return array<string, string> the value of each setting in its own unit */
+    private function sessionLimits(): array
+    {
+        $lockSettings = [];
+        $statementSettings = [];
+
+        if ($this->connection instanceof PostgresConnection) {
+            $lockSettings = ['lock_timeout' => $this->lockTimeoutSeconds.'s'];
+            $statementSettings = ['statement_timeout' => $this->statementTimeoutSeconds.'s'];
+        } elseif ($this->connection instanceof MySqlConnection) {
+            $this->connection->reconnectIfMissingConnection();
+            $lockSettings = ['innodb_lock_wait_timeout' => (string) $this->lockTimeoutSeconds, 'lock_wait_timeout' => (string) $this->lockTimeoutSeconds];
+            $statementSettings = $this->connection->isMaria()
+                ? ['max_statement_time' => (string) $this->statementTimeoutSeconds]
+                : ['max_execution_time' => (string) ($this->statementTimeoutSeconds * self::MILLISECONDS_PER_SECOND)];
+        }
+
+        return [
+            ...($this->lockTimeoutSeconds === null ? [] : $lockSettings),
+            ...($this->statementTimeoutSeconds === null ? [] : $statementSettings),
+        ];
+    }
+
+    /**
+     * @param  list<string>  $names
+     * @return array<string, string>
+     */
+    private function readSession(array $names): array
+    {
+        $isPostgres = $this->connection instanceof PostgresConnection;
+        $columns = array_map(fn (string $name): string => $isPostgres ? "current_setting('{$name}') as {$name}" : "@@session.{$name} as {$name}", $names);
+        /** @var array<string, int|float|string> $settings */
+        $settings = (array) $this->connection->selectOne('select '.implode(', ', $columns), useReadPdo: false);
+
+        return array_map(strval(...), $settings);
+    }
+
+    /** @param array<string, string> $settings */
+    private function setSession(array $settings): void
+    {
+        if ($settings === []) {
+            return;
+        }
+
+        // One statement, so the settings change together.
+        if ($this->connection instanceof PostgresConnection) {
+            $changes = array_map(fn (string $name, string $value): string => "set_config('{$name}', '{$value}', false)", array_keys($settings), $settings);
+            $this->connection->selectOne('select '.implode(', ', $changes), useReadPdo: false);
+
+            return;
+        }
+
+        $changes = array_map(fn (string $name, string $value): string => "session {$name} = {$value}", array_keys($settings), $settings);
+        $this->connection->statement('set '.implode(', ', $changes));
+    }
+}

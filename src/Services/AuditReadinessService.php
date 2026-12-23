@@ -10,6 +10,7 @@ use Illuminate\Support\Str;
 use InvalidArgumentException;
 use PDOException;
 use Qiick\Audit\Data\AuditReadinessData;
+use Qiick\Audit\Enums\AuditReadinessProblemEnum;
 use Qiick\Audit\Models\Activity;
 use RuntimeException;
 use Throwable;
@@ -24,6 +25,8 @@ use Throwable;
  * widths, the indexes the package queries by, and every stored hash format.
  *
  * @internal Use Audit::readiness() for settings-page readiness.
+ *
+ * @phpstan-type ReadinessProblem array{AuditReadinessProblemEnum, string}
  */
 final class AuditReadinessService
 {
@@ -41,7 +44,7 @@ final class AuditReadinessService
             $subjectIdColumn = Activity::idColumn('subject_id');
             $causerIdColumn = Activity::idColumn('causer_id');
         } catch (InvalidArgumentException $invalidConfiguration) {
-            return new AuditReadinessData([$invalidConfiguration->getMessage()]);
+            return self::result([[AuditReadinessProblemEnum::InvalidConfiguration, $invalidConfiguration->getMessage()]]);
         }
 
         try {
@@ -53,12 +56,12 @@ final class AuditReadinessService
             }
         } catch (Throwable $lockFailure) {
             if ($lockFailure instanceof InvalidArgumentException) {
-                return new AuditReadinessData([$lockFailure->getMessage()]);
+                return self::result([[AuditReadinessProblemEnum::UnsafeLockStore, $lockFailure->getMessage()]]);
             }
 
             report($lockFailure);
 
-            return new AuditReadinessData(['The audit retention lock store is not ready. Check the backend connection and cache.default (usually CACHE_STORE).']);
+            return self::result([[AuditReadinessProblemEnum::LockStoreUnavailable, 'The audit retention lock store is not ready. Check the backend connection and cache.default (usually CACHE_STORE).']]);
         }
 
         try {
@@ -66,8 +69,14 @@ final class AuditReadinessService
         } catch (PDOException $databaseFailure) {
             report($databaseFailure);
 
-            return new AuditReadinessData(['The activity log schema is not ready. Check the audit database connection.']);
+            return self::result([[AuditReadinessProblemEnum::DatabaseUnavailable, 'The activity log schema is not ready. Check the audit database connection.']]);
         }
+    }
+
+    /** @param list<ReadinessProblem> $problems */
+    private static function result(array $problems): AuditReadinessData
+    {
+        return new AuditReadinessData(array_column($problems, 1), array_column($problems, 0));
     }
 
     private function checkSchema(Activity $activity, ActivityHashService $hashes, string $subjectIdColumn, string $causerIdColumn, bool $isQuick): AuditReadinessData
@@ -93,9 +102,9 @@ final class AuditReadinessService
         ];
 
         if (! $schema->hasColumns($table, $requiredColumns)) {
-            return new AuditReadinessData([
-                "The {$table} table is missing or lacks the columns ".implode(', ', $requiredColumns).'.',
-                self::BETA_SCHEMA_FIX,
+            return self::result([
+                [AuditReadinessProblemEnum::MissingColumns, "The {$table} table is missing or lacks the columns ".implode(', ', $requiredColumns).'.'],
+                [AuditReadinessProblemEnum::SchemaFixHint, self::BETA_SCHEMA_FIX],
             ]);
         }
 
@@ -106,20 +115,20 @@ final class AuditReadinessService
         // SQLite's INTEGER is 64-bit, while PostgreSQL names BIGINT int8 in catalogues.
         $hasIntegerPositions = in_array($positionType, ['integer', 'bigint', 'int8'], true);
         $problems = [
-            ...($hasIntegerPositions ? [] : ['needs a 64-bit integer chain_position']),
-            ...($chainPartition === null ? ['needs a generated chain_partition for unique seal positions'] : []),
+            ...($hasIntegerPositions ? [] : [[AuditReadinessProblemEnum::InvalidColumn, 'needs a 64-bit integer chain_position']]),
+            ...($chainPartition === null ? [[AuditReadinessProblemEnum::InvalidColumn, 'needs a generated chain_partition for unique seal positions']] : []),
             ...$this->columnProblems($columns, $minimumWidths, [$subjectIdColumn, $causerIdColumn]),
             ...$this->missingIndexes($schema->getIndexes($table), $subjectIdColumn, $causerIdColumn),
             ...($isQuick ? [] : $this->unknownHashFormats($activity, $hashes)),
         ];
 
         if ($problems === []) {
-            return new AuditReadinessData([]);
+            return self::result([]);
         }
 
-        return new AuditReadinessData([
-            ...array_map(fn (string $problem): string => "The {$table} table {$problem}.", $problems),
-            self::BETA_SCHEMA_FIX,
+        return self::result([
+            ...array_map(fn (array $problem): array => [$problem[0], "The {$table} table {$problem[1]}."], $problems),
+            [AuditReadinessProblemEnum::SchemaFixHint, self::BETA_SCHEMA_FIX],
         ]);
     }
 
@@ -131,7 +140,7 @@ final class AuditReadinessService
      * @param  list<array{name: string, type: string, type_name: string}>  $columns
      * @param  array<string, int>  $minimumWidths
      * @param  list<string>  $morphIdColumns
-     * @return list<string>
+     * @return list<ReadinessProblem>
      */
     private function columnProblems(array $columns, array $minimumWidths, array $morphIdColumns): array
     {
@@ -143,9 +152,9 @@ final class AuditReadinessService
             }
 
             if (in_array($name, $morphIdColumns, true) && preg_match('/\A(?:tinyint|smallint|mediumint|bigint|integer|int[248]?)\z/', $typeName) === 1) {
-                $problems[] = "has {$type} for {$name}. The morph ID {$name} must use a string column of at least {$minimumWidths[$name]} characters";
+                $problems[] = [AuditReadinessProblemEnum::InvalidColumn, "has {$type} for {$name}. The morph ID {$name} must use a string column of at least {$minimumWidths[$name]} characters"];
             } elseif (preg_match('/\((\d+)\)/', $type, $width) === 1 && $width[1] < $minimumWidths[$name]) {
-                $problems[] = "stores {$name} in {$type}, narrower than the {$minimumWidths[$name]} characters the package writes";
+                $problems[] = [AuditReadinessProblemEnum::InvalidColumn, "stores {$name} in {$type}, narrower than the {$minimumWidths[$name]} characters the package writes"];
             }
         }
 
@@ -157,7 +166,7 @@ final class AuditReadinessService
      * columns, or tenant pages, prune, erasure and the chain scan the table.
      *
      * @param  list<array{columns: list<string>, unique: bool}>  $indexes
-     * @return list<string>
+     * @return list<ReadinessProblem>
      */
     private function missingIndexes(array $indexes, string $subjectIdColumn, string $causerIdColumn): array
     {
@@ -182,7 +191,7 @@ final class AuditReadinessService
             }
 
             if (! $isIndexed) {
-                $problems[] = 'has no '.($shouldBeUnique ? 'unique ' : '').'index on ('.implode(', ', $requiredColumns).')';
+                $problems[] = [AuditReadinessProblemEnum::MissingIndex, 'has no '.($shouldBeUnique ? 'unique ' : '').'index on ('.implode(', ', $requiredColumns).')'];
             }
         }
 
@@ -193,7 +202,7 @@ final class AuditReadinessService
      * A stored hash this release cannot recompute would fail audit:verify
      * forever: the deploy stops before such a release goes live.
      *
-     * @return list<string>
+     * @return list<ReadinessProblem>
      */
     private function unknownHashFormats(Activity $activity, ActivityHashService $hashes): array
     {
@@ -207,7 +216,7 @@ final class AuditReadinessService
             }
 
             if ($query->exists()) {
-                $problems[] = "holds a {$column} in a format this release does not know";
+                $problems[] = [AuditReadinessProblemEnum::UnknownHashFormat, "holds a {$column} in a format this release does not know"];
             }
         }
 
