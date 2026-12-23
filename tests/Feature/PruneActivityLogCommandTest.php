@@ -10,7 +10,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 /*
- * Retention (Luca, 2026-11-23, design §10): every log is kept 365 days, the
+ * Retention: every log is kept 365 days, the
  * `auth` security log 730 days. audit:prune deletes in two chunked passes on
  * created_at, so a 365-day pass can never purge an auth row early; it
  * is what Spatie's activitylog:clean runs too (CleanActivityLogActionTest).

@@ -28,7 +28,7 @@ use Spatie\Activitylog\Support\ActivityBuffer;
 use Spatie\Activitylog\Support\PendingActivityLog;
 
 /*
- * Server-side attribution on every logged row (design §3.1, §4): the
+ * Server-side attribution on every logged row: the
  * reserved property keys, the causer rule, the organisation stamp and the
  * request id. The package writes them after every product beforeLogging
  * callback, so the server always wins.

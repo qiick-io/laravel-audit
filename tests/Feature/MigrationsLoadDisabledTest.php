@@ -9,7 +9,7 @@ use Qiick\Audit\Tests\Support\PackageTestCase;
 
 /**
  * externa 1.x sets audit.migrations.load = false and adopts the table through
- * its own additive migrations (design §6.2).
+ * its own additive migrations.
  */
 final class MigrationsLoadDisabledTest extends PackageTestCase
 {

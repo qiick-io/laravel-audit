@@ -199,7 +199,7 @@ fails.
 
 ## Reserved property keys
 
-Written by the package on every row, never by callers (design §3.1): `ip`,
+Written by the package on every row, never by callers: `ip`,
 `user_agent`, `actor_kind`, `api_key_id`, `api_key_prefix`,
 `api_key_created_by`, `oauth_client_id`, `impersonator_id`,
 `anonymised_rows`, `erasure_organisation_id`. The erasure recorder writes
@@ -319,8 +319,7 @@ migration, never in place:
   and `causer_id`, each a nullable `string(64)` holding a bigint, UUID or ULID
   key as a string. Every read and write path (model relations, scopes,
   `ActivityLogger`, the anonymiser, the eraser) uses the configured names. No
-  other column is configurable, and widening a column in place is excluded
-  (design §6.2).
+  other column is configurable, and widening a column in place is excluded.
 - **Row formats.** `schema_version` `0` (legacy externa shape: bigint
   `api_key_id`, attribution keys not guaranteed), `1` (historical audit
   shape with reserved attribution keys, UUID `api_key_id` and string morph

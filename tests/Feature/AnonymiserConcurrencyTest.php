@@ -15,7 +15,7 @@ use Qiick\Audit\Tests\Support\CreatesKeyedRecordTables;
 use Qiick\Audit\Tests\Support\Models\AuthenticatableRecord;
 
 /*
- * Codex review, concurrent erasures: one row can belong to two people (one
+ * Concurrent erasures: one row can belong to two people (one
  * causer, the other subject). Two erasures in independent database sessions
  * must not overwrite each other: the second one to write would otherwise put
  * back the name the first one scrubbed. The anonymiser locks the rows it

@@ -4,7 +4,7 @@ declare(strict_types=1);
 use Illuminate\Support\Arr;
 
 /*
- * docs/public-api.md is the public surface (checklist item 14): every class,
+ * docs/public-api.md is the public surface: every class,
  * interface, enum and trait in src/ says whether it belongs to it (@api) or
  * not (@internal), and the page lists every @api one, and nothing else.
  */
