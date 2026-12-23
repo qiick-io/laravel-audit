@@ -155,15 +155,19 @@ it('never records proof for entries the purge deletes', function (int $keepLates
     config()->set('audit.prune.max_rows_per_run', 1);
     $sameTime = [contextRow('auth', 900), contextRow('auth', 900), contextRow('auth', 900), contextRow('auth', 899)];
 
+    $cleared = 0;
+    $runs = 0;
+
     do {
         $result = Audit::prune();
-        $cleared = ($cleared ?? 0) + $result->clearedContextRows;
-    } while ($result->hasRemainingWork);
+        $cleared += $result->clearedContextRows;
+        $runs++;
+    } while ($result->hasRemainingWork && $runs < 10);
 
     expect($cleared)->toBe($clearedRows)
         ->and(DB::table('activity_log')->where('is_erasure_record', false)->orderBy('id')->pluck('id')->map(fn (mixed $id): int => (int) $id)->all())
         ->toBe($keepLatest === 0 ? [] : array_slice($sameTime, -$keepLatest));
-})->with([[0, 0], [2, 2], [3, 3]]);
+})->with([[0, 0], [1, 1], [2, 2], [3, 3]]);
 
 it('removes only configured top-level keys and preserves the rest of the document', function (string $stored, ?string $expected): void {
     $id = contextRow('auth', 900, $stored);
@@ -242,7 +246,9 @@ it('previews no more context than one run clears', function (): void {
     expect(Audit::prune(isDryRun: true))->toEqual(new RetentionPurgeResultData(0, 0, true, [], 2))
         ->and(count(idsWithContext()))->toBe(3)
         ->and(Audit::prune())->toEqual(new RetentionPurgeResultData(0, 0, true, [], 2))
-        ->and(count(idsWithContext()))->toBe(1);
+        ->and(count(idsWithContext()))->toBe(1)
+        // Both runs stopped at the row budget, not by retrying until the time budget.
+        ->and(PurgeClock::$elapsedNanoseconds)->toBeLessThan(1_000_000_000);
 });
 
 it('rolls a batch back when the deadline passes before its proof is written', function (): void {

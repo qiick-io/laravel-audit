@@ -365,16 +365,6 @@ final readonly class RetentionPurgeService
             $available = $this->maxRowsPerRun - array_sum($totals);
             $share = intdiv($available, $remainingPasses) + ($available % $remainingPasses === 0 ? 0 : 1);
 
-            if ($pass['maxRows'] === null && $pass['isContext']) {
-                $pending[$index] = $this->clearExpiredContext($pass['eligible'], $totals, $isDryRun, $share);
-
-                if ($pending[$index] && $share < $available) {
-                    $queue[] = $index;
-                }
-
-                continue;
-            }
-
             $eligible = $this->withoutPreviewedRows($pass['eligible'], $rows, $previewedScopes);
 
             $readExcess = null;
@@ -390,9 +380,11 @@ final readonly class RetentionPurgeService
                     && $this->hasActionableLogCaps($passes, $rows, $previewedScopes);
             }
 
-            $outcome = $deferTableCap
-                ? ['hasRemainingWork' => true]
-                : $this->pruneCandidates($eligible, $totals, $isDryRun, $share, $capBudget, $readExcess);
+            $outcome = match (true) {
+                $deferTableCap => ['hasRemainingWork' => true],
+                $pass['maxRows'] === null && $pass['isContext'] => ['hasRemainingWork' => $this->clearExpiredContext($eligible, $totals, $isDryRun, $share)],
+                default => $this->pruneCandidates($eligible, $totals, $isDryRun, $share, $capBudget, $readExcess),
+            };
             $pending[$index] = $outcome['hasRemainingWork'];
 
             $canRetry = $deferTableCap ? $queue !== [] : $share < $available;
@@ -422,7 +414,7 @@ final readonly class RetentionPurgeService
     {
         $position = Cache::get($key);
 
-        return is_int($position) && $position > 0 ? $position : 0;
+        return is_int($position) ? max(0, $position) : 0;
     }
 
     /**
