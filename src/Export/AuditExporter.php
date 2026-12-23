@@ -132,7 +132,7 @@ final class AuditExporter
      * second store and no second ownership rule.
      *
      * @param  list<string>  $publicIds  principal and credential UUIDs held by the person
-     * @return array{activity_log: array{basis: 'observed', rows: list<array<string, scalar|null>>}}
+     * @return array{activity_log: array{basis: 'observed', rows: \Generator<int, array<string, scalar|null>>}}
      */
     public function export(
         #[SensitiveParameter] string $userId,
@@ -144,37 +144,49 @@ final class AuditExporter
         $organisationId = $organisationId === null ? null : self::uuid($organisationId);
         $tombstone = AuditConfigService::erasureTombstone(config());
         $subject = new ErasureSubjectData($this->userRefs($userId), $tombstone);
+
+        return [
+            'activity_log' => [
+                'basis' => 'observed',
+                'rows' => $this->exportedRows($subject, $publicIds, $organisationId),
+            ],
+        ];
+    }
+
+    /**
+     * Stream one exported row at a time so a large subject does not have to
+     * fit in memory. `export()` returns this generator as `rows`.
+     *
+     * @param  list<string>  $publicIds
+     * @return \Generator<int, array<string, scalar|null>>
+     */
+    private function exportedRows(
+        ErasureSubjectData $subject,
+        array $publicIds,
+        ?string $organisationId,
+    ): \Generator {
         $activityModel = Activity::newConfiguredModel();
+        $subjectIdColumn = Activity::idColumn('subject_id');
+        $causerIdColumn = Activity::idColumn('causer_id');
 
         try {
-            $rows = $this->anonymiser->ownedRowsForExport($activityModel, $subject, $publicIds, $organisationId);
+            foreach ($this->anonymiser->ownedRowsForExport($activityModel, $subject, $publicIds, $organisationId) as $row) {
+                yield self::exportRow(
+                    $row,
+                    ActivityAnonymiser::rowOwnership(
+                        self::ownershipRow($row, $subjectIdColumn, $causerIdColumn),
+                        $subject,
+                        $publicIds,
+                        $subjectIdColumn,
+                        $causerIdColumn,
+                    ),
+                );
+            }
         } catch (QueryException) {
             // Laravel includes bound values in query exceptions and their
             // messages. Do not attach the original exception to the failure.
             throw new RuntimeException('The audit export could not read its database rows.');
         }
-
-        $subjectIdColumn = Activity::idColumn('subject_id');
-        $causerIdColumn = Activity::idColumn('causer_id');
-
-        return [
-            'activity_log' => [
-                'basis' => 'observed',
-                'rows' => array_map(
-                    fn (array $row): array => self::exportRow(
-                        $row,
-                        ActivityAnonymiser::rowOwnership(
-                            self::ownershipRow($row, $subjectIdColumn, $causerIdColumn),
-                            $subject,
-                            $publicIds,
-                            $subjectIdColumn,
-                            $causerIdColumn,
-                        ),
-                    ),
-                    $rows,
-                ),
-            ],
-        ];
     }
 
     /**

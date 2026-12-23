@@ -3,6 +3,28 @@
 This guide covers the pre-release sequence and the transition to the first
 release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
+## After 1.0.0-rc.9
+
+Run the package migrations. MySQL and MariaDB widen `activity_log.description`
+from `TEXT` to `MEDIUMTEXT`. A product that loads its own table
+(`audit.migrations.load` = false) must run the same `ALTER` itself.
+`audit:check` fails on MySQL and MariaDB until that column is `MEDIUMTEXT`
+or `LONGTEXT`.
+
+`Activity::create()` and `saveQuietly()` now apply the same write path as
+`activity()->log()`: secret floor, server attribution, current
+`schema_version`, UTC timestamps and normalised `log_name`. A product that
+wrote audit rows with `Activity::query()->create()` keeps that call; the
+stored row is no longer missing those guarantees.
+
+`AuditExporter::export()` returns `rows` as an iterable, not a list. Iterate
+it, or collect it only when the whole export must be held in memory.
+
+An empty entry in `audit.sensitive_parts` or `audit.sensitive_attributes`,
+and a tombstone that looks like an email address or a phone number, now fail
+boot and `audit:check`. `AuditActorData` refuses an `apiKeyPrefix` longer
+than 32 characters and trims `apiKeyCreatedBy` before the internal-id check.
+
 ## From 1.0.0-rc.8 to 1.0.0-rc.9
 
 No migration and no change of behaviour. If your product uses these internal

@@ -348,8 +348,11 @@ user agent, credential links or causer id; rows they only acted on for
 somebody else, also through their API key, carry a reference
 (`scope: reference`) with no other person's values or morph ids. Scope uses
 the eraser's ownership rule, so export and erasure agree row by row. The internal bigint id is omitted,
-secrets the person set are exported as `{"value":null,"secret":true}`, internal
-digests and signing material are omitted, and dates are RFC 3339 UTC. See
+secrets the person set are exported as `{"value":null,"secret":true}`, secret
+hashes, replay keys and signing material inside `properties` and
+`attribute_changes` are omitted, own rows still carry `content_hash`,
+`previous_hash` and `chain_key`, and dates are RFC 3339 UTC. Stream `rows`
+rather than collecting them: a large subject does not fit in a list. See
 `docs/public-api.md` for the exact JSON shape.
 
 ### Erasure perimeter and caller duties

@@ -267,6 +267,8 @@ the impersonating principal's public id, and erasure will clear it like
   `audit.migrations.load` is false. The columns are in
   `docs/reference-schema.md`. The first RC freezes the migration as described
   in the [upgrade guide](../UPGRADING.md#after-the-rc).
+- `2026_12_23_000000_widen_activity_log_description.php` widens MySQL and
+  MariaDB `description` from `TEXT` to `MEDIUMTEXT`.
 
 ## Wire and storage formats
 
@@ -286,10 +288,12 @@ the impersonating principal's public id, and erasure will clear it like
   pagination (`ORDER BY created_at, id`) and for the hash chain, so two rows
   with the same timestamp have one stable order on every engine.
 - `AuditExporter::export()` returns
-  `['activity_log' => ['basis' => 'observed', 'rows' => …]]`. The store basis
-  is the conservative floor for a mixed store; every row carries a scalar
-  `basis` that overrides it: `provided` when the person caused or created the
-  activity, `observed` when somebody else did.
+  `['activity_log' => ['basis' => 'observed', 'rows' => …]]`. `rows` is an
+  iterable of one exported row at a time, so a large subject stays within
+  bounded memory; collect it only when the whole export must be a list. The
+  store basis is the conservative floor for a mixed store; every row carries a
+  scalar `basis` that overrides it: `provided` when the person caused or
+  created the activity, `observed` when somebody else did.
 - Scope follows the same ownership decision as erasure. Both attribute the
   top-level IP address and user agent to the causer or credential holder, with
   one privacy exception. When an eligible row has no causer, erasure also

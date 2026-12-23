@@ -340,6 +340,17 @@ function retypeActivityColumn(string $column, string $type): void
     }
 }
 
+it('fails when MySQL description is still TEXT', function (): void {
+    if (! in_array(DB::getDriverName(), ['mysql', 'mariadb'], true)) {
+        $this->markTestSkipped('MySQL TEXT is the only engine that truncates descriptions at 65,535 bytes.');
+    }
+
+    DB::statement('ALTER TABLE activity_log MODIFY description TEXT NOT NULL');
+
+    expect(Artisan::call('audit:check'))->toBe(1)
+        ->and(Artisan::output())->toContain('stores description in text, narrower than the MEDIUMTEXT the package writes on MySQL and MariaDB');
+})->group('schema-validation');
+
 it('fails only when a column is narrower than the values the package writes', function (string $column, int $width): void {
     retypeActivityColumn($column, "varchar({$width})");
     $this->artisan('audit:check')->expectsOutput('Audit configuration and table are ready.')->assertExitCode(0);

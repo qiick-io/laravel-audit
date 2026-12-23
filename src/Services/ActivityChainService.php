@@ -7,7 +7,9 @@ namespace Qiick\Audit\Services;
 use Closure;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\ConnectionInterface;
+use Illuminate\Database\DeadlockException;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
@@ -135,6 +137,11 @@ final class ActivityChainService
                 } while ($afterId !== null);
             } catch (UniqueConstraintViolationException) {
                 // A concurrent seal claimed a position. The losing chunk rolled back.
+            } catch (DeadlockException|QueryException $exception) {
+                if (! self::isDeadlock($exception)) {
+                    throw $exception;
+                }
+                // A concurrent seal deadlocked. The losing chunk rolled back.
             }
         }
 
@@ -144,6 +151,26 @@ final class ActivityChainService
         }
 
         return ['sealed' => $sealedRows, 'failed_chains' => $failedChains];
+    }
+
+    /**
+     * Laravel rethrows a concurrency failure from an exhausted transaction as
+     * a QueryException (or a DeadlockException from a nested transaction).
+     * Other query failures must still reach the caller.
+     */
+    private static function isDeadlock(QueryException|DeadlockException $exception): bool
+    {
+        if ($exception instanceof DeadlockException) {
+            return true;
+        }
+
+        if (in_array($exception->getCode(), [40001, '40001', 40_001, '40P01', 1213, '1213'], true)) {
+            return true;
+        }
+
+        $message = strtolower($exception->getMessage());
+
+        return str_contains($message, 'deadlock');
     }
 
     /** @return array{sealed: int, skipped: int, after_id: ?string}|null Null means the head failed verification. */

@@ -15,7 +15,9 @@ use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use LogicException;
+use Qiick\Audit\Actions\LogActivityAction;
 use Qiick\Audit\Services\AuditConfigService;
+use Qiick\Audit\Services\SecretAttributeFloorService;
 use Spatie\Activitylog\Models\Activity as SpatieActivity;
 
 /**
@@ -32,6 +34,9 @@ use Spatie\Activitylog\Models\Activity as SpatieActivity;
  * the scopes bind ids as strings: the columns are string(64), and an integer
  * binding makes PostgreSQL refuse `varchar = integer` and MySQL compare the
  * column as a number (`'01' = 1`).
+ *
+ * Eloquent inserts (`create()`, `save()`, `saveQuietly()`) run the package
+ * write path, so they cannot skip the secret floor or server attribution.
  *
  * @property string $public_id
  * @property string|null $organisation_id
@@ -137,6 +142,48 @@ class Activity extends SpatieActivity
     public function isFillable($key): bool
     {
         return ! in_array($key, self::packageColumns(), true) && parent::isFillable($key);
+    }
+
+    /**
+     * The collection casts encode JSON as soon as the attribute is set, so
+     * malformed UTF-8 in a property would throw before the write path runs
+     * and the event would be lost.
+     *
+     * @param  string  $key
+     */
+    public function setAttribute($key, $value)
+    {
+        if (($key === 'properties' || $key === 'attribute_changes') && $value !== null) {
+            $value = SecretAttributeFloorService::storedJsonValue($value);
+        }
+
+        return parent::setAttribute($key, $value);
+    }
+
+    /**
+     * Every Eloquent insert goes through the package write path, including
+     * `Activity::create()` and `saveQuietly()`. Query-builder inserts stay
+     * outside the model.
+     *
+     * @param  Builder<static>  $query
+     */
+    protected function performInsert(Builder $query): bool
+    {
+        $logActivityActionClass = config('activitylog.actions.log_activity');
+
+        if (! is_string($logActivityActionClass)) {
+            throw new LogicException('activitylog.actions.log_activity must extend '.LogActivityAction::class.'.');
+        }
+
+        $logActivityAction = app($logActivityActionClass);
+
+        if (! $logActivityAction instanceof LogActivityAction) {
+            throw new LogicException('activitylog.actions.log_activity must extend '.LogActivityAction::class.'.');
+        }
+
+        $logActivityAction->prepareForWrite($this);
+
+        return parent::performInsert($query);
     }
 
     /**
