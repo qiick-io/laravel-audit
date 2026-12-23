@@ -10,7 +10,9 @@ use Illuminate\Database\QueryException;
 use Illuminate\Database\SQLiteConnection;
 use Illuminate\Support\Facades\Exceptions;
 use Qiick\Audit\Exceptions\RetentionDeadlineException;
+use Qiick\Audit\Services\AuditSnapshotService;
 use Qiick\Audit\Services\RetentionStatementLimitService;
+use Qiick\Audit\Tests\Support\PurgeClock;
 
 /*
  * Every engine's connection class runs here against a recorded server, so the
@@ -54,7 +56,7 @@ trait RecordsStatements
     public function select($query, $bindings = [], $useReadPdo = true, array $fetchUsing = [])
     {
         // The purge writes, so a limit on the read connection would bound nothing.
-        if ($useReadPdo && preg_match('/@@session|current_setting|set_config/', $query) === 1) {
+        if ($useReadPdo && preg_match('/@@session|current_setting/', $query) === 1) {
             throw new LogicException('Session settings belong to the write connection.');
         }
 
@@ -67,11 +69,27 @@ trait RecordsStatements
     }
 }
 
+/** Records the session changes, which bypass Laravel's query events and hooks. */
+final class RecordingPdo extends PDO
+{
+    public function exec(string $statement): int|false
+    {
+        // Laravel also begins its SQLite transactions this way.
+        if (preg_match('/^(set session|select set_config)/', $statement) !== 1) {
+            return parent::exec($statement);
+        }
+
+        RecordedStatements::answer($statement);
+
+        return 0;
+    }
+}
+
 function recordedConnection(string $driver): Connection
 {
     RecordedStatements::$queries = [];
     RecordedStatements::$refusals = [];
-    $pdo = new PDO('sqlite::memory:');
+    $pdo = new RecordingPdo('sqlite::memory:');
     $connection = match ($driver) {
         'mysql' => new class($pdo) extends MySqlConnection
         {
@@ -91,7 +109,7 @@ function recordedConnection(string $driver): Connection
         },
     };
 
-    return $connection->setReconnector(fn (Connection $lost) => $lost->setPdo(new PDO('sqlite::memory:')));
+    return $connection->setReconnector(fn (Connection $lost) => $lost->setPdo(new RecordingPdo('sqlite::memory:')));
 }
 
 function limitsFor(Connection $connection, ?int $lockTimeout = 5, ?int $statementTimeout = 10, int $secondsLeft = 60): RetentionStatementLimitService
@@ -203,7 +221,7 @@ it('refuses to start an activity statement past an enforced deadline and still r
         $connection->table('activity_log')->get();
     }))->toThrow(RetentionDeadlineException::class, 'The activity purge reached its time budget.')
         // The statement before the deadline was enforced still had its session limits.
-        ->and(RecordedStatements::$queries)->toBe([$read, $limit, $activity, $restore, 'select * from `cache_locks`', $restore]);
+        ->and(RecordedStatements::$queries)->toBe([$read, $limit, $activity, $restore, 'select * from `cache_locks`', $read, $limit, $restore]);
 });
 
 it('restores the session when the work fails or when applying the limits fails', function (string $refused): void {
@@ -266,6 +284,37 @@ it('rolls back its own transaction instead of dropping the session inside it', f
     Exceptions::assertNothingReported();
 });
 
+it('keeps the limits away from query listeners on the same connection', function (): void {
+    $connection = recordedConnection('mysql');
+    ['read' => $read, 'limit' => $limit, 'restore' => $restore, 'activity' => $activity] = sessionStatements('mysql');
+    $connection->setEventDispatcher(app('events'));
+    $isListening = false;
+    $connection->listen(function () use ($connection, &$isListening): void {
+        if (! $isListening) {
+            $isListening = true;
+            $connection->statement('insert into `query_log`');
+            $isListening = false;
+        }
+    });
+
+    limitsFor($connection)->run(fn () => $connection->table('activity_log')->get());
+
+    // The listener runs after the read of the settings and after the statement, never between limit and restore.
+    expect(RecordedStatements::$queries)->toBe([$read, 'insert into `query_log`', $limit, $activity, $restore, 'insert into `query_log`', $restore]);
+});
+
+it('counts the time the session change takes toward the deadline', function (): void {
+    $connection = recordedConnection('mysql');
+    $connection->setEventDispatcher(app('events'));
+    $connection->listen(fn () => PurgeClock::advance(seconds: 60));
+    $limits = limitsFor($connection);
+    $limits->enforceDeadline();
+
+    expect(fn () => $limits->run(fn () => $connection->table('activity_log')->get()))->toThrow(RetentionDeadlineException::class)
+        ->and(RecordedStatements::$queries)->not->toContain(sessionStatements('mysql')['activity'])
+        ->and(end(RecordedStatements::$queries))->toBe(sessionStatements('mysql')['restore']);
+});
+
 it('detects the engine again after the connection was dropped', function (): void {
     $connection = recordedConnection('mysql');
     $connection->disconnect();
@@ -273,6 +322,35 @@ it('detects the engine again after the connection was dropped', function (): voi
 
     expect(RecordedStatements::$queries[1])->toBe(sessionStatements('mysql')['limit']);
 });
+
+it('reads one snapshot, except in a transaction of the caller', function (string $driver, array $statements): void {
+    $connection = recordedConnection($driver);
+    $read = fn (): int => $connection->transactionLevel();
+
+    expect(AuditSnapshotService::read($connection, $read))->toBe(1)
+        ->and(RecordedStatements::$queries)->toBe($statements)
+        ->and($connection->transactionLevel())->toBe(0);
+
+    RecordedStatements::$queries = [];
+    $connection->beginTransaction();
+    expect(AuditSnapshotService::read($connection, $read))->toBe(2)
+        ->and(RecordedStatements::$queries)->not->toContain('set transaction isolation level repeatable read');
+})->with([
+    ['mysql', ['set transaction isolation level repeatable read']],
+    ['pgsql', ['set transaction isolation level repeatable read']],
+    ['sqlite', []],
+]);
+
+it('sets the isolation level where each engine expects it', function (string $driver, int $transactionLevel): void {
+    $connection = recordedConnection($driver);
+    $levels = [];
+    $connection->beforeExecuting(function () use ($connection, &$levels): void {
+        $levels[] = $connection->transactionLevel();
+    });
+    AuditSnapshotService::read($connection, fn (): bool => true);
+
+    expect($levels)->toBe([$transactionLevel]);
+})->with([['mysql', 0], ['pgsql', 1]]);
 
 it('reports a failed cleanup without throwing', function (): void {
     Exceptions::fake();

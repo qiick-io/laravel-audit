@@ -37,6 +37,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A preview starts from the same pass as the next live run and reports the
+  same counts on unchanged data (#110).
+- `audit:verify` reads the proofs and the rows from one snapshot, so an
+  erasure or a context expiry that commits meanwhile is no longer reported as
+  a chain break (#110).
 - The next purge starts at the next pass after a run stopped by its deadline
   at any point, or by an error (#110).
 - A failed lock release or cache write no longer replaces the error that

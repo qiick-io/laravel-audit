@@ -9,6 +9,12 @@ An empty `breaks` object yields exit 0. A chain break yields exit 1. Alert
 on non-empty warnings independently of the exit code. Treat an absent or
 invalid report as a failed monitoring run.
 
+The whole run reads one database snapshot in a read-only pass, so writes that
+commit meanwhile do not affect the report. On a large log, run it outside the
+busiest hours: the open snapshot delays the cleanup of old row versions on
+MySQL, MariaDB and PostgreSQL, and can make writers wait on SQLite without WAL.
+Inside a transaction of the caller, that transaction's isolation level applies.
+
 ## Overdue unsealed rows
 
 Check whether `audit:seal` ran successfully in the last hour. Confirm the

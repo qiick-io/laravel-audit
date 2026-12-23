@@ -58,12 +58,6 @@ final readonly class RetentionPurgeService
 
     private const DEFAULT_MAX_SECONDS_PER_RUN = 30;
 
-    /** The request context the package writes, and the usual keys for what was typed at a failed sign-in. */
-    private const DEFAULT_CONTEXT_KEYS = ['ip', 'ip_address', 'user_agent', 'identifier', 'identifier_hash'];
-
-    /** Attribution with an indexed copy in its own column, which only an erasure clears. */
-    private const INDEXED_ATTRIBUTION_KEYS = ['api_key_id', 'api_key_created_by'];
-
     private const NANOSECONDS_PER_SECOND = 1_000_000_000;
 
     private const PURGE_LOCK = 'qiick:audit:retention-purge';
@@ -117,7 +111,7 @@ final readonly class RetentionPurgeService
         $securityLogNames = self::logNames($config->get('audit.security_log_names'));
 
         $settings = self::settings($config->get('audit.retention', []), 'audit.retention', ['keep_latest', 'max_age_days', 'max_rows', 'logs', 'context_keys']);
-        $settings += ['keep_latest' => self::DEFAULT_KEEP_LATEST, 'max_age_days' => null, 'max_rows' => null, 'logs' => [], 'context_keys' => self::DEFAULT_CONTEXT_KEYS];
+        $settings += ['keep_latest' => self::DEFAULT_KEEP_LATEST, 'max_age_days' => null, 'max_rows' => null, 'logs' => [], 'context_keys' => ['ip', 'ip_address', 'user_agent', 'identifier', 'identifier_hash']];
         $keepLatest = self::integer($settings['keep_latest'], 0, 'audit.retention.keep_latest must be a non-negative integer.');
         $defaultMaxAgeDays = $settings['max_age_days'] === null
             ? null
@@ -304,7 +298,7 @@ final readonly class RetentionPurgeService
         $limits = new RetentionStatementLimitService($connection, $table, $deadline, $this->lockTimeoutSeconds, $this->statementTimeoutSeconds);
         $rows = $connection->table($table)->useWritePdo();
         $cursorKey = sprintf('%s%s', self::FAIR_START_KEY, hash('sha256', serialize([$connection->getDatabaseName(), $table, $onlyLogName])));
-        $position = $isDryRun ? 0 : $this->storedPosition($cursorKey);
+        $position = $this->storedPosition($cursorKey);
         $passes = [];
         $totals = ['general' => 0, 'security' => 0, 'context' => 0];
         $unmetCaps = [];
@@ -356,6 +350,8 @@ final readonly class RetentionPurgeService
         $earlierPasses = array_splice($queue, 0, $position % max(1, count($passes)));
         $queue = array_merge($queue, $earlierPasses);
         $previewedScopes = [];
+        $contextCursor = null;
+        $previewedProofs = 0;
         $pending = [];
 
         while ($queue !== []) {
@@ -374,15 +370,15 @@ final readonly class RetentionPurgeService
             if ($pass['maxRows'] !== null) {
                 $population = $this->withoutPreviewedRows($pass['population'], $rows, $previewedScopes);
                 $maxRows = $pass['maxRows'];
-                $readExcess = fn (): int => $this->excessRows($population, $maxRows);
+                $readExcess = fn (): int => $this->excessRows($population, $maxRows, $pass['name'], $previewedProofs);
                 $capBudget = $readExcess();
                 $deferTableCap = $pass['name'] === null && $capBudget !== 0
-                    && $this->hasActionableLogCaps($passes, $rows, $previewedScopes);
+                    && $this->hasActionableLogCaps($passes, $rows, $previewedScopes, $previewedProofs);
             }
 
             $outcome = match (true) {
                 $deferTableCap => ['hasRemainingWork' => true],
-                $pass['maxRows'] === null && $pass['isContext'] => ['hasRemainingWork' => $this->clearExpiredContext($eligible, $limits, $totals, $isDryRun, $share)],
+                $pass['maxRows'] === null && $pass['isContext'] => ['hasRemainingWork' => $this->clearExpiredContext($pass['eligible'], $limits, $totals, $isDryRun, $share, $contextCursor, $previewedProofs)],
                 default => $this->pruneCandidates($eligible, $limits, $totals, $isDryRun, $share, $capBudget, $readExcess),
             };
             $pending[$index] = $outcome['hasRemainingWork'];
@@ -403,7 +399,7 @@ final readonly class RetentionPurgeService
 
             if ($pass['maxRows'] !== null) {
                 $actual = $this->withoutPreviewedRows($pass['actual'], $rows, $previewedScopes);
-                $this->recordExcess($unmetCaps, $index, $pass['name'], $pass['maxRows'], $this->excessRows($actual, $pass['maxRows']));
+                $this->recordExcess($unmetCaps, $index, $pass['name'], $pass['maxRows'], $this->excessRows($actual, $pass['maxRows'], $pass['name'], $previewedProofs));
             }
         }
 
@@ -433,7 +429,7 @@ final readonly class RetentionPurgeService
      * @param  list<PrunePass>  $passes
      * @param  list<Builder>  $previewed
      */
-    private function hasActionableLogCaps(array $passes, Builder $rows, array $previewed): bool
+    private function hasActionableLogCaps(array $passes, Builder $rows, array $previewed, int $previewedProofs): bool
     {
         foreach ($passes as $pass) {
             if ($pass['maxRows'] === null || $pass['name'] === null) {
@@ -443,7 +439,7 @@ final readonly class RetentionPurgeService
             $population = $this->withoutPreviewedRows($pass['population'], $rows, $previewed);
             $eligible = $this->withoutPreviewedRows($pass['eligible'], $rows, $previewed);
 
-            if ($this->excessRows($population, $pass['maxRows']) !== 0 && $eligible->exists()) {
+            if ($this->excessRows($population, $pass['maxRows'], $pass['name'], $previewedProofs) !== 0 && $eligible->exists()) {
                 return true;
             }
         }
@@ -582,14 +578,20 @@ final readonly class RetentionPurgeService
 
     /**
      * Returns whether work remains. The text match can also find a key deeper
-     * in the document, so only a changed entry counts toward the budget.
+     * in the document, so only a changed entry counts toward the budget. The
+     * cursor spans the turns of one run, so no turn reads or previews an entry twice.
      *
      * @param  RunTotals  $totals
+     * @param  object{id: int|string, created_at: string}|null  $cursor
      */
-    private function clearExpiredContext(Builder $expired, RetentionStatementLimitService $limits, array &$totals, bool $isDryRun, int $share): bool
+    private function clearExpiredContext(Builder $expired, RetentionStatementLimitService $limits, array &$totals, bool $isDryRun, int $share, ?object &$cursor, int &$previewedProofs): bool
     {
         $action = new ClearExpiredContextAction(config(), $this->contextKeys);
         $remaining = clone $expired;
+
+        if ($cursor !== null) {
+            $this->after($remaining, $cursor);
+        }
 
         while ($share > 0) {
             $entries = (clone $remaining)->orderBy('created_at')->orderBy('id')
@@ -601,12 +603,14 @@ final readonly class RetentionPurgeService
 
             /** @var object{id: int|string, created_at: string} $last */
             $last = end($entries);
+            $cursor = $last;
             $remaining = clone $expired;
             $this->after($remaining, $last);
             /** @var list<int|string> $ids */
             $ids = array_column(array_filter($entries, $action->hasContext(...)), 'id');
             $cleared = $isDryRun || $ids === [] ? count($ids) : $action->execute($expired, $ids);
             $totals['context'] += $cleared;
+            $previewedProofs += $isDryRun ? (int) ceil($cleared / ActivityChainService::ERASED_ROWS_PER_RECORD) : 0;
 
             if ($ids !== []) {
                 $limits->enforceDeadline();
@@ -692,9 +696,12 @@ final readonly class RetentionPurgeService
             ->orWhere(fn (Builder $tie) => $tie->where('created_at', $cursor->created_at)->where('id', '<=', $cursor->id)));
     }
 
-    private function excessRows(Builder $rows, int $maxRows): int
+    /** A live run also counts the proofs its context pass wrote, so a preview adds them. */
+    private function excessRows(Builder $rows, int $maxRows, ?string $logName, int $previewedProofs): int
     {
-        return max(0, $rows->count() - $maxRows);
+        $proofs = in_array($logName, [null, ActivityChainService::ERASURE_LOG_NAME], true) ? $previewedProofs : 0;
+
+        return max(0, $rows->count() + $proofs - $maxRows);
     }
 
     /** @param array<int, RetentionCapExceededEvent> $warnings */
@@ -737,7 +744,7 @@ final readonly class RetentionPurgeService
     /** @return list<string> */
     private static function contextKeys(mixed $configuredKeys): array
     {
-        $message = 'audit.retention.context_keys must be a list of property names of letters, digits, _ and -. It cannot contain '.implode(' or ', self::INDEXED_ATTRIBUTION_KEYS).'.';
+        $message = 'audit.retention.context_keys must be a list of property names of letters, digits, _ and -. It cannot contain api_key_id or api_key_created_by.';
 
         if (! is_array($configuredKeys) || ! array_is_list($configuredKeys)) {
             throw new InvalidArgumentException($message);
@@ -745,8 +752,9 @@ final readonly class RetentionPurgeService
 
         $contextKeys = [];
 
+        // The API key attribution has an indexed copy in its own column, which only an erasure clears.
         foreach ($configuredKeys as $configuredKey) {
-            if (! is_string($configuredKey) || preg_match('/\A[\w-]+\z/', $configuredKey) !== 1 || in_array($configuredKey, self::INDEXED_ATTRIBUTION_KEYS, true)) {
+            if (! is_string($configuredKey) || preg_match('/\A[\w-]+\z/', $configuredKey) !== 1 || in_array($configuredKey, ['api_key_id', 'api_key_created_by'], true)) {
                 throw new InvalidArgumentException($message);
             }
 

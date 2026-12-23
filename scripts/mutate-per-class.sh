@@ -27,6 +27,7 @@ CLASSES=(
   'Qiick\Audit\Services\AuditReadinessService'
   'Qiick\Audit\Services\RetentionPurgeService'
   'Qiick\Audit\Services\RetentionStatementLimitService'
+  'Qiick\Audit\Services\AuditSnapshotService'
   'Qiick\Audit\Actions\ClearExpiredContextAction'
   'Qiick\Audit\Actions\CleanActivityLogAction'
   'Qiick\Audit\Console\Commands\CleanActivityLogCommand'

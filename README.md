@@ -511,8 +511,8 @@ default) and has a time budget of `audit.prune.max_seconds_per_run` (30
 seconds by default). Age and cap passes share the budget and can reclaim
 unused shares. After an incomplete live run, the shared cache records where
 the next run should start so busy logs cannot keep the other passes from
-running. A preview starts from the first pass and leaves that position
-untouched.
+running. A preview starts from the same pass, reports what the next live run
+would do on unchanged data, and leaves that position untouched.
 
 The table-cap pass waits while any per-log cap can still delete eligible
 rows. A per-log cap blocked by retention floors, protected rows or legal
@@ -547,8 +547,8 @@ to every log. The entry itself stays. **The removal cannot be undone.** Set
 
 - Only keys at the top level of `properties` are removed. The description and
   `attribute_changes` stay as they are.
-- Properties that contain a listed key but that PHP cannot read as JSON are
-  removed as a whole.
+- Properties that PHP cannot read as JSON, such as a key that starts with a
+  null byte, are left untouched, so they keep their context.
 - Entries under a legal hold are not touched until the hold ends.
 - Each change sets `anonymised_at` and is recorded like an erasure, so
   `audit:verify` accepts it.

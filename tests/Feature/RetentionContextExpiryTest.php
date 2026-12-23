@@ -10,6 +10,8 @@ use Illuminate\Support\Str;
 use Qiick\Audit\Audit;
 use Qiick\Audit\Data\RetentionPurgeResultData;
 use Qiick\Audit\Tests\Support\PurgeClock;
+use Random\Engine\Mt19937;
+use Random\Randomizer;
 
 /*
  * Data minimisation: the newest-entries rule can keep an entry for years. Past
@@ -188,11 +190,97 @@ it('removes only configured top-level keys and preserves the rest of the documen
     'null byte in a value' => ['{"ip":"192.0.2.7","typed":"a\u0000b"}', '{"typed":"a\u0000b"}'],
 ]);
 
-it('drops properties PHP cannot read, because their context cannot be told apart', function (): void {
-    $id = contextRow('auth', 900, '{"ip":"192.0.2.7","\u0000key":1}');
+it('leaves properties PHP cannot read untouched', function (): void {
+    $stored = '{"ip": "192.0.2.7", "amount": 3, "\u0000key": 1}';
+    $id = contextRow('auth', 900, $stored);
+    $before = DB::table('activity_log')->find($id);
 
-    expect(Audit::prune()->clearedContextRows)->toBe(1)
-        ->and(DB::table('activity_log')->where('id', $id)->value('properties'))->toBeNull();
+    expect(Audit::prune())->toEqual(new RetentionPurgeResultData(0, 0, false, []))
+        ->and(DB::table('activity_log')->find($id))->toEqual($before);
+});
+
+it('previews exactly what the next live run does, also when a pass takes several turns', function (): void {
+    config()->set('audit.prune.max_rows_per_run', 6);
+    config()->set('audit.prune.chunk_size', 2);
+    config()->set('audit.retention.keep_latest', 3);
+    foreach (range(1, 3) as $row) {
+        contextRow('auth', 900 + $row);
+    }
+    contextRow('projects', 500, null);
+
+    $preview = Audit::prune(isDryRun: true);
+    expect($preview->clearedContextRows)->toBe(3)
+        ->and(Audit::prune())->toEqual($preview);
+});
+
+it('previews live runs from any starting pass', function (int $seed): void {
+    $random = new Randomizer(new Mt19937($seed));
+    config()->set('audit.prune.chunk_size', $random->getInt(1, 4));
+    config()->set('audit.prune.max_rows_per_run', $random->getInt(1, 12));
+    config()->set('audit.retention.keep_latest', $random->getInt(1, 6));
+
+    // The even seeds also have caps, which delete in the same runs.
+    if ($seed % 2 === 0) {
+        config()->set('audit.retention.max_age_days', 900);
+        config()->set('audit.retention.max_rows', $random->getInt(15, 30));
+        config()->set('audit.retention.logs.projects.max_rows', $random->getInt(2, 8));
+        // The proofs of cleared context join this log.
+        config()->set('audit.retention.logs.audit.max_rows', $random->getInt(2, 8));
+    }
+
+    foreach (range(1, 40) as $row) {
+        contextRow(
+            ['auth', 'projects', 'audit', null][$random->getInt(0, 3)],
+            $random->getInt(300, 1000),
+            [[...EXPIRING_CONTEXT, 'a' => 1], ['old' => ['ip' => '192.0.2.7']], ['a' => 1]][$random->getInt(0, 2)],
+            ['retain_until' => $random->getInt(1, 8) === 1 ? now('UTC')->addDay() : null],
+        );
+    }
+
+    $runs = 0;
+
+    do {
+        $preview = Audit::prune(isDryRun: true);
+        $result = Audit::prune();
+        expect($result)->toEqual($preview);
+        $runs++;
+    } while ($result->hasRemainingWork && $runs < 60);
+
+    expect($result->hasRemainingWork)->toBeFalse();
+})->with(range(1, 12));
+
+it('verifies the chain while another session clears context', function (): void {
+    if (DB::getDriverName() === 'sqlite') {
+        $this->markTestSkipped('Needs two sessions on a server engine.');
+    }
+
+    foreach (range(1, 3) as $row) {
+        contextRow('auth', 900 + $row);
+    }
+    $this->artisan('audit:seal')->assertSuccessful();
+    $connectionName = DB::getDefaultConnection();
+    config()->set('database.connections.second_session', config("database.connections.{$connectionName}"));
+    $cleared = null;
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$cleared, $connectionName): void {
+        // Right after the proofs were read and before the rows are.
+        if ($cleared !== null || ! str_contains($query->sql, 'is_erasure_record')) {
+            return;
+        }
+
+        $cleared = 0;
+        DB::setDefaultConnection('second_session');
+
+        try {
+            $cleared = Audit::prune()->clearedContextRows;
+        } finally {
+            DB::setDefaultConnection($connectionName);
+        }
+    });
+
+    $this->artisan('audit:verify')->expectsOutputToContain('Verified 3 rows')->assertSuccessful();
+    expect($cleared)->toBe(3);
+    $this->artisan('audit:verify')->assertSuccessful();
+    DB::purge('second_session');
 });
 
 it('uses the configured keys, and an empty list keeps the context', function (): void {

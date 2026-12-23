@@ -108,25 +108,13 @@ final class RetentionStatementLimitService
 
         $isActivityStatement = preg_match($this->activityTarget, $query) === 1;
 
+        if ($hasSessionLimits && $isActivityStatement !== $this->isLimited) {
+            $isActivityStatement ? $this->limitSession() : $this->liftSessionLimits();
+        }
+
+        // Last, because changing the session takes time too.
         if ($this->isDeadlineEnforced && $isActivityStatement && hrtime(true) >= $this->deadline) {
             throw new RetentionDeadlineException('The activity purge reached its time budget.');
-        }
-
-        if (! $hasSessionLimits || $isActivityStatement === $this->isLimited) {
-            return;
-        }
-
-        // The statements that change the session run through this hook too.
-        $this->isActive = false;
-
-        try {
-            if ($isActivityStatement) {
-                $this->limitSession();
-            } else {
-                $this->liftSessionLimits();
-            }
-        } finally {
-            $this->isActive = true;
         }
     }
 
@@ -135,7 +123,8 @@ final class RetentionStatementLimitService
         $limits = $this->sessionLimits();
 
         if ($limits !== []) {
-            // Kept before the change, so a failure halfway is still undone.
+            // Through Laravel, which replaces a lost connection. Kept before
+            // the change, so a failure halfway is still undone.
             $this->originalSettings = $this->readSession(array_keys($limits));
             $this->setSession($limits);
         }
@@ -204,22 +193,26 @@ final class RetentionStatementLimitService
         return $settings;
     }
 
-    /** @param array<string, int|float|string> $settings */
+    /**
+     * Straight to the driver: a query listener or hook of the application must
+     * not run its own statements on this connection while the limits apply.
+     *
+     * @param  array<string, int|float|string>  $settings
+     */
     private function setSession(array $settings): void
     {
         if ($settings === []) {
             return;
         }
 
+        $isPostgres = $this->connection instanceof PostgresConnection;
+        $changes = array_map(
+            fn (string $name, int|float|string $value): string => $isPostgres ? "set_config('{$name}', '{$value}', false)" : "session {$name} = {$value}",
+            array_keys($settings),
+            $settings,
+        );
+
         // One statement, so the settings change together.
-        if ($this->connection instanceof PostgresConnection) {
-            $changes = array_map(fn (string $name, int|float|string $value): string => "set_config('{$name}', '{$value}', false)", array_keys($settings), $settings);
-            $this->connection->selectOne('select '.implode(', ', $changes), useReadPdo: false);
-
-            return;
-        }
-
-        $changes = array_map(fn (string $name, int|float|string $value): string => "session {$name} = {$value}", array_keys($settings), $settings);
-        $this->connection->statement('set '.implode(', ', $changes));
+        $this->connection->getPdo()->exec(($isPostgres ? 'select ' : 'set ').implode(', ', $changes));
     }
 }

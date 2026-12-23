@@ -66,11 +66,10 @@ final readonly class ClearExpiredContextAction
     }
 
     /**
-     * The stored text itself when no configured key is at its top level. Null
-     * when PHP cannot read it: its keys cannot be cleared one by one, and no
-     * minimum age protects it any more.
+     * The stored text itself when no configured key is at its top level, or
+     * when PHP cannot read it: clearing it as a whole would destroy evidence.
      */
-    private function withoutContext(stdClass $entry): ?string
+    private function withoutContext(stdClass $entry): string
     {
         /** @var string $stored the candidate query matches only text */
         $stored = $entry->properties;
@@ -88,7 +87,7 @@ final readonly class ClearExpiredContextAction
 
             return json_encode($properties, JSON_THROW_ON_ERROR);
         } catch (JsonException) {
-            return null;
+            return $stored;
         }
     }
 }
