@@ -22,7 +22,7 @@ use Qiick\Audit\Tests\Support\Models\AuthenticatableRecord;
 use Qiick\Audit\Tests\Support\Models\IntegerKeyedRecord;
 
 /*
- * GDPR erasure of audit rows about one data subject (design §5): A7 (no
+ * GDPR erasure of audit rows about one data subject: A7 (no
  * missed rows, morph map, causer and subject, nested properties, idempotent,
  * anonymised_at, row count unchanged), A8 (no deleted evidence) and A14 (PII
  * in a free-text description).

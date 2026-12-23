@@ -10,7 +10,7 @@ use Qiick\Audit\Tests\Support\Models\AuthenticatableRecord;
 use Qiick\Audit\Tests\Support\Models\IntegerKeyedRecord;
 
 /*
- * The erasure contract's value objects (design §4, §5). MorphReferenceData compares
+ * The erasure contract's value objects. MorphReferenceData compares
  * through getMorphClass(), never the class name (A7).
  */
 

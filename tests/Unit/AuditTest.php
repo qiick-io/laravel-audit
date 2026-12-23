@@ -6,7 +6,7 @@ use Qiick\Audit\Audit;
 use Qiick\Audit\Models\Activity;
 
 /*
- * Audit::inOrganisation() is the explicit organisation stamp (design §4),
+ * Audit::inOrganisation() is the explicit organisation stamp,
  * which replaces the "organisation_id in properties wins" path.
  */
 

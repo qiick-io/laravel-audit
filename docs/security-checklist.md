@@ -8,7 +8,7 @@ The risks of the design (`projects/qiick/packages/laravel-audit-design.md`
 | A1 | a secret leaks into `attribute_changes` or `properties` | `tests/Feature/LogsActivitySecretFloorTest.php` (create, update, delete, explicit / JSON / relation paths, emptied config), `tests/Unit/SecretAttributeFloorTest.php`, `tests/Feature/LogActivityActionTest.php` (nested keys, value patterns and placeholders on direct and buffered writes) |
 | A2 | a caller forges `api_key_id`, `ip` or `actor_kind` in properties | `tests/Feature/AttributionTest.php` (`overwrites reserved keys a caller forged`, `removes forged credential keys`, `wins over a product beforeLogging callback`, buffered rows) |
 | A3 | a caller stamps another tenant through `properties.organisation_id` | `tests/Feature/AttributionTest.php` (`never takes the organisation from properties`, `stamps an explicit organisation`, non-UUID refused) |
-| A4 | a multi-organisation user's row gets the wrong organisation | `tests/Feature/AttributionTest.php` (`asks the bound OrganisationResolverContract`): the package uses the product resolver's answer; choosing the active team is the product resolver's job (design §6.1) |
+| A4 | a multi-organisation user's row gets the wrong organisation | `tests/Feature/AttributionTest.php` (`asks the bound OrganisationResolverContract`): the package uses the product resolver's answer; choosing the active team is the product resolver's job |
 | A5 | rows of organisation A are visible in organisation B | `tests/Feature/ActivityScopesTest.php` (`scopes rows to one organisation and never shows null-organisation rows`) |
 | A6 | a bigint `api_key_id` or `api_key_created_by` leaves the database | `tests/Unit/AuditActorTest.php`, `tests/Feature/AuditContextTest.php`; `tests/Feature/IntegrationTest.php` (the row's bigint `id` is never serialised) |
 | A7 | the anonymiser misses rows | `tests/Feature/ActivityAnonymiserTest.php` (morph map, causer and subject, every ref, nested keys, second run = 0, `anonymised_at`, configured columns, more than one chunk) |
@@ -20,7 +20,7 @@ The risks of the design (`projects/qiick/packages/laravel-audit-design.md`
 | A13 | timestamps in the wrong zone | `tests/Feature/LogActivityActionTest.php` (stored and serialised UTC in a non-UTC app), `tests/Feature/ActivityChainTest.php` (caller dates have no effect) |
 | A14 | PII left in a free-text `description` | `tests/Feature/ActivityAnonymiserTest.php` (`scrubs identifiers and contact patterns from the description`, `in any string value`) |
 
-Retention (design §10): `tests/Feature/PruneActivityLogCommandTest.php`,
+Retention: `tests/Feature/PruneActivityLogCommandTest.php`,
 `tests/Feature/PurgeScheduleConfigTest.php`,
 `tests/Feature/CleanActivityLogActionTest.php` (Spatie's `activitylog:clean`
 honours both floors). Expiry of the identifying context of kept rows:

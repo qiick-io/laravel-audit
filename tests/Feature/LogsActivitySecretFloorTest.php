@@ -16,7 +16,7 @@ use Qiick\Audit\Tests\Support\Models\AuditedAccountWithOwner;
 use Qiick\Audit\Tests\Support\Models\IntegerKeyedRecord;
 
 /*
- * A1 (design §4, §7): the trait's secret floor. Every encrypted* or hashed
+ * A1: the trait's secret floor. Every encrypted* or hashed
  * cast and every audit.sensitive_attributes name stays out of
  * attribute_changes, on create, update and delete, whatever the model's
  * options say.

@@ -90,6 +90,14 @@ in the run. `clearedContextRows` counts the retained entries that lost their
 expired context. Callers can run another purge to reevaluate remaining rows.
 A database error, including a reached session limit, is thrown as is.
 
+`Audit::withStatementLimits(Closure $work): mixed` runs a product's own purge
+step with the lock and statement timeouts of `audit.prune` and returns its result.
+
+`Audit::clearExpiredContext(Builder $expired, array $ids, array $contextKeys): int`
+permanently removes top-level properties from a batch of old entries, records the
+change in the chain and returns the number of entries changed. It never touches
+entries under a legal hold, erasure proofs or entries within the security minimum.
+
 `Audit::readiness(): AuditReadinessData` returns `isReady` and diagnostic
 `problems`. It checks configuration, schema metadata and the retention lock
 without scanning stored hash formats. `codes` holds one
@@ -199,7 +207,7 @@ fails.
 
 ## Reserved property keys
 
-Written by the package on every row, never by callers (design §3.1): `ip`,
+Written by the package on every row, never by callers: `ip`,
 `user_agent`, `actor_kind`, `api_key_id`, `api_key_prefix`,
 `api_key_created_by`, `oauth_client_id`, `impersonator_id`,
 `anonymised_rows`, `erasure_organisation_id`. The erasure recorder writes
@@ -319,8 +327,7 @@ migration, never in place:
   and `causer_id`, each a nullable `string(64)` holding a bigint, UUID or ULID
   key as a string. Every read and write path (model relations, scopes,
   `ActivityLogger`, the anonymiser, the eraser) uses the configured names. No
-  other column is configurable, and widening a column in place is excluded
-  (design §6.2).
+  other column is configurable, and widening a column in place is excluded.
 - **Row formats.** `schema_version` `0` (legacy externa shape: bigint
   `api_key_id`, attribution keys not guaranteed), `1` (historical audit
   shape with reserved attribution keys, UUID `api_key_id` and string morph

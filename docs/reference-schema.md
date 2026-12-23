@@ -9,7 +9,7 @@ SQLite, PostgreSQL, MySQL and MariaDB.
 
 externa 1.x keeps its released table and adopts these columns through its own
 additive migrations, with `subject_ref` / `causer_ref` named in
-`audit.columns` (design §6.2–6.3).
+`audit.columns`.
 
 ## `activity_log`
 

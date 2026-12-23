@@ -3,6 +3,21 @@
 This guide covers the pre-release sequence and the transition to the first
 release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
+## From 1.0.0-rc.8 to 1.0.0-rc.9
+
+No migration and no change of behaviour. If your product uses these internal
+classes, switch to the public methods. Internal classes can change in any
+release.
+
+| Internal | Public |
+| --- | --- |
+| `new RetentionStatementLimitService(...)->run($work)` | `Audit::withStatementLimits($work)` |
+| `new ClearExpiredContextAction($config, $keys)->execute($expired, $ids)` | `Audit::clearExpiredContext($expired, $ids, $keys)` |
+
+`Audit::clearExpiredContext()` also refuses entries under a legal hold, erasure
+proofs and entries younger than `audit.security_retention_days`, even when your
+query selects them. [Purge steps of your own](README.md#purge-steps-of-your-own)
+
 ## From 1.0.0-rc.7 to 1.0.0-rc.8
 
 No migration is needed. Existing published configs inherit the new settings.
@@ -463,9 +478,9 @@ upgrade.
 
 ## Adopting the package in a product (pre-release products)
 
-For excubia-app, signaculum-core and instituta-core (design §6.1). externa
+For excubia-app, signaculum-core and instituta-core. externa
 1.x adopts the table through its own additive migrations once the package is
-`1.0.0` (design §6.2) and sets `audit.migrations.load` to `false`.
+`1.0.0` and sets `audit.migrations.load` to `false`.
 
 1. Delete the product's `create_activity_log_table` migration and recreate the
    database: the package migration creates `activity_log`.
