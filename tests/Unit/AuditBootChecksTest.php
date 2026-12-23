@@ -13,7 +13,7 @@ use Spatie\Activitylog\Actions\LogActivityAction as SpatieLogActivityAction;
 use Spatie\Activitylog\Models\Activity as SpatieActivity;
 
 /*
- * Boot checks (design §4): the package model and action are in use,
+ * Boot checks: the package model and action are in use,
  * and in production the log can be neither turned off nor
  * buffered after the response (A9, OWASP: security events must not be lost
  * or turned off by one env variable).

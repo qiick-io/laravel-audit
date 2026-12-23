@@ -16,7 +16,7 @@ use Qiick\Audit\Tests\Support\CreatesKeyedRecordTables;
 use Qiick\Audit\Tests\Support\Models\AuthenticatableRecord;
 
 /*
- * The default AuditActorResolverContract (design §4): a bound credential wins; else
+ * The default AuditActorResolverContract: a bound credential wins; else
  * the signed-in user is the causer, and actor_kind comes from laravel-access's
  * actor context when that package is installed.
  */

@@ -12,7 +12,7 @@ use Qiick\Audit\Tests\Support\Models\IntegerKeyedRecord;
 use Qiick\Audit\Tests\Support\Models\UuidKeyedRecord;
 
 /*
- * A11 (design §4 "string-safe scopes"): causedBy / forSubject bind the key as
+ * A11 (string-safe scopes): causedBy / forSubject bind the key as
  * a string, so PostgreSQL never compares varchar with integer. A5: rows of
  * organisation A are not visible through organisation B's scope, and rows
  * without an organisation are not visible through any organisation scope.

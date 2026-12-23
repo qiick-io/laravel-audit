@@ -245,8 +245,7 @@ it('allows other InnoDB sessions to append and update unrelated activity during 
 });
 
 /*
- * Codex scan brief (audit-31-scan): `properties IS NOT NULL` admits ordinary
- * metadata rows. Ownership must be decided unlocked; only eligible ids take
+ * `properties IS NOT NULL` admits ordinary metadata rows. Ownership must be decided unlocked; only eligible ids take
  * FOR UPDATE. Holding a lock on an unrelated `{"source":"web"}` row must not
  * abort a credential erasure under a short lock_timeout.
  */

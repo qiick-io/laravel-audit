@@ -392,9 +392,9 @@ upgrade.
 
 ## Adopting the package in a product (pre-release products)
 
-For excubia-app, signaculum-core and instituta-core (design §6.1). externa
+For excubia-app, signaculum-core and instituta-core. externa
 1.x adopts the table through its own additive migrations once the package is
-`1.0.0` (design §6.2) and sets `audit.migrations.load` to `false`.
+`1.0.0` and sets `audit.migrations.load` to `false`.
 
 1. Delete the product's `create_activity_log_table` migration and recreate the
    database: the package migration creates `activity_log`.

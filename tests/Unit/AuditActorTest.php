@@ -6,7 +6,7 @@ use Qiick\Audit\Data\AuditActorData;
 use Qiick\Audit\Tests\Support\Models\IntegerKeyedRecord;
 
 /*
- * AuditActorData carries server-verified attribution only (design §3.1, §4).
+ * AuditActorData carries server-verified attribution only.
  * A6 / C13: api_key_id and oauth_client_id are public UUIDs, and
  * api_key_created_by is a public id, never a bigint.
  */

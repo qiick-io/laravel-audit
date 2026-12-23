@@ -1,7 +1,6 @@
 # Standards traceability
 
-1.0 checklist item 7a: every MUST of the standards the design names
-(`laravel-audit-design.md` §8) is implemented, every SHOULD is implemented or
+Every MUST of the standards below is implemented, every SHOULD is implemented or
 moved to a dated decision, and every LATER item is additive after `1.0.0`. The
 tests named here are the evidence; `docs/security-checklist.md` maps the risks
 A1–A14.
@@ -38,7 +37,7 @@ A1–A14.
 ## LATER: additive after 1.0.0
 
 Each one is a new table or a new nullable column, so no existing row is
-rewritten (design §3).
+rewritten.
 
 - Legal hold (a separate table, excluded from both purge passes).
 - Hash chaining for tamper evidence.

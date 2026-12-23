@@ -8,7 +8,7 @@ use Qiick\Audit\Tests\Support\Models\IntegerKeyedRecord;
 
 /*
  * The key middleware binds the verified credential through
- * AuditContext::bindCredential() (design §4). The binding is scoped: it never
+ * AuditContext::bindCredential(). The binding is scoped: it never
  * outlives the request or the job.
  */
 
