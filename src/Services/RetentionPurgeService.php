@@ -595,7 +595,8 @@ final readonly class RetentionPurgeService
 
         while ($share > 0) {
             $entries = (clone $remaining)->orderBy('created_at')->orderBy('id')
-                ->limit(min($this->chunkSize, $share))->get(['id', 'created_at', 'properties'])->all();
+                // At most what one proof covers, so each batch writes exactly one.
+                ->limit(min($this->chunkSize, $share, ActivityChainService::ERASED_ROWS_PER_RECORD))->get(['id', 'created_at', 'properties'])->all();
 
             if ($entries === []) {
                 return false;
@@ -610,9 +611,9 @@ final readonly class RetentionPurgeService
             $ids = array_column(array_filter($entries, $action->hasContext(...)), 'id');
             $cleared = $isDryRun || $ids === [] ? count($ids) : $action->execute($expired, $ids);
             $totals['context'] += $cleared;
-            $previewedProofs += $isDryRun ? (int) ceil($cleared / ActivityChainService::ERASED_ROWS_PER_RECORD) : 0;
 
             if ($ids !== []) {
+                $previewedProofs += $isDryRun ? 1 : 0;
                 $limits->enforceDeadline();
             }
 

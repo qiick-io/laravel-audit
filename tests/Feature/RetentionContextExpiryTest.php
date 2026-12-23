@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Str;
 use Qiick\Audit\Audit;
 use Qiick\Audit\Data\RetentionPurgeResultData;
+use Qiick\Audit\Events\RetentionCapExceededEvent;
 use Qiick\Audit\Tests\Support\PurgeClock;
 use Random\Engine\Mt19937;
 use Random\Randomizer;
@@ -199,19 +201,26 @@ it('leaves properties PHP cannot read untouched', function (): void {
         ->and(DB::table('activity_log')->find($id))->toEqual($before);
 });
 
-it('previews exactly what the next live run does, also when a pass takes several turns', function (): void {
-    config()->set('audit.prune.max_rows_per_run', 6);
+it('previews each entry and each proof once when the context pass starts and takes several turns', function (int $maxRowsPerRun, int $proofsBeforeCaps): void {
+    config()->set('audit.prune.max_rows_per_run', $maxRowsPerRun);
     config()->set('audit.prune.chunk_size', 2);
-    config()->set('audit.retention.keep_latest', 3);
+    config()->set('audit.retention', ['keep_latest' => 3, 'max_rows' => 4, 'logs' => ['audit' => ['max_rows' => 1], 'auth' => ['max_rows' => 3]]]);
+    contextRow('audit', 10);
     foreach (range(1, 3) as $row) {
         contextRow('auth', 900 + $row);
     }
-    contextRow('projects', 500, null);
+    // Two passes for each log, then the table cap: the context pass is the sixth.
+    Cache::put('qiick:audit:retention-next-pass:'.hash('sha256', serialize([DB::connection()->getDatabaseName(), 'activity_log', null])), 5);
 
     $preview = Audit::prune(isDryRun: true);
+
     expect($preview->clearedContextRows)->toBe(3)
+        ->and($preview->hasRemainingWork)->toBeFalse()
+        // The proofs join the audit log and the table, but not the auth log.
+        ->and(array_map(fn (RetentionCapExceededEvent $cap): array => [$cap->logName, $cap->excessRows], $preview->unmetCaps))
+        ->toBe([['audit', $proofsBeforeCaps], [null, $proofsBeforeCaps]])
         ->and(Audit::prune())->toEqual($preview);
-});
+})->with([[12, 1], [24, 2]]);
 
 it('previews live runs from any starting pass', function (int $seed): void {
     $random = new Randomizer(new Mt19937($seed));

@@ -162,8 +162,9 @@ it('limits only activity statements and restores the session before any other on
 
     // The hook cannot be unregistered: it must leave later work alone.
     RecordedStatements::$queries = [];
+    $connection->table('cache_locks')->get();
     $connection->table('activity_log')->get();
-    expect(RecordedStatements::$queries)->toBe([$activity]);
+    expect(RecordedStatements::$queries)->toBe([$lock, $activity]);
 })->with(['mysql', 'mariadb', 'pgsql']);
 
 it('recognises only statements on the exact activity table', function (string $statement, bool $isActivityStatement): void {
