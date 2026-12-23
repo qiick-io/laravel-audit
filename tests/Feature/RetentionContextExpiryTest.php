@@ -346,8 +346,8 @@ it('previews no more context than one run clears', function (): void {
         ->and(count(idsWithContext()))->toBe(3)
         ->and(Audit::prune())->toEqual(new RetentionPurgeResultData(0, 0, true, [], 2))
         ->and(count(idsWithContext()))->toBe(1)
-        // Both runs stopped at the row budget, not by retrying until the time budget.
-        ->and(PurgeClock::$elapsedNanoseconds)->toBeLessThan(1_000_000_000);
+        // Both runs stopped at the row budget, not by retrying the pass over and over.
+        ->and(PurgeClock::$reads)->toBeLessThan(100);
 });
 
 it('rolls a batch back when the deadline passes before its proof is written', function (): void {

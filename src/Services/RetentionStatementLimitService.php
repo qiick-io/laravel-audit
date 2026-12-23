@@ -113,7 +113,7 @@ final class RetentionStatementLimitService
         }
 
         // Last, because changing the session takes time too.
-        if ($this->isDeadlineEnforced && $isActivityStatement && hrtime(true) >= $this->deadline) {
+        if ($isActivityStatement && hrtime(true) >= $this->deadline && $this->isDeadlineEnforced) {
             throw new RetentionDeadlineException('The activity purge reached its time budget.');
         }
     }
