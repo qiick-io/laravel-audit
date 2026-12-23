@@ -4,13 +4,16 @@ declare(strict_types=1);
 
 namespace Qiick\Audit\Anonymisation;
 
+use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Str;
 use InvalidArgumentException;
 use JsonException;
 use Qiick\Audit\Contracts\AuditAnonymiserContract;
 use Qiick\Audit\Data\AnonymisationReportData;
+use Qiick\Audit\Data\ErasureBatchData;
 use Qiick\Audit\Data\ErasureSubjectData;
 use Qiick\Audit\Erasure\ErasureReport;
 use Qiick\Audit\Events\ActivityAnonymisedEvent;
@@ -20,6 +23,7 @@ use Qiick\Audit\Services\AuditCommitService;
 use Qiick\Audit\Services\AuditConfigService;
 use Qiick\Audit\Services\SecretAttributeFloorService;
 use RuntimeException;
+use SensitiveParameter;
 use stdClass;
 use UnexpectedValueException;
 
@@ -123,14 +127,102 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
     }
 
     /**
+     * Erase a bounded number of one person's entries, for products that erase
+     * a long history in steps. The rules are those of AuditEraser::erase(). The
+     * entries and their proof are committed together, also inside a transaction
+     * of the caller. The product keeps the cursor, repeats the call and comes
+     * back when a legal hold ends. No event is dispatched.
+     *
+     * A database failure is thrown as it is, so the caller can retry a
+     * deadlock. Its message can contain the person's data: do not log it.
+     *
+     * @param  list<string>  $publicIds  the person's user, principal and API key UUIDs
+     * @param  int  $afterId  0 for the first batch, then `lastId` of the previous one
+     * @param  int  $limit  the entries to read, at most 1,000
+     */
+    public function anonymiseBatch(
+        #[SensitiveParameter] ErasureSubjectData $subject,
+        #[SensitiveParameter] array $publicIds,
+        int $afterId = 0,
+        int $limit = 500,
+    ): ErasureBatchData {
+        if ($publicIds === [] || array_filter($publicIds, fn (mixed $publicId): bool => ! Str::isUuid($publicId)) !== []) {
+            throw new InvalidArgumentException('A batched erasure needs the public UUIDs of the person.');
+        }
+
+        if ($limit < 1 || $limit > ActivityChainService::ERASED_ROWS_PER_RECORD) {
+            throw new InvalidArgumentException('An erasure batch reads 1 to '.ActivityChainService::ERASED_ROWS_PER_RECORD.' entries.');
+        }
+
+        $this->assertStableTombstone($subject->tombstone);
+        $publicIds = array_map(strtolower(...), $publicIds);
+        $activityModel = Activity::newConfiguredModel();
+        $connection = $activityModel->getConnection();
+
+        return $connection->transaction(function () use ($activityModel, $connection, $subject, $publicIds, $afterId, $limit): ErasureBatchData {
+            $startedAt = $activityModel->fromDateTime(Carbon::now('UTC'));
+            $personalKeys = $this->personalKeys();
+            $query = $this->candidateQuery($activityModel, $subject, $publicIds, null);
+            $scannedRows = (clone $query)->where('id', '>', $afterId)->orderBy('id')->limit($limit)->get();
+            $anonymisedPublicIds = [];
+            $keptIds = [];
+
+            foreach ($scannedRows as $scanned) {
+                $counts = $this->scrubCandidate($activityModel, $query, $scanned, $subject, $publicIds, $personalKeys, $subject->identifiers, false);
+
+                if ($counts === null) {
+                    continue;
+                }
+
+                if ($counts['anonymised'] === 1) {
+                    $anonymisedPublicIds[] = self::stringColumn($scanned, 'public_id');
+                } else {
+                    $keptIds[] = $scanned->id;
+                }
+            }
+
+            if ($anonymisedPublicIds !== []) {
+                ActivityChainService::recordErasure($connection, $activityModel->getTable(), app(ConfigRepository::class), $anonymisedPublicIds);
+            }
+
+            // Compared with the start, so a hold that ended during the batch is
+            // looked at again. The locking read sees a hold newer than the snapshot.
+            /** @var string|null $heldUntil */
+            $heldUntil = $connection->table($activityModel->getTable())->whereIn('id', $keptIds)
+                ->where('retain_until', '>', $startedAt)->lockForUpdate()->pluck('retain_until')->min();
+            /** @var int|string $lastId */
+            $lastId = $scannedRows->last()->id ?? $afterId;
+
+            return new ErasureBatchData(
+                lastId: (int) $lastId,
+                anonymisedRows: count($anonymisedPublicIds),
+                heldUntil: $heldUntil === null ? null : CarbonImmutable::parse($heldUntil, 'UTC'),
+                hasMoreRows: $scannedRows->count() === $limit,
+            );
+        });
+    }
+
+    /**
+     * Whether erasure and export treat this entry as one of the person's, for a
+     * product that hides or revisits entries itself.
+     *
+     * @param  stdClass  $row  a row of the activity table with all its columns
+     * @param  list<string>  $publicIds  the person's user, principal and API key UUIDs; without them only the refs of the subject count
+     */
+    public static function concernsPerson(stdClass $row, #[SensitiveParameter] ErasureSubjectData $subject, #[SensitiveParameter] array $publicIds): bool
+    {
+        $ownership = self::rowOwnership($row, $subject, array_map(strtolower(...), $publicIds), Activity::idColumn('subject_id'), Activity::idColumn('causer_id'));
+
+        return $ownership !== null && ($publicIds !== [] || $ownership['hasSubjectRef'] || $ownership['hasCauserRef']);
+    }
+
+    /**
      * The rows GDPR Art. 15 / 20 exports for this subject: exactly the rows
      * selected for erasure, with the same organisation scope. Read-only; the
      * export service decides which columns leave the package.
      *
      * @param  list<string>  $publicIds
      * @return list<array<array-key, mixed>> raw database rows, keyed by column name
-     *
-     * @internal
      */
     public function ownedRowsForExport(
         Activity $activityModel,
@@ -178,11 +270,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         ?string $organisationId = null,
         bool $isDryRun = false,
     ): array {
-        // A tombstone the patterns match would be scrubbed again on every run.
-        if ($this->scrubText($subject->tombstone, [], "\0") !== $subject->tombstone) {
-            throw new InvalidArgumentException('The tombstone must not look like an email address or a phone number.');
-        }
-
+        $this->assertStableTombstone($subject->tombstone);
         $personalKeys = $this->personalKeys();
         // identifierForms() sorts scrub tokens; identifier order itself does not matter.
         $identifiers = $subject->identifiers;
@@ -224,6 +312,14 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         }
 
         return $counts;
+    }
+
+    /** A tombstone the patterns match would be scrubbed again on every run. */
+    private function assertStableTombstone(string $tombstone): void
+    {
+        if ($this->scrubText($tombstone, [], "\0") !== $tombstone) {
+            throw new InvalidArgumentException('The tombstone must not look like an email address or a phone number.');
+        }
     }
 
     /**

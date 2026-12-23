@@ -8,7 +8,8 @@ declare(strict_types=1);
  * anonymiser, the retention purge (which also clears the expired context of
  * the rows it keeps) and the chain seal (which fills only the
  * empty chain columns), and the eraser (which deletes the personal salt a
- * product anonymiser left on the rows it scrubbed) write to activity_log that way; this
+ * product anonymiser left on the rows it scrubbed) and the erasure record (which does
+ * the same for rows a product scrubbed itself) write to activity_log that way; this
  * test fails when any other source file calls update() or delete() on a
  * query. (Products get the same rule from the README: the strong guarantee
  * is a database role without UPDATE / DELETE for the application.)
@@ -45,6 +46,7 @@ it('writes to activity_log through the query builder only in the anonymiser and 
 
     expect($writingFiles)->toBe([
         'Actions/ClearExpiredContextAction.php',
+        'Actions/RecordErasureAction.php',
         'Anonymisation/ActivityAnonymiser.php',
         'Erasure/AuditEraser.php',
         'Services/ActivityChainService.php',

@@ -8,11 +8,14 @@ use Closure;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
+use LogicException;
 use Qiick\Audit\Actions\ClearExpiredContextAction;
+use Qiick\Audit\Actions\RecordErasureAction;
 use Qiick\Audit\Data\AuditReadinessData;
 use Qiick\Audit\Data\RetentionPolicyData;
 use Qiick\Audit\Data\RetentionPurgeResultData;
 use Qiick\Audit\Models\Activity;
+use Qiick\Audit\Services\AuditConfigService;
 use Qiick\Audit\Services\AuditReadinessService;
 use Qiick\Audit\Services\RetentionPurgeService;
 
@@ -74,6 +77,30 @@ final class Audit
         $action = new ClearExpiredContextAction(config(), RetentionPurgeService::contextKeys($contextKeys, 'The context keys'));
 
         return $action->execute(RetentionPurgeService::fromConfig(config())->clearableRows($expired), $ids);
+    }
+
+    /**
+     * Record that the product itself removed personal data from these entries,
+     * so audit:verify accepts the change. Call it after the update, in the same
+     * transaction. It marks the entries as anonymised, deletes their personal
+     * salts and writes the signed proof of their content.
+     *
+     * Not needed for AuditEraser::erase(), which does this for a replacement
+     * anonymiser too, nor for ActivityAnonymiser::anonymiseBatch().
+     *
+     * @param  list<string>  $publicIds  `public_id` of every changed entry
+     *
+     * @throws LogicException outside a transaction, or when an entry does not exist, is under a legal hold or is a proof itself
+     */
+    public static function recordErasure(array $publicIds): void
+    {
+        new RecordErasureAction(config())->execute($publicIds);
+    }
+
+    /** The validated `audit.erasure_tombstone`: what erasure writes in place of a personal value. */
+    public static function erasureTombstone(): string
+    {
+        return AuditConfigService::erasureTombstone(config());
     }
 
     /** Check settings-page readiness without scanning stored hashes. */
