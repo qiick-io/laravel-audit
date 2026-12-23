@@ -221,6 +221,35 @@ final readonly class RetentionPurgeService
         }
     }
 
+    /** The limits of the purge for a product's own statements, valid even when the retention policy is not. */
+    public static function statementLimits(ConfigRepository $config): RetentionStatementLimitService
+    {
+        $activity = Activity::newConfiguredModel();
+
+        return new RetentionStatementLimitService(
+            $activity->getConnection(),
+            $activity->getTable(),
+            INF,
+            self::timeout($config->get('audit.prune.lock_timeout_seconds'), 'audit.prune.lock_timeout_seconds'),
+            self::timeout($config->get('audit.prune.statement_timeout_seconds'), 'audit.prune.statement_timeout_seconds'),
+        );
+    }
+
+    /**
+     * The rows a product may strip among those it selects. Its conditions are
+     * nested, so an `or` in them cannot reach past the guards.
+     */
+    public function clearableRows(Builder $selected): Builder
+    {
+        $activity = Activity::newConfiguredModel();
+        $now = Carbon::now('UTC');
+        $rows = $activity->getConnection()->table($activity->getTable())->addNestedWhereQuery($selected)
+            ->where('is_erasure_record', false)
+            ->where('created_at', '<', $activity->fromDateTime($now->copy()->subDays($this->securityRetentionDays)));
+
+        return $this->withoutHeldRows($rows, (string) $activity->fromDateTime($now));
+    }
+
     /** The same spelling used by the activity writer and the named clean command. */
     public static function normaliseLogName(string $logName): string
     {
@@ -783,9 +812,9 @@ final readonly class RetentionPurgeService
     }
 
     /** @return list<string> */
-    private static function contextKeys(mixed $configuredKeys): array
+    public static function contextKeys(mixed $configuredKeys, string $source = 'audit.retention.context_keys'): array
     {
-        $message = 'audit.retention.context_keys must be a list of property names of letters, digits, _ and -. It cannot contain api_key_id or api_key_created_by.';
+        $message = $source.' must be a list of property names of letters, digits, _ and -. It cannot contain api_key_id or api_key_created_by.';
 
         if (! is_array($configuredKeys) || ! array_is_list($configuredKeys)) {
             throw new InvalidArgumentException($message);

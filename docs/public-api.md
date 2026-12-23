@@ -90,6 +90,14 @@ in the run. `clearedContextRows` counts the retained entries that lost their
 expired context. Callers can run another purge to reevaluate remaining rows.
 A database error, including a reached session limit, is thrown as is.
 
+`Audit::withStatementLimits(Closure $work): mixed` runs a product's own purge
+step with the lock and statement timeouts of `audit.prune` and returns its result.
+
+`Audit::clearExpiredContext(Builder $expired, array $ids, array $contextKeys): int`
+permanently removes top-level properties from a batch of old entries, records the
+change in the chain and returns the number of entries changed. It never touches
+entries under a legal hold, erasure proofs or entries within the security minimum.
+
 `Audit::readiness(): AuditReadinessData` returns `isReady` and diagnostic
 `problems`. It checks configuration, schema metadata and the retention lock
 without scanning stored hash formats. `codes` holds one

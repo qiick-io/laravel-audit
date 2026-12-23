@@ -3,6 +3,21 @@
 This guide covers the pre-release sequence and the transition to the first
 release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
+## From 1.0.0-rc.8 to 1.0.0-rc.9
+
+No migration and no change of behaviour. If your product uses these internal
+classes, switch to the public methods. Internal classes can change in any
+release.
+
+| Internal | Public |
+| --- | --- |
+| `new RetentionStatementLimitService(...)->run($work)` | `Audit::withStatementLimits($work)` |
+| `new ClearExpiredContextAction($config, $keys)->execute($expired, $ids)` | `Audit::clearExpiredContext($expired, $ids, $keys)` |
+
+`Audit::clearExpiredContext()` also refuses entries under a legal hold, erasure
+proofs and entries younger than `audit.security_retention_days`, even when your
+query selects them. [Purge steps of your own](README.md#purge-steps-of-your-own)
+
 ## From 1.0.0-rc.7 to 1.0.0-rc.8
 
 No migration is needed. Existing published configs inherit the new settings.

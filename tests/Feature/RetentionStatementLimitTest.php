@@ -131,3 +131,27 @@ it('applies the limits to statements on the activity table and to no other', fun
         ->and((string) $limited['statement'])->toBeIn(['10s', '10000', '10.000000', '10']);
     $this->artisan('audit:verify')->assertSuccessful();
 })->with([false, true]);
+
+it('gives the work of a product the same limits, also inside its own steps', function (): void {
+    $before = databaseSessionLimits();
+    $blocked = limitedRow('a', 900);
+    $connectionName = DB::getDefaultConnection();
+    config()->set('database.connections.blocking_session', config("database.connections.{$connectionName}"));
+    $blocking = DB::connection('blocking_session');
+    $blocking->beginTransaction();
+    $blocking->table('activity_log')->where('id', $blocked)->lockForUpdate()->get();
+    $startedAt = hrtime(true);
+    $clear = fn (): int => Audit::withStatementLimits(fn (): int => Audit::clearExpiredContext(DB::table('activity_log'), [$blocked], ['ip']));
+
+    try {
+        expect($clear)->toThrow(QueryException::class, 'for update');
+    } finally {
+        $blocking->rollBack();
+        DB::purge('blocking_session');
+    }
+
+    expect(hrtime(true) - $startedAt)->toBeLessThan(10_000_000_000)
+        ->and(databaseSessionLimits())->toBe($before)
+        ->and($clear())->toBe(1)
+        ->and(databaseSessionLimits())->toBe($before);
+});
