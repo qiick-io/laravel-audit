@@ -167,7 +167,9 @@ jobs:
         env: ${{ matrix.database.environment }}
         ports:
           - ${{ matrix.database.port }}:${{ matrix.database.port }}
-        options: ${{ matrix.database.options }}
+        # The tests drop and create tables, which MySQL and MariaDB write to disk one by one.
+        # In memory that wait is gone. PostgreSQL ignores the mount.
+        options: ${{ matrix.database.options }} --tmpfs /var/lib/mysql
     steps:
       - if: needs.package-matrix.outputs.run-databases == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
