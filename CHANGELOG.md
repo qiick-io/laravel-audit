@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- README and install docs no longer pin the current release candidate. Install with `qiick/laravel-audit:^1.0@rc` until `1.0.0`. The Packagist badge includes prereleases.
 - The purge checks its time budget before every statement on the activity
   table. A run whose first reads use up the budget no longer deletes one
   batch past it (#110).
