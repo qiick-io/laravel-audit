@@ -560,6 +560,49 @@ counts toward the row budget, also one it leaves unchanged because the key is
 only nested. If the budget ends first, the next run continues behind the last
 entry read.
 
+### Purge steps of your own
+
+`audit:prune` limits only its own statements. If your product adds a step to the
+purge, or writes an entry with its result, run that work with the same limits.
+Otherwise a locked table can hold your scheduler:
+
+```php
+use Qiick\Audit\Audit;
+
+$result = Audit::prune();
+Audit::withStatementLimits(fn () => activity()->event('activity_purged')->log('Activity log purged'));
+```
+
+The [session limits](#retention) apply to statements on the activity table and
+to no other. The method returns what the closure returns, and a statement that
+reaches a limit throws its `QueryException`. There is no time budget: bound the
+number of batches in your own code. Inside a transaction of the caller the
+limits do not apply.
+
+`audit.retention.context_keys` applies to every entry. Use
+`Audit::clearExpiredContext()` to remove a key from some entries only, such as
+the email of an invitation:
+
+```php
+$expired = DB::table('activity_log')
+    ->where('event', 'invitation_created')
+    ->where('created_at', '<', now('UTC')->subDays(Audit::retentionPolicy('auth')->maxAgeDays))
+    ->whereNotNull('properties->email');
+$ids = (clone $expired)->orderBy('id')->limit(500)->pluck('id')->all();
+
+$cleared = Audit::withStatementLimits(fn () => Audit::clearExpiredContext($expired, $ids, ['email']));
+```
+
+**The removal cannot be undone.** The method checks the conditions of the query
+again under a row lock and returns the number of entries it changed. Only the
+where conditions of the query count: joins, limits and orders are ignored. It
+never changes entries under a legal hold, erasure proofs or entries younger than
+`audit.security_retention_days`, whatever the query selects. The rules for keys
+and the proof in the chain are those of [context expiry](#context-expiry). Keep
+a batch to at most 1,000 entries.
+
+### Purge results and tests
+
 Products can call `Qiick\Audit\Audit::prune()` or
 `Audit::prune(isDryRun: true)` to record a `RetentionPurgeResultData` with
 `generalRows`, `securityRows`, `hasRemainingWork`, `unmetCaps` and

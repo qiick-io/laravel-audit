@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace Qiick\Audit;
 
 use Closure;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
+use Qiick\Audit\Actions\ClearExpiredContextAction;
 use Qiick\Audit\Data\AuditReadinessData;
 use Qiick\Audit\Data\RetentionPolicyData;
 use Qiick\Audit\Data\RetentionPurgeResultData;
@@ -33,6 +35,45 @@ final class Audit
         $purger = RetentionPurgeService::fromConfig(config());
 
         return $purger->purge($purger->retentionDays, isDryRun: $isDryRun);
+    }
+
+    /**
+     * Run a product's own purge step, or the entry that records its result,
+     * with the database limits of the purge (`audit.prune.lock_timeout_seconds`
+     * and `statement_timeout_seconds`). They apply to statements on the activity
+     * table only. A statement that reaches one throws its QueryException. The
+     * work bounds its own total time.
+     *
+     * @template TResult
+     *
+     * @param  Closure(): TResult  $work
+     * @return TResult
+     */
+    public static function withStatementLimits(Closure $work): mixed
+    {
+        return RetentionPurgeService::statementLimits(config())->run($work);
+    }
+
+    /**
+     * Remove properties from one batch of old entries, for personal data that
+     * `audit.retention.context_keys` cannot describe because it applies to every
+     * entry. **This cannot be undone.** Each change is recorded in the audit
+     * chain, so audit:verify accepts it.
+     *
+     * The conditions of `$expired` are checked again under a row lock. Entries
+     * under a legal hold, erasure proofs and entries younger than
+     * `audit.security_retention_days` are never changed, whatever it selects.
+     *
+     * @param  Builder  $expired  only its where conditions count
+     * @param  list<int|string>  $ids  the batch, read with the same conditions
+     * @param  list<string>  $contextKeys  top-level keys of `properties`
+     * @return int the number of entries changed
+     */
+    public static function clearExpiredContext(Builder $expired, array $ids, array $contextKeys): int
+    {
+        $action = new ClearExpiredContextAction(config(), RetentionPurgeService::contextKeys($contextKeys, 'The context keys'));
+
+        return $action->execute(RetentionPurgeService::fromConfig(config())->clearableRows($expired), $ids);
     }
 
     /** Check settings-page readiness without scanning stored hashes. */
