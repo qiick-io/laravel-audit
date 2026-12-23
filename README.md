@@ -9,11 +9,11 @@
 # qiick/laravel-audit
 
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/qiick-io/laravel-audit/badge)](https://scorecard.dev/viewer/?uri=github.com/qiick-io/laravel-audit)
+[![Packagist](https://img.shields.io/packagist/v/qiick/laravel-audit?include_prereleases)](https://packagist.org/packages/qiick/laravel-audit)
 
 PHPStan at `max` and the existing CI checks cover PHP. CodeQL covers GitHub Actions and JavaScript/TypeScript.
 
-> **Pre-release.** `1.0.0-rc.7` is for testing in qiick products before
-> `1.0.0`.
+> **Pre-release.** This package is a 1.0 release candidate. See [CHANGELOG.md](./CHANGELOG.md).
 
 Shared audit log for qiick Laravel products: the activity_log table, a secret-safe logging trait, server-side attribution, GDPR anonymisation and two-floor retention.
 
@@ -50,7 +50,7 @@ before upgrading from `0.1.0-beta.2`.
 ## Install
 
 ```bash
-composer require qiick/laravel-audit:1.0.0-rc.7
+composer require qiick/laravel-audit:^1.0@rc
 php artisan vendor:publish --tag=audit-config
 php artisan migrate
 ```
