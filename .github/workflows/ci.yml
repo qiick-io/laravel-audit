@@ -222,15 +222,18 @@ jobs:
   # One pest --mutate invocation per source file (pcov, no --covered-only, no
   # || true), split round-robin across parallel shards. A pull request mutates
   # only the src/ files it changes; push and nightly mutate every file.
+  # RetentionPurgeService alone now takes about 22 minutes, so four 30-minute
+  # shards cancelled before that class finished (#112). Eight shards keep the
+  # heaviest bucket near 27 minutes; 40 leaves headroom for runner variance.
   mutation-shards:
-    name: Mutation (shard ${{ matrix.shard }}/4)
+    name: Mutation (shard ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: package-matrix
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - if: needs.package-matrix.outputs.mutate-scope == 'all' || needs.package-matrix.outputs.mutate-classes != '[]'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -256,7 +259,7 @@ jobs:
           MUTATE_SCOPE: ${{ needs.package-matrix.outputs.mutate-scope }}
           MUTATE_CLASSES: ${{ needs.package-matrix.outputs.mutate-classes }}
           MUTATE_SHARD: ${{ matrix.shard }}
-          MUTATE_SHARDS: 4
+          MUTATE_SHARDS: ${{ strategy.job-total }}
         run: bash scripts/mutate-per-class.sh
 
   # One stable check name over every shard, for branch protection: it fails
