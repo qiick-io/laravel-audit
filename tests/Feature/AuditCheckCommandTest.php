@@ -17,8 +17,10 @@ use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Qiick\Audit\Audit;
+use Qiick\Audit\Enums\AuditReadinessProblemEnum;
 use Qiick\Audit\Exceptions\AuditWriteException;
 use Qiick\Audit\Services\ActivityChainService;
+use Qiick\Audit\Services\AuditReadinessService;
 
 /*
  * F2: `audit:check` is the deploy step that proves the retention config, the
@@ -71,7 +73,8 @@ it('returns a typed failure when the audit database cannot be reached', function
     }
 
     expect($result->isReady)->toBeFalse()
-        ->and($result->problems)->toBe(['The activity log schema is not ready. Check the audit database connection.']);
+        ->and($result->problems)->toBe(['The activity log schema is not ready. Check the audit database connection.'])
+        ->and($result->codes)->toBe([AuditReadinessProblemEnum::DatabaseUnavailable]);
     Exceptions::assertReported(fn (PDOException $reported): bool => $reported === $failure);
 });
 
@@ -439,4 +442,56 @@ it('reports an invalid dedicated signing key without echoing its value', functio
         ->expectsOutput('audit.chain.key must supply 32 key bytes.')
         ->doesntExpectOutputToContain('invalid-key-material')
         ->assertFailed();
+});
+
+it('gives every readiness problem a stable code beside its text', function (Closure $break, array $codes): void {
+    Exceptions::fake();
+    $break();
+    $result = Audit::readiness();
+
+    expect(array_map(fn (AuditReadinessProblemEnum $code): string => $code->value, $result->codes))->toBe($codes)
+        ->and($result->problems)->toHaveCount(count($codes));
+})->with([
+    'ready' => [fn () => null, []],
+    'configuration' => [fn () => config()->set('audit.prune.time', '3am'), ['invalid_configuration']],
+    'unsafe lock store' => [fn () => config()->set('cache.default', 'array'), ['unsafe_lock_store']],
+    'unreachable lock store' => [fn () => Cache::shouldReceive('getStore')->andThrow(new RuntimeException('Simulated failure.')), ['lock_store_unavailable']],
+    'columns' => [fn () => Schema::drop('activity_log'), ['missing_columns', 'schema_fix_hint']],
+    'column width and index' => [function (): void {
+        retypeActivityColumn('request_id', 'varchar(127)');
+        adoptedActivityLog(fn (Blueprint $table) => $table->dropIndex('activity_log_retain_until_index'));
+    }, ['invalid_column', 'missing_index', 'schema_fix_hint']],
+    'integer morph column' => [function (): void {
+        config()->set('audit.columns.subject_id', 'subject_ref');
+        adoptedActivityLog(fn (Blueprint $table) => $table->unsignedBigInteger('subject_ref')->nullable());
+        adoptedActivityLog(fn (Blueprint $table) => $table->index(['subject_type', 'subject_ref']));
+    }, ['invalid_column', 'schema_fix_hint']],
+    'chain columns' => [function (): void {
+        adoptedActivityLog(fn (Blueprint $table) => $table->dropUnique('activity_log_chain_position_unique'));
+        adoptedActivityLog(fn (Blueprint $table) => $table->dropColumn(['chain_partition', 'chain_position']));
+        adoptedActivityLog(function (Blueprint $table): void {
+            $table->string('chain_partition', 64)->nullable();
+            $table->string('chain_position')->nullable();
+            $table->unique(['chain_partition', 'chain_position'], 'activity_log_chain_position_unique');
+        });
+    }, ['invalid_column', 'invalid_column', 'schema_fix_hint']],
+]);
+
+it('codes an unknown stored hash as a problem no migration solves', function (): void {
+    DB::table('activity_log')->insert([
+        'public_id' => (string) Str::uuid7(),
+        'description' => 'from a newer release',
+        'content_hash' => 'unknown-hash-format',
+        'created_at' => now('UTC'),
+    ]);
+
+    $codes = app(AuditReadinessService::class)->check(config(), isQuick: false)->codes;
+
+    expect($codes)->toBe([AuditReadinessProblemEnum::UnknownHashFormat, AuditReadinessProblemEnum::SchemaFixHint]);
+});
+
+it('separates the problems pending migrations may solve', function (): void {
+    $schemaProblems = array_filter(AuditReadinessProblemEnum::cases(), fn (AuditReadinessProblemEnum $code): bool => $code->isSchemaProblem());
+
+    expect(array_column($schemaProblems, 'value'))->toBe(['missing_columns', 'invalid_column', 'missing_index', 'schema_fix_hint']);
 });

@@ -6,7 +6,7 @@ namespace Qiick\Audit\Data;
 
 use Qiick\Audit\Events\RetentionCapExceededEvent;
 
-/** @api The deletion counts or preview and measured unmet caps from one bounded run. */
+/** @api The deletion and context counts, or their preview, and the measured unmet caps from one bounded run. */
 final readonly class RetentionPurgeResultData
 {
     /** @param list<RetentionCapExceededEvent> $unmetCaps */
@@ -15,5 +15,6 @@ final readonly class RetentionPurgeResultData
         public int $securityRows,
         public bool $hasRemainingWork,
         public array $unmetCaps,
+        public int $clearedContextRows = 0,
     ) {}
 }

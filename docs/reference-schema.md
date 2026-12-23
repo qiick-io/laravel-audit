@@ -47,7 +47,7 @@ additive migrations, with `subject_ref` / `causer_ref` named in
 | `personal_salt` | string(64) | yes | null | — | Random salt of `personal_digest`; written by `audit:seal`, deleted by erasure |
 | `batch_uuid` | uuid | yes | null | index | Reserved for batches (Spatie v5 dropped its own); null in 0.x |
 | `retain_until` | dateTime | yes | null | index | Legal hold (UTC): prune and erasure leave the row alone until then; null = no hold |
-| `anonymised_at` | dateTime | yes | null | index | Set by the anonymiser |
+| `anonymised_at` | dateTime | yes | null | index | Set by the anonymiser and by the expiry of the row's identifying context |
 | `created_at` | dateTime | no | — (written in UTC by the code) | index; (`log_name`, `created_at`), (`organisation_id`, `created_at`) | Retention and date filters scan it |
 | `updated_at` | dateTime | yes | null | — | |
 
@@ -146,7 +146,8 @@ other. `Qiick\Audit\Services\ActivityChainService` implements it.
   in that organisation's chain and includes `properties.erasure_organisation_id`
   in the authenticated proof. Verification checks this value against the
   proof's `organisation_id` and `chain_key` and against the sealed rows the
-  proof covers. Global erasure writes to the instance chain.
+  proof covers. Global erasure writes to the instance chain, and so does the
+  prune when it clears the expired context of rows that `keep_latest` keeps.
   Each digest signs `erased-row:v1`, a
   newline and the canonical fields `public_id` followed by the personal
   fields in the order above, read back from storage after scrubbing. The

@@ -41,6 +41,7 @@ the RC; `UPGRADING.md` has the beta-to-1.0 rename table.
 - `Qiick\Audit\Data\MorphReferenceData` (class)
 - `Qiick\Audit\Data\RetentionPolicyData` (class)
 - `Qiick\Audit\Data\RetentionPurgeResultData` (class)
+- `Qiick\Audit\Enums\AuditReadinessProblemEnum` (enum)
 - `Qiick\Audit\Erasure\AuditEraser` (class)
 - `Qiick\Audit\Erasure\ErasureReport` (class)
 - `Qiick\Audit\Erasure\OrganisationScopeUnsupportedException` (class)
@@ -85,11 +86,29 @@ activity. The method reads validated config without querying the audit table.
 bounded purge or returns its preview. `generalRows` and `securityRows` are
 the removed or previewed counts. `hasRemainingWork` signals an incomplete
 pass due to the run budget. `unmetCaps` contains the cap reports measured
-in the run. Callers can run another purge to reevaluate remaining rows.
+in the run. `clearedContextRows` counts the retained entries that lost their
+expired context. Callers can run another purge to reevaluate remaining rows.
+A database error, including a reached session limit, is thrown as is.
 
 `Audit::readiness(): AuditReadinessData` returns `isReady` and diagnostic
 `problems`. It checks configuration, schema metadata and the retention lock
-without scanning stored hash formats.
+without scanning stored hash formats. `codes` holds one
+`AuditReadinessProblemEnum` per problem, in the same order. The text of a
+problem can change in any release; these backing values cannot:
+
+| Code | Meaning | `isSchemaProblem()` |
+| --- | --- | --- |
+| `invalid_configuration` | a retention, schedule, signing or column setting is invalid | no |
+| `unsafe_lock_store` | the cache store has no shared atomic locks | no |
+| `lock_store_unavailable` | the lock probe failed | no |
+| `database_unavailable` | the schema could not be read | no |
+| `missing_columns` | the table or one of its columns is missing | yes |
+| `invalid_column` | a column has the wrong type or is too narrow | yes |
+| `missing_index` | a required index is missing | yes |
+| `unknown_hash_format` | a stored hash cannot be verified (`audit:check` only) | no |
+| `schema_fix_hint` | advice that follows problems with the table | yes |
+
+New cases can be added in a minor release.
 
 ## Naming exceptions
 
@@ -145,6 +164,7 @@ Every key sits in `config/audit.php`, which documents each one:
 - `audit.retention.max_age_days`
 - `audit.retention.max_rows`
 - `audit.retention.logs`
+- `audit.retention.context_keys`
 - `audit.chain.schedule`
 - `audit.chain.keyed` (default `true`, explicit `false` enables unkeyed mode)
 - `audit.chain.key` (optional dedicated key from `AUDIT_CHAIN_KEY`)
@@ -154,6 +174,8 @@ Every key sits in `config/audit.php`, which documents each one:
 - `audit.prune.chunk_size`
 - `audit.prune.max_rows_per_run`
 - `audit.prune.max_seconds_per_run`
+- `audit.prune.lock_timeout_seconds`
+- `audit.prune.statement_timeout_seconds`
 - `audit.migrations.load` (env `AUDIT_MIGRATIONS_LOAD`)
 - `audit.columns`
 
@@ -210,7 +232,8 @@ the impersonating principal's public id, and erasure will clear it like
   is false). `--dry-run` previews general and security deletion counts and
   any caps the prune would leave over budget. Spatie's `activitylog:clean`
   uses the same policy within the selected scope and also warns when the
-  run budget leaves work pending.
+  run budget leaves work pending. Both report the entries whose expired
+  context they cleared.
 - `audit:check` exits non-zero if the retention floors, scheduled purge time
   or retention lock store are invalid. It also checks the `activity_log`
   table under the configured morph names, including the columns the package
@@ -305,7 +328,8 @@ migration, never in place:
   represent future additive formats. Consumers must reject unknown formats.
   Historical rows keep their original version.
 - **Retention.** The general and security age floors on `created_at`, per-log
-  age and newest-row settings, and optional per-log and table caps.
+  age and newest-row settings, optional per-log and table caps, and the
+  expiry of the identifying context of retained rows.
   `audit:prune` applies the configured policy for every log and
   `audit:prune --dry-run` previews that policy.
 - **Erasure and export interfaces.** `AuditEraser::erase()` with its named

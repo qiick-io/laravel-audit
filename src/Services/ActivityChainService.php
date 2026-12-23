@@ -58,7 +58,7 @@ final class ActivityChainService
     public const string ERASURE_ORGANISATION_PROPERTY = 'erasure_organisation_id';
 
     /** Erased rows listed per erasure record, so each JSON document has a bounded size. */
-    private const int ERASED_ROWS_PER_RECORD = 1000;
+    public const int ERASED_ROWS_PER_RECORD = 1000;
 
     private const int CHUNK_SIZE = 500;
 
@@ -240,12 +240,21 @@ final class ActivityChainService
      * where the last missing predecessor is past the shortest retention
      * floor. A surviving position without a hash fails verification. Unsealed rows
      * older than UNSEALED_WARNING_MINUTES are warnings: audit:seal missed them.
+     * The proofs and the rows come from one snapshot, so an erasure or a context
+     * expiry that commits meanwhile is no break.
      *
      * @return array{verified: int, gaps: int, breaks: array<string, string>, warnings: list<string>}
      */
     public function verify(ConfigRepository $config): array
     {
         $activityModel = Activity::newConfiguredModel();
+
+        return AuditSnapshotService::read($activityModel->getConnection(), fn (): array => $this->verifySnapshot($activityModel, $config));
+    }
+
+    /** @return array{verified: int, gaps: int, breaks: array<string, string>, warnings: list<string>} */
+    private function verifySnapshot(Activity $activityModel, ConfigRepository $config): array
+    {
         $connection = $activityModel->getConnection();
         $table = $activityModel->getTable();
         $now = Carbon::now('UTC');

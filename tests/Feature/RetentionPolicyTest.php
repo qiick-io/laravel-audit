@@ -2,17 +2,22 @@
 
 declare(strict_types=1);
 
+use Illuminate\Contracts\Cache\Lock;
+use Illuminate\Contracts\Cache\LockProvider;
+use Illuminate\Contracts\Cache\Store;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Str;
 use Qiick\Audit\Actions\CleanActivityLogAction;
 use Qiick\Audit\Audit;
 use Qiick\Audit\Events\RetentionCapExceededEvent;
 use Qiick\Audit\Laravel\AuditBootChecks;
 use Qiick\Audit\Services\ActivityChainService;
+use Qiick\Audit\Tests\Support\PurgeClock;
 use Random\Engine\Mt19937;
 use Random\Randomizer;
 
@@ -428,7 +433,7 @@ it('guarantees one batch even when reads consume the time budget and then rotate
         }
 
         $hasDelayed = true;
-        usleep(1_100_000);
+        PurgeClock::advance(seconds: 1);
     });
 
     $result = Audit::prune();
@@ -465,7 +470,7 @@ it('still gives a cap its first delete batch if an empty age query used the time
 
         if (! $hasDelayed && str_contains($query->sql, 'order by') && str_contains($query->sql, 'activity_log')) {
             $hasDelayed = true;
-            usleep(1_100_000);
+            PurgeClock::advance(seconds: 1);
         }
     });
 
@@ -477,6 +482,87 @@ it('still gives a cap its first delete batch if an empty age query used the time
 
     expect(Audit::prune()->generalRows)->toBe(1)
         ->and(retainedPolicyIds())->toBe([$kept]);
+});
+
+it('counts on when runs fail before they know their passes', function (): void {
+    config()->set('audit.retention.keep_latest', 0);
+    retentionRow('a', 500);
+    Cache::put(retentionProgressKey(), 3);
+    $hasFailed = false;
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$hasFailed): void {
+        if (! $hasFailed && str_contains($query->sql, 'select distinct')) {
+            $hasFailed = true;
+
+            throw new RuntimeException('Simulated timeout.');
+        }
+    });
+
+    // One pass only: position 4 wraps around to it at the next run.
+    expect(fn () => Audit::prune())->toThrow(RuntimeException::class, 'Simulated timeout.')
+        ->and(Cache::get(retentionProgressKey()))->toBe(4)
+        ->and(Audit::prune()->generalRows)->toBe(1)
+        ->and(Cache::get(retentionProgressKey()))->toBeNull();
+});
+
+it('rotates after a failed run, keeps its error and still releases the lock', function (bool $isDryRun): void {
+    config()->set('audit.retention.keep_latest', 0);
+    retentionRow('a', 500);
+    retentionRow('b', 500);
+    $hasFailed = false;
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$hasFailed): void {
+        if (! $hasFailed && str_contains($query->sql, 'order by') && str_contains($query->sql, 'limit')) {
+            $hasFailed = true;
+
+            throw new RuntimeException('Simulated lock timeout.');
+        }
+    });
+
+    expect(fn () => Audit::prune($isDryRun))->toThrow(RuntimeException::class, 'Simulated lock timeout.')
+        ->and(Cache::get(retentionProgressKey()))->toBe($isDryRun ? null : 1)
+        ->and(Audit::prune()->generalRows)->toBe(2);
+})->with([false, true]);
+
+it('never replaces the purge error with a failed rotation or lock release', function (): void {
+    Exceptions::fake();
+    config()->set('audit.retention.keep_latest', 0);
+    retentionRow('a', 500);
+    $lock = Mockery::mock(Lock::class);
+    $lock->shouldReceive('get')->once()->andReturnTrue();
+    $lock->shouldReceive('release')->once()->andThrow(new RuntimeException('Simulated release failure.'));
+    $store = Mockery::mock(Store::class, LockProvider::class);
+    $store->shouldReceive('lock')->andReturn($lock);
+    $store->shouldReceive('get')->andReturnNull();
+    $store->shouldReceive('forever')->andThrow(new RuntimeException('Simulated cache failure.'));
+    Cache::extend('audit-failing', fn () => Cache::repository($store));
+    config()->set('cache.stores.audit-failing', ['driver' => 'audit-failing']);
+    config()->set('cache.default', 'audit-failing');
+    $hasFailed = false;
+    Event::listen(QueryExecuted::class, function () use (&$hasFailed): void {
+        if (! $hasFailed) {
+            $hasFailed = true;
+
+            throw new RuntimeException('Simulated purge failure.');
+        }
+    });
+
+    expect(fn () => Audit::prune())->toThrow(RuntimeException::class, 'Simulated purge failure.');
+
+    Exceptions::assertReported(fn (RuntimeException $failure): bool => $failure->getMessage() === 'Simulated release failure.');
+    Exceptions::assertReported(fn (RuntimeException $failure): bool => $failure->getMessage() === 'Simulated cache failure.');
+});
+
+it('lets a cap listener write to the activity log after the time budget', function (): void {
+    config()->set('audit.prune.max_seconds_per_run', 1);
+    config()->set('audit.retention', ['keep_latest' => 0, 'max_rows' => 1]);
+    retentionRow('projects', 10);
+    retentionRow('projects', 20);
+    Event::listen(RetentionCapExceededEvent::class, function (): void {
+        PurgeClock::advance(seconds: 1);
+        activity()->log('Over the cap');
+    });
+
+    expect(Audit::prune()->hasRemainingWork)->toBeFalse()
+        ->and(DB::table('activity_log')->where('description', 'Over the cap')->exists())->toBeTrue();
 });
 
 it('defers recounting a cap when a guarded delete uses the remaining time', function (): void {
@@ -501,7 +587,7 @@ it('defers recounting a cap when a guarded delete uses the remaining time', func
 
         if (! $hasDelayed && str_contains($query->sql, 'delete from')) {
             $hasDelayed = true;
-            usleep(1_100_000);
+            PurgeClock::advance(seconds: 1);
         }
     });
 
@@ -800,6 +886,13 @@ it('accepts the largest supported configured age', function (): void {
         ->and(app(CleanActivityLogAction::class)->execute(365000, 'auth'))->toBe(0);
 });
 
+it('accepts the bounds of the statement limits and no limit at all', function (?int $seconds): void {
+    config()->set('audit.prune.lock_timeout_seconds', $seconds);
+    config()->set('audit.prune.statement_timeout_seconds', $seconds);
+
+    expect(Audit::prune()->hasRemainingWork)->toBeFalse();
+})->with([null, 1, 86399]);
+
 it('rejects invalid values at boot', function (string $key, mixed $value): void {
     config()->set($key, $value);
 
@@ -831,4 +924,17 @@ it('rejects invalid values at boot', function (string $key, mixed $value): void 
     ['audit.prune.max_rows_per_run', 0],
     ['audit.prune.max_seconds_per_run', 0],
     ['audit.prune.max_seconds_per_run', 86400],
+    ['audit.prune.lock_timeout_seconds', 0],
+    ['audit.prune.lock_timeout_seconds', '5'],
+    ['audit.prune.lock_timeout_seconds', 86400],
+    ['audit.prune.statement_timeout_seconds', 0],
+    ['audit.prune.statement_timeout_seconds', 86400],
+    ['audit.retention.context_keys', null],
+    ['audit.retention.context_keys', ['ip' => 'ip']],
+    ['audit.retention.context_keys', ['']],
+    ['audit.retention.context_keys', [1]],
+    ['audit.retention.context_keys', ['request->ip']],
+    ['audit.retention.context_keys', ['ip%']],
+    ['audit.retention.context_keys', ['ip', 'api_key_id']],
+    ['audit.retention.context_keys', ['api_key_created_by']],
 ]);

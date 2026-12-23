@@ -8,9 +8,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- The first purge after the upgrade clears IP addresses, user agents and
+  typed sign-in identifiers from old entries that `keep_latest` keeps. **This
+  cannot be undone.** To keep them, set `audit.retention.context_keys` to an
+  empty list in the same deployment. See [UPGRADING](UPGRADING.md#from-100-rc7-to-100-rc8).
+
+### Added
+
+- Machine-readable readiness problems: `AuditReadinessData::$codes` holds one
+  `AuditReadinessProblemEnum` per problem, and `isSchemaProblem()` tells which
+  ones pending migrations may solve (#110).
+- Database session limits for purge statements on the activity table, on
+  MySQL, MariaDB and PostgreSQL: `audit.prune.lock_timeout_seconds` (5) and
+  `audit.prune.statement_timeout_seconds` (10). They also apply to
+  `audit:prune` and `activitylog:clean` run by hand (#110).
+- Context expiry: past the maximum age and the security floor, entries that
+  `keep_latest` keeps lose the properties in `audit.retention.context_keys`.
+  Legal holds are respected and `audit:verify` accepts the change.
+  `RetentionPurgeResultData::$clearedContextRows` reports the count (#110).
+
 ### Changed
 
 - README and install docs no longer pin the current release candidate. Install with `qiick/laravel-audit:^1.0@rc` until `1.0.0`. The Packagist badge includes prereleases.
+- After its first batch, the purge checks its time budget before every
+  statement on the activity table (#110).
+
+### Fixed
+
+- A preview starts from the same pass as the next live run and reports the
+  same counts on unchanged data (#110).
+- `audit:verify` reads the proofs and the rows from one snapshot, so an
+  erasure or a context expiry that commits meanwhile is no longer reported as
+  a chain break (#110).
+- The next purge starts at the next pass after a run stopped by its deadline
+  at any point, or by an error (#110).
+- A failed lock release or cache write no longer replaces the error that
+  stopped a purge (#110).
 
 ## [1.0.0-rc.7] - 2026-12-23
 

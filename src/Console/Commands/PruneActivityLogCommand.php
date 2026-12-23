@@ -36,6 +36,12 @@ final class PruneActivityLogCommand extends Command
 
         $this->info("{$verb} {$deletedRows->generalRows} general rows and {$deletedRows->securityRows} security rows.");
 
+        if ($deletedRows->clearedContextRows > 0) {
+            $verb = $isDryRun ? 'Would clear' : 'Cleared';
+
+            $this->info("{$verb} the identifying context of {$deletedRows->clearedContextRows} expired rows that keep_latest keeps.");
+        }
+
         if ($deletedRows->hasRemainingWork) {
             $this->warn('The retention run budget was reached. Eligible work may remain for the next run.');
         }
