@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- README and install docs no longer pin the current release candidate. Install with `qiick/laravel-audit:^1.0@rc` until `1.0.0`. The Packagist badge includes prereleases.
+
 ## [1.0.0-rc.7] - 2026-12-23
 
 ### Upgrade notes
