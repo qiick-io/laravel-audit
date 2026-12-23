@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Qiick\Audit\Services;
 
+use Carbon\CarbonInterface;
 use Closure;
 use Illuminate\Database\Connection;
 use Illuminate\Database\MySqlConnection;
@@ -26,15 +27,13 @@ use Throwable;
  */
 final class RetentionStatementLimitService
 {
-    private const int MILLISECONDS_PER_SECOND = 1000;
-
     private readonly string $activityTarget;
 
     private bool $isActive = false;
 
     private bool $isLimited = false;
 
-    /** @var array<string, string> */
+    /** @var array<string, int|float|string> */
     private array $originalSettings = [];
 
     public function __construct(
@@ -160,32 +159,32 @@ final class RetentionStatementLimitService
         self::withoutMasking(static fn () => report($restoreFailure));
     }
 
-    /** @return array<string, string> the value of each setting in its own unit */
+    /** @return array<string, int|string> the value of each configured limit in the unit of its setting */
     private function sessionLimits(): array
     {
-        $lockSettings = [];
-        $statementSettings = [];
+        $lockSeconds = $this->lockTimeoutSeconds;
+        $statementSeconds = $this->statementTimeoutSeconds;
+        $limits = [];
 
         if ($this->connection instanceof PostgresConnection) {
-            $lockSettings = ['lock_timeout' => $this->lockTimeoutSeconds.'s'];
-            $statementSettings = ['statement_timeout' => $this->statementTimeoutSeconds.'s'];
+            $limits = [
+                'lock_timeout' => $lockSeconds === null ? null : "{$lockSeconds}s",
+                'statement_timeout' => $statementSeconds === null ? null : "{$statementSeconds}s",
+            ];
         } elseif ($this->connection instanceof MySqlConnection) {
             $this->connection->reconnectIfMissingConnection();
-            $lockSettings = ['innodb_lock_wait_timeout' => (string) $this->lockTimeoutSeconds, 'lock_wait_timeout' => (string) $this->lockTimeoutSeconds];
-            $statementSettings = $this->connection->isMaria()
-                ? ['max_statement_time' => (string) $this->statementTimeoutSeconds]
-                : ['max_execution_time' => (string) ($this->statementTimeoutSeconds * self::MILLISECONDS_PER_SECOND)];
+            $limits = ['innodb_lock_wait_timeout' => $lockSeconds, 'lock_wait_timeout' => $lockSeconds];
+            $limits += $this->connection->isMaria()
+                ? ['max_statement_time' => $statementSeconds]
+                : ['max_execution_time' => $statementSeconds === null ? null : $statementSeconds * CarbonInterface::MILLISECONDS_PER_SECOND];
         }
 
-        return [
-            ...($this->lockTimeoutSeconds === null ? [] : $lockSettings),
-            ...($this->statementTimeoutSeconds === null ? [] : $statementSettings),
-        ];
+        return array_filter($limits, static fn (int|string|null $limit): bool => $limit !== null);
     }
 
     /**
      * @param  list<string>  $names
-     * @return array<string, string>
+     * @return array<string, int|float|string>
      */
     private function readSession(array $names): array
     {
@@ -194,10 +193,10 @@ final class RetentionStatementLimitService
         /** @var array<string, int|float|string> $settings */
         $settings = (array) $this->connection->selectOne('select '.implode(', ', $columns), useReadPdo: false);
 
-        return array_map(strval(...), $settings);
+        return $settings;
     }
 
-    /** @param array<string, string> $settings */
+    /** @param array<string, int|float|string> $settings */
     private function setSession(array $settings): void
     {
         if ($settings === []) {
@@ -206,13 +205,13 @@ final class RetentionStatementLimitService
 
         // One statement, so the settings change together.
         if ($this->connection instanceof PostgresConnection) {
-            $changes = array_map(fn (string $name, string $value): string => "set_config('{$name}', '{$value}', false)", array_keys($settings), $settings);
+            $changes = array_map(fn (string $name, int|float|string $value): string => "set_config('{$name}', '{$value}', false)", array_keys($settings), $settings);
             $this->connection->selectOne('select '.implode(', ', $changes), useReadPdo: false);
 
             return;
         }
 
-        $changes = array_map(fn (string $name, string $value): string => "session {$name} = {$value}", array_keys($settings), $settings);
+        $changes = array_map(fn (string $name, int|float|string $value): string => "session {$name} = {$value}", array_keys($settings), $settings);
         $this->connection->statement('set '.implode(', ', $changes));
     }
 }

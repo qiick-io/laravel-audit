@@ -131,6 +131,22 @@ it('honours a hold set between the read and the change', function (): void {
         ->and(storedContext($cleared))->toBe(['actor_kind' => 'user']);
 });
 
+it('skips an entry whose context another process removed meanwhile', function (): void {
+    $changed = contextRow('auth', 900);
+    $cleared = contextRow('auth', 890);
+    $hasInterleaved = false;
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use ($changed, &$hasInterleaved): void {
+        if (! $hasInterleaved && str_contains($query->sql, 'properties') && str_contains($query->sql, 'order by')) {
+            $hasInterleaved = true;
+            DB::table('activity_log')->where('id', $changed)->update(['properties' => '{"old":{"ip":"192.0.2.7"}}']);
+        }
+    });
+
+    expect(Audit::prune()->clearedContextRows)->toBe(1)
+        ->and(DB::table('activity_log')->where('id', $changed)->value('anonymised_at'))->toBeNull()
+        ->and(storedContext($cleared))->toBe(['actor_kind' => 'user']);
+});
+
 it('never records proof for entries the purge deletes', function (int $keepLatest, int $clearedRows): void {
     config()->set('audit.retention.keep_latest', $keepLatest);
     config()->set('audit.prune.max_rows_per_run', 1);
@@ -157,7 +173,8 @@ it('removes only configured top-level keys and preserves the rest of the documen
 })->with([
     'empty values' => ['{"ip":null,"a":{}}', '{"a":{}}'],
     'only context' => ['{"ip":"192.0.2.7"}', '{}'],
-    'nested key' => ['{"old":{"ip":"192.0.2.7"}}', '{"old":{"ip":"192.0.2.7"}}'],
+    // Not as json_encode() writes it: an unchanged document must keep its text.
+    'nested key' => ['{"name":"Zoë","old":{"ip":"192.0.2.7"}}', '{"name":"Zoë","old":{"ip":"192.0.2.7"}}'],
     'value and list' => ['["ip"]', '["ip"]'],
     'null byte in a value' => ['{"ip":"192.0.2.7","typed":"a\u0000b"}', '{"typed":"a\u0000b"}'],
 ]);

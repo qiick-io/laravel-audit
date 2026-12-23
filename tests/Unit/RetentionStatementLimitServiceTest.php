@@ -49,6 +49,24 @@ final class RecordedStatements
     }
 }
 
+trait RecordsStatements
+{
+    public function select($query, $bindings = [], $useReadPdo = true, array $fetchUsing = [])
+    {
+        // The purge writes, so a limit on the read connection would bound nothing.
+        if ($useReadPdo && preg_match('/@@session|current_setting|set_config/', $query) === 1) {
+            throw new LogicException('Session settings belong to the write connection.');
+        }
+
+        return parent::select($query, $bindings, $useReadPdo, $fetchUsing);
+    }
+
+    protected function runQueryCallback($query, $bindings, Closure $callback)
+    {
+        return RecordedStatements::answer($query);
+    }
+}
+
 function recordedConnection(string $driver): Connection
 {
     RecordedStatements::$queries = [];
@@ -57,31 +75,19 @@ function recordedConnection(string $driver): Connection
     $connection = match ($driver) {
         'mysql' => new class($pdo) extends MySqlConnection
         {
-            protected function runQueryCallback($query, $bindings, Closure $callback)
-            {
-                return RecordedStatements::answer($query);
-            }
+            use RecordsStatements;
         },
         'mariadb' => new class($pdo) extends MariaDbConnection
         {
-            protected function runQueryCallback($query, $bindings, Closure $callback)
-            {
-                return RecordedStatements::answer($query);
-            }
+            use RecordsStatements;
         },
         'pgsql' => new class($pdo) extends PostgresConnection
         {
-            protected function runQueryCallback($query, $bindings, Closure $callback)
-            {
-                return RecordedStatements::answer($query);
-            }
+            use RecordsStatements;
         },
         default => new class($pdo) extends SQLiteConnection
         {
-            protected function runQueryCallback($query, $bindings, Closure $callback)
-            {
-                return RecordedStatements::answer($query);
-            }
+            use RecordsStatements;
         },
     };
 
