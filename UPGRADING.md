@@ -42,8 +42,8 @@ If the expiry stays on:
   would change. Turn the schedule on again afterwards.
 
 Each run writes `audit` / `anonymised` proof records for the changed entries,
-so `audit:verify` keeps passing. The changes count toward
-`audit.prune.max_rows_per_run`.
+so `audit:verify` keeps passing. Every entry the expiry reads
+counts toward `audit.prune.max_rows_per_run`.
 
 ### Purge limits
 

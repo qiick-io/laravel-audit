@@ -43,7 +43,8 @@ use Throwable;
  *
  * @phpstan-type Candidate object{id: int|string, created_at: string, log_name: ?string}
  * @phpstan-type PrunePass array{eligible: Builder, maxRows: null, isContext: bool}|array{eligible: Builder, population: Builder, actual: Builder, maxRows: int, name: ?string}
- * @phpstan-type RunTotals array{general: int, security: int, context: int}
+ * @phpstan-type RunTotals array{general: int, security: int, context: int, skipped: int}
+ * @phpstan-type ContextCursor object{id: int|string, created_at: string}
  */
 final readonly class RetentionPurgeService
 {
@@ -65,6 +66,8 @@ final readonly class RetentionPurgeService
     private const PURGE_LOCK_SECONDS = 86400;
 
     private const FAIR_START_KEY = 'qiick:audit:retention-next-pass:';
+
+    private const CONTEXT_CURSOR_SUFFIX = ':context';
 
     private const ARRAY_LOCK_PROBLEM = 'The array cache store holds locks only within one process.';
 
@@ -299,15 +302,16 @@ final readonly class RetentionPurgeService
         $rows = $connection->table($table)->useWritePdo();
         $cursorKey = sprintf('%s%s', self::FAIR_START_KEY, hash('sha256', serialize([$connection->getDatabaseName(), $table, $onlyLogName])));
         $position = $this->storedPosition($cursorKey);
+        $contextCursor = $this->storedContextCursor($cursorKey);
         $passes = [];
-        $totals = ['general' => 0, 'security' => 0, 'context' => 0];
+        $totals = ['general' => 0, 'security' => 0, 'context' => 0, 'skipped' => 0];
         $unmetCaps = [];
 
         try {
-            $hasRemainingWork = $limits->run(function () use ($rows, $dateFormat, $minimumAgeInDays, $onlyLogName, $isDryRun, $position, $limits, &$passes, &$totals, &$unmetCaps): bool {
+            $hasRemainingWork = $limits->run(function () use ($rows, $dateFormat, $minimumAgeInDays, $onlyLogName, $isDryRun, $position, $limits, &$contextCursor, &$passes, &$totals, &$unmetCaps): bool {
                 $passes = $this->retentionPasses($rows, $dateFormat, $minimumAgeInDays, $onlyLogName);
 
-                return $this->runPasses($passes, $rows, $limits, $isDryRun, $position, $totals, $unmetCaps);
+                return $this->runPasses($passes, $rows, $limits, $isDryRun, $position, $contextCursor, $totals, $unmetCaps);
             });
         } catch (RetentionDeadlineException) {
             // No statement was interrupted, so the counts are exact.
@@ -315,7 +319,7 @@ final readonly class RetentionPurgeService
         } catch (Throwable $purgeFailure) {
             if (! $isDryRun) {
                 // The next run starts elsewhere, so one blocked pass cannot starve the others.
-                RetentionStatementLimitService::withoutMasking(fn () => $this->advancePosition($cursorKey, $position, count($passes)));
+                RetentionStatementLimitService::withoutMasking(fn () => $this->saveProgress($cursorKey, $position, count($passes), $contextCursor));
             }
 
             throw $purgeFailure;
@@ -323,9 +327,10 @@ final readonly class RetentionPurgeService
 
         if (! $isDryRun) {
             if ($hasRemainingWork) {
-                $this->advancePosition($cursorKey, $position, count($passes));
+                $this->saveProgress($cursorKey, $position, count($passes), $contextCursor);
             } else {
                 Cache::forget($cursorKey);
+                Cache::forget($cursorKey.self::CONTEXT_CURSOR_SUFFIX);
             }
 
             foreach ($unmetCaps as $warning) {
@@ -341,16 +346,16 @@ final readonly class RetentionPurgeService
      * so a run stopped by its deadline still reports what it did.
      *
      * @param  list<PrunePass>  $passes
+     * @param  ContextCursor|null  $contextCursor
      * @param  RunTotals  $totals
      * @param  array<int, RetentionCapExceededEvent>  $unmetCaps
      */
-    private function runPasses(array $passes, Builder $rows, RetentionStatementLimitService $limits, bool $isDryRun, int $position, array &$totals, array &$unmetCaps): bool
+    private function runPasses(array $passes, Builder $rows, RetentionStatementLimitService $limits, bool $isDryRun, int $position, ?object &$contextCursor, array &$totals, array &$unmetCaps): bool
     {
         $queue = array_keys($passes);
         $earlierPasses = array_splice($queue, 0, $position % max(1, count($passes)));
         $queue = array_merge($queue, $earlierPasses);
         $previewedScopes = [];
-        $contextCursor = null;
         $previewedProofs = 0;
         $pending = [];
 
@@ -420,6 +425,34 @@ final readonly class RetentionPurgeService
     private function advancePosition(string $key, int $position, int $passCount): void
     {
         Cache::put($key, $passCount === 0 ? $position + 1 : ($position + 1) % $passCount);
+    }
+
+    /** @param ContextCursor|null $contextCursor */
+    private function saveProgress(string $key, int $position, int $passCount, ?object $contextCursor): void
+    {
+        $this->advancePosition($key, $position, $passCount);
+
+        if ($contextCursor === null) {
+            Cache::forget($key.self::CONTEXT_CURSOR_SUFFIX);
+        } else {
+            Cache::put($key.self::CONTEXT_CURSOR_SUFFIX, [$this->contextKeys, $contextCursor->id, $contextCursor->created_at]);
+        }
+    }
+
+    /** @return ContextCursor|null null also after the configured keys changed, because skipped entries may match now */
+    private function storedContextCursor(string $key): ?object
+    {
+        $stored = Cache::get($key.self::CONTEXT_CURSOR_SUFFIX);
+
+        if (! is_array($stored)) {
+            return null;
+        }
+
+        [$contextKeys, $id, $createdAt] = $stored + [null, null, null];
+
+        return $contextKeys === $this->contextKeys && (is_int($id) || is_string($id)) && is_string($createdAt)
+            ? (object) ['id' => $id, 'created_at' => $createdAt]
+            : null;
     }
 
     /**
@@ -578,11 +611,13 @@ final readonly class RetentionPurgeService
 
     /**
      * Returns whether work remains. The text match can also find a key deeper
-     * in the document, so only a changed entry counts toward the budget. The
-     * cursor spans the turns of one run, so no turn reads or previews an entry twice.
+     * in the document. Such an entry stays, matches again and costs time, so every
+     * entry read counts toward the row budget and as the first batch. The cursor
+     * lasts until the scan reaches the end, also across runs, so the entries it
+     * skipped cannot keep it from the ones behind them.
      *
      * @param  RunTotals  $totals
-     * @param  object{id: int|string, created_at: string}|null  $cursor
+     * @param  ContextCursor|null  $cursor
      */
     private function clearExpiredContext(Builder $expired, RetentionStatementLimitService $limits, array &$totals, bool $isDryRun, int $share, ?object &$cursor, int &$previewedProofs): bool
     {
@@ -599,28 +634,33 @@ final readonly class RetentionPurgeService
                 ->limit(min($this->chunkSize, $share, ActivityChainService::ERASED_ROWS_PER_RECORD))->get(['id', 'created_at', 'properties'])->all();
 
             if ($entries === []) {
-                return false;
+                break;
             }
 
-            /** @var object{id: int|string, created_at: string} $last */
+            /** @var list<int|string> $ids */
+            $ids = array_column(array_filter($entries, $action->hasContext(...)), 'id');
+            $cleared = $isDryRun || $ids === [] ? count($ids) : $action->execute($expired, $ids);
+            $limits->enforceDeadline();
+            $previewedProofs += $isDryRun && $ids !== [] ? 1 : 0;
+            $totals['context'] += $cleared;
+            $totals['skipped'] += count($entries) - $cleared;
+            $share -= count($entries);
+
+            // Only now: the next run must read a batch that failed again.
+            /** @var ContextCursor $last */
             $last = end($entries);
             $cursor = $last;
             $remaining = clone $expired;
             $this->after($remaining, $last);
-            /** @var list<int|string> $ids */
-            $ids = array_column(array_filter($entries, $action->hasContext(...)), 'id');
-            $cleared = $isDryRun || $ids === [] ? count($ids) : $action->execute($expired, $ids);
-            $totals['context'] += $cleared;
-
-            if ($ids !== []) {
-                $previewedProofs += $isDryRun ? 1 : 0;
-                $limits->enforceDeadline();
-            }
-
-            $share -= $cleared;
         }
 
-        return $remaining->exists();
+        if ($remaining->exists()) {
+            return true;
+        }
+
+        $cursor = null;
+
+        return false;
     }
 
     /**

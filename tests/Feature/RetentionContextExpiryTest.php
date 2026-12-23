@@ -312,11 +312,10 @@ it('defaults the keys for a published policy without them', function (): void {
     expect(storedContext($id))->toBe(['actor_kind' => 'user']);
 });
 
-it('shares the row budget with the deletions and does not count entries it leaves', function (): void {
+it('shares the row budget with the deletions', function (): void {
     config()->set('audit.prune.max_rows_per_run', 2);
     config()->set('audit.prune.chunk_size', 1);
     config()->set('audit.retention.keep_latest', 5);
-    contextRow('auth', 1000, ['old' => ['ip' => '192.0.2.7']]);
     foreach (range(1, 4) as $row) {
         contextRow('auth', 950 - $row);
     }
@@ -375,7 +374,6 @@ it('rolls a batch back when the deadline passes before its proof is written', fu
 it('clears one batch when the first reads used up the time budget, then stops', function (): void {
     config()->set('audit.prune.max_seconds_per_run', 1);
     config()->set('audit.prune.chunk_size', 1);
-    contextRow('auth', 910, ['old' => ['ip' => '192.0.2.7']]);
     contextRow('auth', 900);
     $second = contextRow('auth', 890);
     $hasDelayed = false;
@@ -386,7 +384,94 @@ it('clears one batch when the first reads used up the time budget, then stops', 
         }
     });
 
-    // Reading an entry without context to clear is not yet a batch.
     expect(Audit::prune())->toEqual(new RetentionPurgeResultData(0, 0, true, [], 1))
         ->and(idsWithContext())->toBe([$second]);
+});
+
+const NESTED_CONTEXT = ['old' => ['ip' => '192.0.2.7']];
+
+it('counts entries without clearable context and resumes after them at the next run', function (): void {
+    config()->set('audit.prune.max_rows_per_run', 10);
+    config()->set('audit.prune.chunk_size', 4);
+    foreach (range(1, 25) as $row) {
+        contextRow('auth', 950 - $row, NESTED_CONTEXT);
+    }
+    $behind = contextRow('auth', 900);
+
+    foreach ([[0, true], [0, true], [1, false]] as [$cleared, $hasRemainingWork]) {
+        $preview = Audit::prune(isDryRun: true);
+        expect($preview)->toEqual(new RetentionPurgeResultData(0, 0, $hasRemainingWork, [], $cleared))
+            ->and(Audit::prune())->toEqual($preview);
+    }
+
+    expect(storedContext($behind))->toBe(['actor_kind' => 'user']);
+
+    // The scan reached the end, so the next run starts over and finds an entry before the skipped ones.
+    $before = contextRow('auth', 960);
+    expect(Audit::prune()->clearedContextRows)->toBe(1)
+        ->and(storedContext($before))->toBe(['actor_kind' => 'user']);
+});
+
+it('stops at the deadline between batches without clearable context', function (): void {
+    config()->set('audit.prune.max_seconds_per_run', 1);
+    config()->set('audit.prune.chunk_size', 2);
+    foreach (range(1, 6) as $row) {
+        contextRow('auth', 950 - $row, NESTED_CONTEXT);
+    }
+    $behind = contextRow('auth', 900);
+    $batches = 0;
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$batches): void {
+        if (str_contains($query->sql, 'order by') && str_contains($query->sql, 'properties')) {
+            $batches++;
+            PurgeClock::advance(seconds: 1);
+        }
+    });
+
+    foreach (range(1, 3) as $run) {
+        expect(Audit::prune())->toEqual(new RetentionPurgeResultData(0, 0, true, []))
+            ->and($batches)->toBe($run);
+    }
+
+    // The fourth batch is the first with context: the deadline is not enforced before it is cleared.
+    expect(Audit::prune()->clearedContextRows)->toBe(1)
+        ->and(storedContext($behind))->toBe(['actor_kind' => 'user']);
+});
+
+it('ignores a stored context cursor of other keys or of another shape', function (mixed $cursor): void {
+    $id = contextRow('auth', 900);
+    Cache::put('qiick:audit:retention-next-pass:'.hash('sha256', serialize([DB::connection()->getDatabaseName(), 'activity_log', null])).':context', $cursor);
+
+    expect(Audit::prune()->clearedContextRows)->toBe(1)
+        ->and(storedContext($id))->toBe(['actor_kind' => 'user']);
+})->with([
+    'other keys' => [[['ip'], 999, '2026-12-01 00:00:00']],
+    'no list' => ['999'],
+    'short list' => [[array_keys(EXPIRING_CONTEXT)]],
+    'invalid id' => [[array_keys(EXPIRING_CONTEXT), 1.5, '2026-12-01 00:00:00']],
+    'invalid date' => [[array_keys(EXPIRING_CONTEXT), 999, 20261201]],
+]);
+
+it('resumes after skipped entries when a later batch fails, and reads that batch again', function (): void {
+    config()->set('audit.prune.chunk_size', 1);
+    contextRow('auth', 950, NESTED_CONTEXT);
+    $failing = contextRow('auth', 940);
+    $hasFailed = false;
+    $batches = 0;
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$hasFailed, &$batches): void {
+        if (str_contains($query->sql, 'order by') && str_contains($query->sql, 'limit') && str_contains($query->sql, 'properties')) {
+            $batches++;
+        }
+
+        if (! $hasFailed && str_starts_with($query->sql, 'update')) {
+            $hasFailed = true;
+
+            throw new RuntimeException('Simulated lock timeout.');
+        }
+    });
+
+    expect(fn () => Audit::prune())->toThrow(RuntimeException::class, 'Simulated lock timeout.');
+    $batches = 0;
+    expect(Audit::prune()->clearedContextRows)->toBe(1)
+        ->and($batches)->toBe(2)
+        ->and(storedContext($failing))->toBe(['actor_kind' => 'user']);
 });

@@ -523,7 +523,7 @@ than the configured time, so slow reads cannot stall every purge. After that
 batch, the purge checks the budget before every statement on the activity
 table, and none starts past it. Such a run ends normally with its counts and
 `hasRemainingWork`, and the next run starts at the next pass. A batch deletes
-rows or clears expired context, and the session limits below apply to it too.
+rows or checks entries for expired context, and the session limits below apply to it too.
 
 On MySQL, MariaDB and PostgreSQL, each of those statements also has short
 session limits: `audit.prune.lock_timeout_seconds` (5) for a lock wait and
@@ -555,7 +555,10 @@ to every log. The entry itself stays. **The removal cannot be undone.** Set
 - `api_key_id` and `api_key_created_by` cannot be listed. Only an erasure
   clears them.
 
-The changes share the row and time budget of the run.
+The expiry shares the row and time budget of the run. Every entry it reads
+counts toward the row budget, also one it leaves unchanged because the key is
+only nested. If the budget ends first, the next run continues behind the last
+entry read.
 
 Products can call `Qiick\Audit\Audit::prune()` or
 `Audit::prune(isDryRun: true)` to record a `RetentionPurgeResultData` with
