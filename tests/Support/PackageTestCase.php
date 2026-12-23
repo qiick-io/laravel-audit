@@ -23,6 +23,7 @@ abstract class PackageTestCase extends TestCase
     {
         parent::setUp();
 
+        PurgeClock::$elapsedNanoseconds = 0;
         Http::preventStrayRequests();
         Process::preventStrayProcesses();
     }

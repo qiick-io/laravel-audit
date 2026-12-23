@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Str;
 use Qiick\Audit\Audit;
 use Qiick\Audit\Data\RetentionPurgeResultData;
+use Qiick\Audit\Tests\Support\PurgeClock;
 
 /*
  * Data minimisation: the newest-entries rule can keep an entry for years. Past
@@ -105,7 +106,9 @@ it('leaves held entries, erasure proofs and other logs of a named clean alone', 
     $proof = contextRow('audit', 900, attributes: ['is_erasure_record' => true]);
     $lapsed = contextRow('auth', 900, attributes: ['retain_until' => now('UTC')]);
 
-    $this->artisan('activitylog:clean', ['log' => 'auth', '--force' => true])->assertSuccessful();
+    $this->artisan('activitylog:clean', ['log' => 'auth', '--force' => true])
+        ->expectsOutput('Cleared the identifying context of 1 expired record(s) that keep_latest keeps.')
+        ->assertSuccessful();
 
     expect(idsWithContext())->toBe([$held, $other])
         ->and(storedContext($lapsed))->toBe(['actor_kind' => 'user'])
@@ -200,8 +203,10 @@ it('defaults the keys for a published policy without them', function (): void {
     config()->set('audit.retention', ['max_age_days' => 500]);
     $id = contextRow('auth', 900);
 
-    expect(Audit::prune()->clearedContextRows)->toBe(1)
-        ->and(storedContext($id))->toBe(['actor_kind' => 'user']);
+    $this->artisan('audit:prune')
+        ->expectsOutput('Cleared the identifying context of 1 expired rows that keep_latest keeps.')
+        ->assertSuccessful();
+    expect(storedContext($id))->toBe(['actor_kind' => 'user']);
 });
 
 it('shares the row budget with the deletions and does not count entries it leaves', function (): void {
@@ -248,7 +253,7 @@ it('rolls a batch back when the deadline passes before its proof is written', fu
     Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$hasDelayed): void {
         if (! $hasDelayed && str_starts_with($query->sql, 'update')) {
             $hasDelayed = true;
-            usleep(1_100_000);
+            PurgeClock::advance(seconds: 1);
         }
     });
 

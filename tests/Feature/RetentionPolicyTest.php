@@ -17,6 +17,7 @@ use Qiick\Audit\Audit;
 use Qiick\Audit\Events\RetentionCapExceededEvent;
 use Qiick\Audit\Laravel\AuditBootChecks;
 use Qiick\Audit\Services\ActivityChainService;
+use Qiick\Audit\Tests\Support\PurgeClock;
 use Random\Engine\Mt19937;
 use Random\Randomizer;
 
@@ -432,7 +433,7 @@ it('starts no statement past the time budget and then rotates to the next log', 
         }
 
         $hasDelayed = true;
-        usleep(1_100_000);
+        PurgeClock::advance(seconds: 1);
     });
 
     $result = Audit::prune();
@@ -463,7 +464,7 @@ it('counts on when runs stop before they know their passes', function (): void {
     Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$hasDelayed): void {
         if (! $hasDelayed && str_contains($query->sql, 'select distinct')) {
             $hasDelayed = true;
-            usleep(1_100_000);
+            PurgeClock::advance(seconds: 1);
         }
     });
 
@@ -484,7 +485,7 @@ it('stops a cap whose count used the remaining time and starts at the next pass'
     Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$hasDelayed): void {
         if (! $hasDelayed && str_contains($query->sql, 'count(*)')) {
             $hasDelayed = true;
-            usleep(1_100_000);
+            PurgeClock::advance(seconds: 1);
         }
     });
 
@@ -551,7 +552,7 @@ it('lets a cap listener write to the activity log after the time budget', functi
     retentionRow('projects', 10);
     retentionRow('projects', 20);
     Event::listen(RetentionCapExceededEvent::class, function (): void {
-        usleep(1_100_000);
+        PurgeClock::advance(seconds: 1);
         activity()->log('Over the cap');
     });
 
@@ -581,7 +582,7 @@ it('defers recounting a cap when a guarded delete uses the remaining time', func
 
         if (! $hasDelayed && str_contains($query->sql, 'delete from')) {
             $hasDelayed = true;
-            usleep(1_100_000);
+            PurgeClock::advance(seconds: 1);
         }
     });
 

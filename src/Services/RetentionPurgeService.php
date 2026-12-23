@@ -58,10 +58,6 @@ final readonly class RetentionPurgeService
 
     private const DEFAULT_MAX_SECONDS_PER_RUN = 30;
 
-    private const DEFAULT_LOCK_TIMEOUT_SECONDS = 5;
-
-    private const DEFAULT_STATEMENT_TIMEOUT_SECONDS = 10;
-
     /** The request context the package writes, and the usual keys for what was typed at a failed sign-in. */
     private const DEFAULT_CONTEXT_KEYS = ['ip', 'ip_address', 'user_agent', 'identifier', 'identifier_hash'];
 
@@ -115,8 +111,8 @@ final readonly class RetentionPurgeService
             throw new InvalidArgumentException('audit.prune.max_seconds_per_run must be shorter than the retention lock lease.');
         }
 
-        $lockTimeoutSeconds = self::timeout($config->get('audit.prune.lock_timeout_seconds', self::DEFAULT_LOCK_TIMEOUT_SECONDS), 'audit.prune.lock_timeout_seconds');
-        $statementTimeoutSeconds = self::timeout($config->get('audit.prune.statement_timeout_seconds', self::DEFAULT_STATEMENT_TIMEOUT_SECONDS), 'audit.prune.statement_timeout_seconds');
+        $lockTimeoutSeconds = self::timeout($config->get('audit.prune.lock_timeout_seconds'), 'audit.prune.lock_timeout_seconds');
+        $statementTimeoutSeconds = self::timeout($config->get('audit.prune.statement_timeout_seconds'), 'audit.prune.statement_timeout_seconds');
 
         $securityLogNames = self::logNames($config->get('audit.security_log_names'));
 
@@ -357,7 +353,7 @@ final readonly class RetentionPurgeService
     private function runPasses(array $passes, Builder $rows, bool $isDryRun, int $position, array &$totals, array &$unmetCaps): bool
     {
         $queue = array_keys($passes);
-        $earlierPasses = array_splice($queue, 0, $passes === [] ? 0 : $position % count($passes));
+        $earlierPasses = array_splice($queue, 0, $position % max(1, count($passes)));
         $queue = array_merge($queue, $earlierPasses);
         $previewedScopes = [];
         $pending = [];
