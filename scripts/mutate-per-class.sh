@@ -98,6 +98,8 @@ status=0
 position=0
 declare -a TABLE_ROWS=()
 
+bash scripts/pest-mutate.sh --baseline
+
 while IFS= read -r file; do
   # A pull request's list includes deleted paths: only surviving files run.
   if [[ -z "${file}" || ! -f "${file}" ]]; then
@@ -124,7 +126,7 @@ while IFS= read -r file; do
 
   output="$(mktemp)"
   set +e
-  vendor/bin/pest --mutate --min="${MIN}" --path="${file}" --ignore-min-score-on-zero-mutations | tee "${output}"
+  bash scripts/pest-mutate.sh --mutate --min="${MIN}" --path="${file}" --ignore-min-score-on-zero-mutations | tee "${output}"
   class_status=${PIPESTATUS[0]}
   set -e
 
