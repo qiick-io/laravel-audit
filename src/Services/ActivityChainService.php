@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Qiick\Audit\Services;
 
 use Closure;
+use Generator;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\DeadlockException;
@@ -363,6 +364,10 @@ final class ActivityChainService
      * holds row UUIDs and digests, and survives pruning so held rows never
      * outlive their proof.
      *
+     * Without `$organisationId` the proof belongs to the instance. A table whose
+     * `organisation_id` is NOT NULL refuses such a proof, so there each row is
+     * proved in the chain of its own organisation.
+     *
      * @param  list<string>  $anonymisedPublicIds
      */
     public static function recordErasure(ConnectionInterface $connection, string $table, ConfigRepository $config, array $anonymisedPublicIds, ?string $organisationId = null): void
@@ -374,7 +379,7 @@ final class ActivityChainService
         $hashes = ActivityHashService::fromConfig($config);
 
         $connection->transaction(function () use ($activityModel, $connection, $table, $hashes, $now, $retainUntil, $anonymisedPublicIds, $organisationId): void {
-            foreach (array_chunk($anonymisedPublicIds, self::ERASED_ROWS_PER_RECORD) as $publicIds) {
+            foreach (self::proofBatches($connection, $activityModel, $anonymisedPublicIds, $organisationId) as [$organisationId, $publicIds]) {
                 $erasedRows = [];
 
                 foreach (ActivityPageService::idPages($connection->table($table)->useWritePdo()->whereIn('public_id', $publicIds), self::personalColumns()) as $pageIds) {
@@ -415,6 +420,36 @@ final class ActivityChainService
                 ]);
             }
         });
+    }
+
+    /**
+     * One batch per proof row: its organisation (null = the instance) and the rows it covers.
+     *
+     * @param  list<string>  $publicIds
+     * @return Generator<int, array{?string, list<string>}>
+     */
+    private static function proofBatches(ConnectionInterface $connection, Activity $activityModel, array $publicIds, ?string $organisationId): Generator
+    {
+        $table = $activityModel->getTable();
+        $isOwnOrganisationRequired = $organisationId === null && $publicIds !== []
+            && ! array_column($activityModel->getConnection()->getSchemaBuilder()->getColumns($table), 'nullable', 'name')['organisation_id'];
+
+        foreach (array_chunk($publicIds, self::ERASED_ROWS_PER_RECORD) as $chunk) {
+            if (! $isOwnOrganisationRequired) {
+                yield [$organisationId, $chunk];
+
+                continue;
+            }
+
+            $rows = $connection->table($table)->useWritePdo()->whereIn('public_id', $chunk)->get(['public_id', 'organisation_id']);
+
+            foreach ($rows->groupBy('organisation_id') as $ownOrganisationId => $ownRows) {
+                /** @var list<string> $ownPublicIds public_id is a non-null uuid column */
+                $ownPublicIds = $ownRows->pluck('public_id')->all();
+
+                yield [(string) $ownOrganisationId, $ownPublicIds];
+            }
+        }
     }
 
     /**

@@ -348,7 +348,13 @@ it('fails when MySQL description is still TEXT', function (): void {
     DB::statement('ALTER TABLE activity_log MODIFY description TEXT NOT NULL');
 
     expect(Artisan::call('audit:check'))->toBe(1)
-        ->and(Artisan::output())->toContain('stores description in text, narrower than the MEDIUMTEXT the package writes on MySQL and MariaDB');
+        ->and(Artisan::output())->toContain('stores description in text, narrower than the MEDIUMTEXT the package writes on MySQL and MariaDB')
+        ->toContain('2026_12_23_000000_widen_activity_log_description.php')->not->toContain('migrate:fresh');
+
+    // The advice for a product that loads its own table.
+    (require __DIR__.'/../../database/migrations/2026_12_23_000000_widen_activity_log_description.php')->up();
+
+    expect(Artisan::call('audit:check'))->toBe(0);
 })->group('schema-validation');
 
 it('checks the description type only on MySQL and MariaDB', function (string $driver, string $type, bool $isReady): void {

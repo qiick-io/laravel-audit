@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\Context;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Qiick\Audit\AuditContext;
 use Qiick\Audit\Data\AuditActorData;
@@ -50,7 +51,7 @@ function entryOfSelfErasure(Closure $writeEntry, bool $isCredentialBound = false
         ->delete('/account')->assertNoContent();
     app(ActivityBuffer::class)->flush();
 
-    return latestStoredActivity();
+    return DB::table('activity_log')->orderByDesc('id')->first();
 }
 
 dataset('entry writers', [
