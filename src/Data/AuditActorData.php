@@ -28,6 +28,9 @@ final readonly class AuditActorData
     /** The nil UUID is never a public key a product can show. */
     private const string NIL_UUID = '00000000-0000-0000-0000-000000000000';
 
+    /** Display prefixes longer than this are treated as a whole key, not a prefix. */
+    public const int API_KEY_PREFIX_MAX_LENGTH = 32;
+
     public ?string $apiKeyId;
 
     public ?string $oauthClientId;
@@ -36,12 +39,14 @@ final readonly class AuditActorData
 
     public ?string $ownerPrincipalPublicId;
 
+    public ?string $apiKeyCreatedBy;
+
     public function __construct(
         public ?Model $causer,
         public string $actorKind,
         ?string $apiKeyId = null,
         public ?string $apiKeyPrefix = null,
-        public ?string $apiKeyCreatedBy = null,
+        ?string $apiKeyCreatedBy = null,
         ?string $oauthClientId = null,
         ?string $actorPrincipalPublicId = null,
         ?string $ownerPrincipalPublicId = null,
@@ -54,9 +59,17 @@ final readonly class AuditActorData
             throw new InvalidArgumentException('api_key_prefix must not be empty.');
         }
 
-        if ($apiKeyCreatedBy !== null && (trim($apiKeyCreatedBy) === '' || ctype_digit($apiKeyCreatedBy))) {
+        if ($apiKeyPrefix !== null && mb_strlen($apiKeyPrefix) > self::API_KEY_PREFIX_MAX_LENGTH) {
+            throw new InvalidArgumentException('api_key_prefix must be at most '.self::API_KEY_PREFIX_MAX_LENGTH.' characters.');
+        }
+
+        $apiKeyCreatedBy = $apiKeyCreatedBy === null ? null : trim($apiKeyCreatedBy);
+
+        if ($apiKeyCreatedBy !== null && ($apiKeyCreatedBy === '' || ctype_digit($apiKeyCreatedBy))) {
             throw new InvalidArgumentException('api_key_created_by must be the creator\'s public id, never an internal id.');
         }
+
+        $this->apiKeyCreatedBy = $apiKeyCreatedBy;
 
         $this->apiKeyId = self::publicUuid($apiKeyId, 'api_key_id must be the key\'s public UUID.');
         $this->oauthClientId = self::publicUuid($oauthClientId, 'oauth_client_id must be the client\'s UUID.');

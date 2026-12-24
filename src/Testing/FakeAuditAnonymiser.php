@@ -49,7 +49,7 @@ final readonly class FakeAuditAnonymiser implements AuditAnonymiserContract
         ErasureSubjectData $subject,
         array $publicIds,
         ?string $organisationId,
-    ): array {
+    ): iterable {
         return $this->exportRows;
     }
 }

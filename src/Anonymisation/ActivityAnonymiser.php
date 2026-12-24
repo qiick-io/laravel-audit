@@ -63,7 +63,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
      * ASCII-only local parts would mask the suffix of `é.ada@…` and leave the
      * full IDN address unmatched after restore.
      */
-    private const string EMAIL_PATTERN = '/(?<![\p{L}\p{N}])[\p{L}\p{N}._%+-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}(?![\p{L}\p{N}])/iu';
+    private const string EMAIL_PATTERN = '/(?<![\p{L}\p{N}])[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.[\p{L}]{2,}(?![\p{L}\p{N}])/iu';
 
     /** Placeholder host for masking mailboxes during username scrubbing. */
     private const string MAILBOX_MASK_PREFIX = "\x00MB";
@@ -156,7 +156,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
             throw new InvalidArgumentException('An erasure batch reads 1 to '.ActivityChainService::ERASED_ROWS_PER_RECORD.' entries.');
         }
 
-        $this->assertStableTombstone($subject->tombstone);
+        self::assertSafeTombstone($subject->tombstone);
         $publicIds = array_map(strtolower(...), $publicIds);
         $activityModel = Activity::newConfiguredModel();
         $connection = $activityModel->getConnection();
@@ -225,26 +225,36 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
      * export service decides which columns leave the package.
      *
      * @param  list<string>  $publicIds
-     * @return list<array<array-key, mixed>> raw database rows, keyed by column name
+     * @return Generator<int, array<array-key, mixed>> raw database rows, keyed by column name
      */
     public function ownedRowsForExport(
         Activity $activityModel,
         ErasureSubjectData $subject,
         array $publicIds,
         ?string $organisationId,
-    ): array {
+    ): iterable {
         $candidateQuery = $this->candidateQuery($activityModel, $subject, $publicIds, $organisationId);
         $subjectIdColumn = Activity::idColumn('subject_id');
         $causerIdColumn = Activity::idColumn('causer_id');
-        $exportRows = [];
 
         foreach ($candidateQuery->select('*')->lazyById() as $candidate) {
             if (self::rowOwnership($candidate, $subject, $publicIds, $subjectIdColumn, $causerIdColumn) !== null) {
-                $exportRows[] = get_object_vars((object) $candidate);
+                yield get_object_vars((object) $candidate);
             }
         }
+    }
 
-        return $exportRows;
+    /**
+     * A tombstone the email or phone patterns match would be rewritten on
+     * every erasure, so boot and the anonymiser refuse it.
+     *
+     * @internal
+     */
+    public static function assertSafeTombstone(string $tombstone): void
+    {
+        if ((new self)->scrubText($tombstone, [], "\0") !== $tombstone) {
+            throw new InvalidArgumentException('The tombstone must not look like an email address or a phone number.');
+        }
     }
 
     /** @return array{deleted: int, anonymised: int, kept: int, reason: ?string} */
@@ -273,7 +283,8 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         ?string $organisationId = null,
         bool $isDryRun = false,
     ): array {
-        $this->assertStableTombstone($subject->tombstone);
+        self::assertSafeTombstone($subject->tombstone);
+
         $personalKeys = $this->personalKeys();
         // identifierForms() sorts scrub tokens; identifier order itself does not matter.
         $identifiers = $subject->identifiers;
@@ -328,14 +339,6 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
             foreach ((clone $candidates)->whereIn('id', $pageIds)->orderBy('id')->get() as $row) {
                 yield $row;
             }
-        }
-    }
-
-    /** A tombstone the patterns match would be scrubbed again on every run. */
-    private function assertStableTombstone(string $tombstone): void
-    {
-        if ($this->scrubText($tombstone, [], "\0") !== $tombstone) {
-            throw new InvalidArgumentException('The tombstone must not look like an email address or a phone number.');
         }
     }
 

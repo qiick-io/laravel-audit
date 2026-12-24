@@ -60,12 +60,12 @@ interface AuditAnonymiserContract
      * export service decides which columns leave the package.
      *
      * @param  list<string>  $publicIds
-     * @return list<array<array-key, mixed>> raw database rows, keyed by column name
+     * @return iterable<array-key, array<array-key, mixed>> raw database rows, keyed by column name
      */
     public function ownedRowsForExport(
         Activity $activityModel,
         ErasureSubjectData $subject,
         array $publicIds,
         ?string $organisationId,
-    ): array;
+    ): iterable;
 }

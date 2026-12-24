@@ -6,4 +6,4 @@
 
 ### Upgrade notes
 
-- No migration. Products that erase through `ActivityChainService`, `AuditConfigService`, `AuditCommitService` or non-public methods of `ActivityAnonymiser` should switch to the public methods before 1.0.0. See [UPGRADING](UPGRADING.md#from-100-rc9-to-100-rc10).
+- Products that erase through `ActivityChainService`, `AuditConfigService`, `AuditCommitService` or non-public methods of `ActivityAnonymiser` should switch to the public methods before 1.0.0. See [UPGRADING](UPGRADING.md#from-100-rc9-to-100-rc10).

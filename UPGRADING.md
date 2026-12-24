@@ -5,9 +5,63 @@ release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
 ## From 1.0.0-rc.9 to 1.0.0-rc.10
 
-No migration and no change of behaviour. If your product uses these internal
-classes and methods, switch to the public ones. They stop being safe to use at
-1.0.0, because an internal name can change in any release.
+This release has a migration and changes behaviour. Read all of this section.
+
+Run the package migrations. MySQL and MariaDB widen `activity_log.description`
+from `TEXT` to `MEDIUMTEXT`. This copies the whole table and blocks writes to
+`activity_log` until it ends, so every request or job that logs an event waits.
+Run it in a quiet period when the table is large. A product that loads its own table
+(`audit.migrations.load` = false) must run the same `ALTER` itself, repeating
+its own collation, nullability and comment, which `MODIFY` otherwise resets.
+A `MEDIUMTEXT` or `LONGTEXT` column is left as it is.
+`audit:check` fails on MySQL and MariaDB until that column is `MEDIUMTEXT`
+or `LONGTEXT`.
+
+`Activity::create()` and `saveQuietly()` now apply the same write path as
+`activity()->log()`: secret floor, server attribution, current
+`schema_version`, UTC timestamps and normalised `log_name`. The call stays the
+same, but the stored row changes:
+
+- It now carries `actor_kind`, the principals, the organisation and the request
+  id, and inside an HTTP request also the IP address and user agent. With an API
+  key or OAuth grant, the credential's owner becomes the causer. A signed-in web
+  user does not: name them with `causer()->associate()` if you want that.
+- Your own values for `id`, `public_id`, `created_at`, `updated_at`,
+  `schema_version`, `retain_until` and `anonymised_at` are replaced or cleared.
+
+**Review every direct insert that was plain on purpose.** Excubia's
+`ErasureOrchestratorService::close()` writes "User erased" this way to leave out
+the causer, IP address and user agent. When the erasure runs inside the request
+that asked for it, the row now records that request's IP address and user agent;
+if people delete their own account, that is their data, written after the
+erasure. Run such a step in a console command or on a queue worker, which has no
+request to record. The `sync` queue driver still runs inside the request.
+
+**Change your export code before taking this release.**
+
+- `AuditExporter::export()` returns `rows` as a `LazyCollection`, not an array.
+  `json_encode()` still writes every row. Iterate it, or call `->all()` where
+  code needs an array and the whole export fits in memory.
+- `ownedRowsForExport()` on the anonymiser now returns a generator, not an
+  array. `array_column()`, `count()`, an `array` type or an index on its result
+  fails: iterate it once, or wrap it in `iterator_to_array($rows, false)`. An
+  anonymiser of your own may keep returning an array, but code that decorates
+  the package's must accept an `iterable`.
+- Both read their rows when you iterate them, not when you call the method.
+  Consume or store the export **before** you erase the person: rows read after
+  the erasure are already anonymised or gone. A failed read also throws during
+  the iteration, so keep that inside your `try` block.
+
+An empty entry in `audit.sensitive_parts` or `audit.sensitive_attributes`,
+and a tombstone that looks like an email address or a phone number, now fail
+boot and `audit:check`. `AuditActorData` refuses an `apiKeyPrefix` longer
+than 32 characters and trims `apiKeyCreatedBy` before the internal-id check.
+
+### Public erasure methods
+
+If your product uses these internal classes and methods, switch to the public
+ones. They stop being safe to use at 1.0.0, because an internal name can change
+in any release.
 
 | Internal | Public |
 | --- | --- |

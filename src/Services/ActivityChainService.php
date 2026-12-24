@@ -7,7 +7,9 @@ namespace Qiick\Audit\Services;
 use Closure;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\ConnectionInterface;
+use Illuminate\Database\DeadlockException;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
@@ -133,8 +135,14 @@ final class ActivityChainService
                         $afterId = $chunk['after_id'];
                     }
                 } while ($afterId !== null);
-            } catch (UniqueConstraintViolationException) {
-                // A concurrent seal claimed a position. The losing chunk rolled back.
+            } catch (UniqueConstraintViolationException|DeadlockException) {
+                // A concurrent seal claimed a position or won a deadlock. The losing chunk rolled back.
+            } catch (QueryException $exception) {
+                // Laravel rethrows a deadlock that outlasts its attempts as a
+                // QueryException. The SQLSTATE names it in every server language.
+                if (! in_array((string) $exception->getCode(), ['40001', '40P01'], true)) {
+                    throw $exception;
+                }
             }
         }
 
