@@ -139,7 +139,7 @@ final class AuditEraser
         $columns = $activityModel->getConnection()->getSchemaBuilder()->getColumnListing($table);
         $digests = [];
 
-        foreach (array_chunk($ids, ActivityPageService::MAX_ROWS) as $chunkIds) {
+        foreach (array_chunk($ids, ActivityPageService::maxRows()) as $chunkIds) {
             foreach (ActivityPageService::idPages($connection->table($table)->whereIn('id', $chunkIds), $columns) as $pageIds) {
                 $rows = $connection->table($table)->whereIn('id', $pageIds)->orderBy('id')
                     ->when($shouldLock, fn (Builder $query) => $query->lockForUpdate())->get();

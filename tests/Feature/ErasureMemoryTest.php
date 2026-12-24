@@ -82,7 +82,7 @@ it('erases and proves oversized entries within a bounded peak memory', function 
 
 it('proves erased entries of several pages so that the chain still verifies', function (): void {
     foreach (range(1, 3) as $rowNumber) {
-        insertSizedActivity(intdiv(ActivityPageService::MAX_BYTES, 2));
+        insertSizedActivity(intdiv(ActivityPageService::maxBytes(), 2));
     }
 
     $this->artisan('audit:seal')->assertSuccessful();
@@ -138,8 +138,8 @@ it('checks oversized held entries of a product anonymiser within a bounded peak 
 it('fills a page up to the byte limit and gives a larger row its own page', function (): void {
     // Multibyte text: the limit counts bytes, not characters.
     $insert = fn (int $bytes): int => insertSizedActivity(0, ['properties' => null, 'attribute_changes' => json_encode(str_repeat('é', intdiv($bytes - 2, 2)), JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)]);
-    $half = intdiv(ActivityPageService::MAX_BYTES, 2);
-    $ids = array_map($insert, [$half, $half, 2, ActivityPageService::MAX_BYTES + 2, 2, 2]);
+    $half = intdiv(ActivityPageService::maxBytes(), 2);
+    $ids = array_map($insert, [$half, $half, 2, ActivityPageService::maxBytes() + 2, 2, 2]);
     $query = DB::table('activity_log');
 
     expect(iterator_to_array(ActivityPageService::idPages($query, ['properties', 'attribute_changes']), false))->toBe([
@@ -147,16 +147,29 @@ it('fills a page up to the byte limit and gives a larger row its own page', func
     ])->and($query->columns)->toBeNull();
 });
 
+it('counts every byte of a page, also after the first page', function (): void {
+    $half = intdiv(ActivityPageService::maxBytes(), 2);
+    $ids = array_map(
+        fn (int $bytes): int => insertSizedActivity(0, ['properties' => json_encode(str_repeat('x', $bytes - 2), JSON_THROW_ON_ERROR)]),
+        [$half, $half + 1, $half - 1, $half, $half + 1],
+    );
+
+    expect(iterator_to_array(ActivityPageService::idPages(DB::table('activity_log'), ['properties']), false))->toBe([
+        [$ids[0]], [$ids[1], $ids[2]], [$ids[3]], [$ids[4]],
+    ])->and(ActivityPageService::maxBytes())->toBe(8_388_608)
+        ->and(ActivityPageService::maxRows())->toBe(1000);
+});
+
 it('limits a page of small rows by count and keeps the filter of the query', function (): void {
     $row = fn (int $rowNumber): array => ['public_id' => (string) Str::uuid7(), 'description' => 'x', 'log_name' => $rowNumber === 1 ? 'other' : 'default', 'created_at' => now('UTC')];
 
-    foreach (array_chunk(range(1, ActivityPageService::MAX_ROWS + 2), 200) as $rowNumbers) {
+    foreach (array_chunk(range(1, ActivityPageService::maxRows() + 2), 200) as $rowNumbers) {
         DB::table('activity_log')->insert(array_map($row, $rowNumbers));
     }
 
     $ids = DB::table('activity_log')->where('log_name', 'default')->orderBy('id')->pluck('id')->all();
     $pages = iterator_to_array(ActivityPageService::idPages(DB::table('activity_log')->where('log_name', 'default'), ['description', 'properties']), false);
 
-    expect($pages)->toBe([array_slice($ids, 0, ActivityPageService::MAX_ROWS), [end($ids)]])
+    expect($pages)->toBe([array_slice($ids, 0, ActivityPageService::maxRows()), [end($ids)]])
         ->and(iterator_to_array(ActivityPageService::idPages(DB::table('activity_log')->where('log_name', 'none'), ['description'])))->toBe([]);
 });

@@ -17,9 +17,20 @@ use Qiick\Audit\Anonymisation\AuditRowBytesExpression;
  */
 final class ActivityPageService
 {
-    public const int MAX_ROWS = 1000;
+    /**
+     * The limits are methods because the mutation gate can only prove executed lines.
+     *
+     * @return positive-int
+     */
+    public static function maxRows(): int
+    {
+        return 1000;
+    }
 
-    public const int MAX_BYTES = 8 * 1024 * 1024;
+    public static function maxBytes(): int
+    {
+        return 8 * 1024 * 1024;
+    }
 
     /**
      * The ids of the matching rows in ascending order, one list per page. Only
@@ -35,11 +46,9 @@ final class ActivityPageService
         $ids = [];
         $pageBytes = 0;
 
-        foreach ($sizes->lazyById(self::MAX_ROWS) as $row) {
-            /** @var object{id: int|string, row_bytes: int|string} $row */
-            $rowBytes = (int) $row->row_bytes;
-
-            if ($ids !== [] && (count($ids) === self::MAX_ROWS || $pageBytes + $rowBytes > self::MAX_BYTES)) {
+        foreach ($sizes->lazyById(self::maxRows()) as $row) {
+            /** @var object{id: int|string, row_bytes: int} $row */
+            if ($ids !== [] && (count($ids) === self::maxRows() || $pageBytes + $row->row_bytes > self::maxBytes())) {
                 yield $ids;
 
                 $ids = [];
@@ -47,7 +56,7 @@ final class ActivityPageService
             }
 
             $ids[] = $row->id;
-            $pageBytes += $rowBytes;
+            $pageBytes += $row->row_bytes;
         }
 
         if ($ids !== []) {
