@@ -3,7 +3,9 @@
 This guide covers the pre-release sequence and the transition to the first
 release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
-## After 1.0.0-rc.9
+## From 1.0.0-rc.9 to 1.0.0-rc.10
+
+This release has a migration and changes behaviour. Read all of this section.
 
 Run the package migrations. MySQL and MariaDB widen `activity_log.description`
 from `TEXT` to `MEDIUMTEXT`. This copies the whole table and blocks writes to
@@ -54,6 +56,30 @@ An empty entry in `audit.sensitive_parts` or `audit.sensitive_attributes`,
 and a tombstone that looks like an email address or a phone number, now fail
 boot and `audit:check`. `AuditActorData` refuses an `apiKeyPrefix` longer
 than 32 characters and trims `apiKeyCreatedBy` before the internal-id check.
+
+### Public erasure methods
+
+If your product uses these internal classes and methods, switch to the public
+ones. They stop being safe to use at 1.0.0, because an internal name can change
+in any release.
+
+| Internal | Public |
+| --- | --- |
+| private methods of `ActivityAnonymiser` through a bound closure | `ActivityAnonymiser::anonymiseBatch($subject, $publicIds, $afterId, $limit)` |
+| `ActivityAnonymiser::rowOwnership(...) !== null` | `ActivityAnonymiser::concernsPerson($row, $subject, $publicIds)` |
+| `ActivityChainService::recordErasure($connection, $table, $config, $publicIds)` | `Audit::recordErasure($publicIds)` |
+| `AuditConfigService::erasureTombstone(config())` | `Audit::erasureTombstone()` |
+| `AuditCommitService::afterCommit($connection, $dispatch)` | `$connection->afterCommit($dispatch)` of Laravel |
+
+Two differences to check:
+
+- `Audit::recordErasure()` also sets `anonymised_at` and deletes the personal
+  salt. It refuses to run outside a transaction, and refuses entries under a
+  legal hold.
+- With an empty list of UUIDs, `concernsPerson()` matches only the refs of the
+  subject. `rowOwnership()` matched every entry then.
+
+[Erasing in batches](README.md#erasing-in-batches)
 
 ## From 1.0.0-rc.8 to 1.0.0-rc.9
 
