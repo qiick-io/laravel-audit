@@ -3,7 +3,23 @@
 This guide covers the pre-release sequence and the transition to the first
 release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
+## From 1.0.0-rc.10 to 1.0.0-rc.11
+
+No migration. Entries with the event `erasure_completed` or `erasure.completed`
+no longer store a causer, IP address, user agent, actor kind, principals,
+credential or request id, whether you write them with `activity()->log()`,
+`Activity::create()` or `save()`. If your product closes an erasure with
+another event name, rename it to one of these two.
+
+Entries that rc.10, or `activity()->log()` in any earlier release, stored for a
+self-service erasure can still hold the person's IP address and user agent.
+Remove `ip` and `user_agent` from them and prove the change with
+`Audit::recordErasure()`.
+
 ## From 1.0.0-rc.9 to 1.0.0-rc.10
+
+If you upgrade from rc.9 directly to rc.11, the paragraph below about
+`ErasureOrchestratorService::close()` no longer applies.
 
 This release has a migration and changes behaviour. Read all of this section.
 
