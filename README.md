@@ -322,7 +322,8 @@ binding implements `AuditAnonymiserContract`, which declares `anonymise()`,
 
 New rows use indexed ownership lookups. Historical rows can require a
 chunked JSON scan within the erasure transaction. A replacement anonymiser
-also triggers a check of held rows in scope. Run large erasures through the
+also triggers a check of held rows in scope. Pages are limited to 1,000 rows
+and 8 MiB; a single larger row is read as a whole. Run large erasures through the
 product’s queue. Queue the erasure request’s public ID and resolve the
 identifiers inside the job. For a long history, [erase in batches](#erasing-in-batches).
 

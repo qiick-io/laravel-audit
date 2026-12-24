@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Qiick\Audit\Anonymisation;
 
 use Carbon\CarbonImmutable;
+use Generator;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Carbon;
@@ -19,6 +20,7 @@ use Qiick\Audit\Erasure\ErasureReport;
 use Qiick\Audit\Events\ActivityAnonymisedEvent;
 use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Services\ActivityChainService;
+use Qiick\Audit\Services\ActivityPageService;
 use Qiick\Audit\Services\AuditCommitService;
 use Qiick\Audit\Services\AuditConfigService;
 use Qiick\Audit\Services\SecretAttributeFloorService;
@@ -49,8 +51,8 @@ use UnexpectedValueException;
  * It never deletes a row and never changes the event, the log, the
  * timestamps, the morphs or the principal columns (A8). It never throws on stored JSON or free text.
  * It is idempotent: a row whose content does not change and that is already
- * marked is skipped. Rows are read lazily in chunks by id, inside one
- * transaction.
+ * marked is skipped. Rows are read in id order inside one transaction, in
+ * pages bounded by count and size.
  *
  * @api The default AuditAnonymiser binding.
  */
@@ -163,11 +165,12 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
             $startedAt = $activityModel->fromDateTime(Carbon::now('UTC'));
             $personalKeys = $this->personalKeys();
             $query = $this->candidateQuery($activityModel, $subject, $publicIds, null);
-            $scannedRows = (clone $query)->where('id', '>', $afterId)->orderBy('id')->limit($limit)->get();
+            // The ids alone decide the cursor, so the size of the entries cannot change it. pluck() alone would still read every selected column.
+            $batchIds = (clone $query)->select('id')->where('id', '>', $afterId)->orderBy('id')->limit($limit)->pluck('id')->all();
             $anonymisedPublicIds = [];
             $keptIds = [];
 
-            foreach ($scannedRows as $scanned) {
+            foreach (self::pagedRows((clone $query)->whereIn('id', $batchIds)) as $scanned) {
                 $counts = $this->scrubCandidate($activityModel, $query, $scanned, $subject, $publicIds, $personalKeys, $subject->identifiers, false);
 
                 if ($counts === null) {
@@ -191,13 +194,13 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
             $heldUntil = $connection->table($activityModel->getTable())->whereIn('id', $keptIds)
                 ->where('retain_until', '>', $startedAt)->lockForUpdate()->pluck('retain_until')->min();
             /** @var int|string $lastId */
-            $lastId = $scannedRows->last()->id ?? $afterId;
+            $lastId = end($batchIds) ?: $afterId;
 
             return new ErasureBatchData(
                 lastId: (int) $lastId,
                 anonymisedRows: count($anonymisedPublicIds),
                 heldUntil: $heldUntil === null ? null : CarbonImmutable::parse($heldUntil, 'UTC'),
-                hasMoreRows: $scannedRows->count() === $limit,
+                hasMoreRows: count($batchIds) === $limit,
             );
         });
     }
@@ -222,7 +225,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
      * export service decides which columns leave the package.
      *
      * @param  list<string>  $publicIds
-     * @return \Generator<int, array<array-key, mixed>> raw database rows, keyed by column name
+     * @return Generator<int, array<array-key, mixed>> raw database rows, keyed by column name
      */
     public function ownedRowsForExport(
         Activity $activityModel,
@@ -292,7 +295,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         // Unlocked, chunked scan by id: decide ownership from the page row, then
         // lock and recheck only eligible ids. Locking every properties-bearing
         // candidate would wait on unrelated rows held by other sessions.
-        foreach ($query->lazyById() as $scanned) {
+        foreach (self::pagedRows($query) as $scanned) {
             $rowCounts = $this->scrubCandidate(
                 $activityModel,
                 $query,
@@ -323,6 +326,20 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         }
 
         return $counts;
+    }
+
+    /**
+     * The candidates in id order, in pages bounded by count and size.
+     *
+     * @return Generator<int, stdClass>
+     */
+    private static function pagedRows(Builder $candidates): Generator
+    {
+        foreach (ActivityPageService::idPages($candidates, ['description', 'properties', 'attribute_changes']) as $pageIds) {
+            foreach ((clone $candidates)->whereIn('id', $pageIds)->orderBy('id')->get() as $row) {
+                yield $row;
+            }
+        }
     }
 
     /**

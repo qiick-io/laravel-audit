@@ -124,7 +124,8 @@ it('reads the hold from the locked row, so a hold set during the scan is honoure
     $hasInterleaved = false;
 
     Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$hasInterleaved, $heldMeanwhile): void {
-        if ($hasInterleaved || ! str_starts_with(strtolower($query->sql), 'select')) {
+        // After the page read, not after the size query before it.
+        if ($hasInterleaved || ! str_starts_with(strtolower($query->sql), 'select') || str_contains($query->sql, 'row_bytes')) {
             return;
         }
 
@@ -135,4 +136,14 @@ it('reads the hold from the locked row, so a hold set during the scan is honoure
     app(AuditEraser::class)->erase(HELD_USER_KEY, (string) Str::uuid(), AuditEraser::ANONYMISE, identifiers: ['Ada Lovelace']);
 
     expect(DB::table('activity_log')->where('id', $heldMeanwhile)->value('description'))->toBe('Ada Lovelace signed in');
+});
+
+it('lists only the scrubbed rows in the erasure proof, not a held one', function (): void {
+    insertHeldRow(1, '2027-12-01 00:00:00');
+    $free = insertHeldRow(1, null);
+
+    app(AuditEraser::class)->erase(HELD_USER_KEY, (string) Str::uuid(), AuditEraser::ANONYMISE, identifiers: ['Ada Lovelace']);
+
+    $proof = json_decode(DB::table('activity_log')->where('is_erasure_record', true)->sole()->properties, true);
+    expect(array_column($proof['anonymised_rows'], 0))->toBe([DB::table('activity_log')->where('id', $free)->value('public_id')]);
 });
