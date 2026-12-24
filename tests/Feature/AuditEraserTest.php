@@ -301,7 +301,8 @@ it('continues to the next candidate when retention removes a row before it is lo
     $remainingId = seedFleetActivity($attributes);
     $hasPurged = false;
     DB::listen(function (QueryExecuted $query) use (&$hasPurged, $purgedId): void {
-        if (! $hasPurged && str_starts_with(strtolower($query->sql), 'select') && str_contains($query->sql, 'activity_log')) {
+        // After the page read, not after the size query before it.
+        if (! $hasPurged && str_starts_with(strtolower($query->sql), 'select') && str_contains($query->sql, 'activity_log') && ! str_contains($query->sql, 'row_bytes')) {
             $hasPurged = true;
             $query->connection->table('activity_log')->where('id', $purgedId)->delete();
         }

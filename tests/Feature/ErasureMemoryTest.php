@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -79,6 +80,24 @@ it('erases and proves oversized entries within a bounded peak memory', function 
     $proof = json_decode(DB::table('activity_log')->where('is_erasure_record', true)->sole()->properties, true);
     expect(array_column($proof[ActivityChainService::ERASED_ROWS_PROPERTY], 0))->toBe($publicIds);
 });
+
+it('counts each large column of an entry towards the size of a page', function (string $column): void {
+    // MySQL stores at most 65,535 bytes in a description. Held entries are read but not scrubbed, which keeps this fast.
+    $text = str_repeat('x', 60_000);
+    $rowCount = intdiv(ActivityPageService::maxBytes(), 60_000) + 1;
+
+    foreach (range(1, $rowCount) as $rowNumber) {
+        insertSizedActivity(0, ['properties' => null, 'retain_until' => now('UTC')->addDay(), $column => $column === 'description' ? $text : json_encode($text)]);
+    }
+
+    $pageReads = 0;
+    DB::listen(function (QueryExecuted $query) use (&$pageReads): void {
+        $pageReads += str_starts_with($query->sql, 'select') && str_contains($query->sql, 'causer_id') && ! str_contains($query->sql, 'row_bytes') ? 1 : 0;
+    });
+
+    expect(eraseMeasured(isDryRun: true)[0]->stores['activity_log']['kept'])->toBe($rowCount)
+        ->and($pageReads)->toBe(2);
+})->with(['description', 'properties', 'attribute_changes']);
 
 it('proves erased entries of several pages so that the chain still verifies', function (): void {
     foreach (range(1, 3) as $rowNumber) {
