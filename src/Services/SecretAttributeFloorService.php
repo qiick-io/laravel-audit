@@ -291,7 +291,8 @@ final class SecretAttributeFloorService
         }
 
         if (is_float($value) && ! is_finite($value)) {
-            return (string) $value;
+            // PHP 8.5 warns when NAN is cast to a string.
+            return var_export($value, true);
         }
 
         if (! is_array($value)) {
