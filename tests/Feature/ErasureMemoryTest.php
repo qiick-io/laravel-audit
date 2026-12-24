@@ -6,9 +6,11 @@ use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Qiick\Audit\Anonymisation\ActivityAnonymiser;
 use Qiick\Audit\Contracts\AuditAnonymiserContract;
 use Qiick\Audit\Data\AnonymisationReportData;
 use Qiick\Audit\Data\ErasureSubjectData;
+use Qiick\Audit\Data\MorphReferenceData;
 use Qiick\Audit\Erasure\AuditEraser;
 use Qiick\Audit\Erasure\ErasureReport;
 use Qiick\Audit\Models\Activity;
@@ -79,6 +81,27 @@ it('erases and proves oversized entries within a bounded peak memory', function 
     // Still one proof for up to 1,000 entries, in id order.
     $proof = json_decode(DB::table('activity_log')->where('is_erasure_record', true)->sole()->properties, true);
     expect(array_column($proof[ActivityChainService::ERASED_ROWS_PROPERTY], 0))->toBe($publicIds);
+});
+
+it('erases a batch of oversized entries within a bounded peak memory', function (): void {
+    foreach (range(1, OVERSIZED_ROWS + 1) as $rowNumber) {
+        insertSizedActivity(OVERSIZED_ROW_BYTES);
+    }
+
+    $ids = DB::table('activity_log')->orderBy('id')->pluck('id')->all();
+    $subject = new ErasureSubjectData([new MorphReferenceData(AuthenticatableRecord::class, '42')], 'erased', ['Ada Lovelace']);
+    $anonymiser = app(ActivityAnonymiser::class);
+    gc_collect_cycles();
+    memory_reset_peak_usage();
+    $memoryBefore = memory_get_usage();
+    $batch = $anonymiser->anonymiseBatch($subject, [(string) Str::uuid7()], limit: OVERSIZED_ROWS);
+    $peak = memory_get_peak_usage() - $memoryBefore;
+
+    // The limit counts entries over all pages, and the batch still has one proof.
+    expect($peak)->toBeLessThan(MAX_ERASURE_PEAK_BYTES)
+        ->and($batch)->toMatchObject(['lastId' => $ids[OVERSIZED_ROWS - 1], 'anonymisedRows' => OVERSIZED_ROWS, 'hasMoreRows' => true])
+        ->and(DB::table('activity_log')->where('is_erasure_record', true)->count())->toBe(1)
+        ->and(DB::table('activity_log')->where('description', 'Ada Lovelace imported a file')->pluck('id')->all())->toBe([end($ids)]);
 });
 
 it('counts each large column of an entry towards the size of a page', function (string $column): void {

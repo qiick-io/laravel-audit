@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Qiick\Audit\Anonymisation;
 
 use Carbon\CarbonImmutable;
+use Generator;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Carbon;
@@ -164,11 +165,12 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
             $startedAt = $activityModel->fromDateTime(Carbon::now('UTC'));
             $personalKeys = $this->personalKeys();
             $query = $this->candidateQuery($activityModel, $subject, $publicIds, null);
-            $scannedRows = (clone $query)->where('id', '>', $afterId)->orderBy('id')->limit($limit)->get();
+            // The ids alone decide the cursor, so the size of the entries cannot change it. pluck() alone would still read every selected column.
+            $batchIds = (clone $query)->select('id')->where('id', '>', $afterId)->orderBy('id')->limit($limit)->pluck('id')->all();
             $anonymisedPublicIds = [];
             $keptIds = [];
 
-            foreach ($scannedRows as $scanned) {
+            foreach (self::pagedRows((clone $query)->whereIn('id', $batchIds)) as $scanned) {
                 $counts = $this->scrubCandidate($activityModel, $query, $scanned, $subject, $publicIds, $personalKeys, $subject->identifiers, false);
 
                 if ($counts === null) {
@@ -192,13 +194,13 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
             $heldUntil = $connection->table($activityModel->getTable())->whereIn('id', $keptIds)
                 ->where('retain_until', '>', $startedAt)->lockForUpdate()->pluck('retain_until')->min();
             /** @var int|string $lastId */
-            $lastId = $scannedRows->last()->id ?? $afterId;
+            $lastId = end($batchIds) ?: $afterId;
 
             return new ErasureBatchData(
                 lastId: (int) $lastId,
                 anonymisedRows: count($anonymisedPublicIds),
                 heldUntil: $heldUntil === null ? null : CarbonImmutable::parse($heldUntil, 'UTC'),
-                hasMoreRows: $scannedRows->count() === $limit,
+                hasMoreRows: count($batchIds) === $limit,
             );
         });
     }
@@ -282,30 +284,28 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         // Unlocked, chunked scan by id: decide ownership from the page row, then
         // lock and recheck only eligible ids. Locking every properties-bearing
         // candidate would wait on unrelated rows held by other sessions.
-        foreach (ActivityPageService::idPages($query, ['description', 'properties', 'attribute_changes']) as $pageIds) {
-            foreach ((clone $query)->whereIn('id', $pageIds)->orderBy('id')->get() as $scanned) {
-                $rowCounts = $this->scrubCandidate(
-                    $activityModel,
-                    $query,
-                    $scanned,
-                    $subject,
-                    $publicIds,
-                    $personalKeys,
-                    $identifiers,
-                    $isDryRun,
-                );
+        foreach (self::pagedRows($query) as $scanned) {
+            $rowCounts = $this->scrubCandidate(
+                $activityModel,
+                $query,
+                $scanned,
+                $subject,
+                $publicIds,
+                $personalKeys,
+                $identifiers,
+                $isDryRun,
+            );
 
-                if ($rowCounts === null) {
-                    continue;
-                }
+            if ($rowCounts === null) {
+                continue;
+            }
 
-                foreach ($rowCounts as $countName => $rowCount) {
-                    $counts[$countName] += $rowCount;
-                }
+            foreach ($rowCounts as $countName => $rowCount) {
+                $counts[$countName] += $rowCount;
+            }
 
-                if ($rowCounts['anonymised'] === 1 && is_string($scanned->public_id)) {
-                    $anonymisedPublicIds[] = $scanned->public_id;
-                }
+            if ($rowCounts['anonymised'] === 1 && is_string($scanned->public_id)) {
+                $anonymisedPublicIds[] = $scanned->public_id;
             }
         }
 
@@ -315,6 +315,20 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         }
 
         return $counts;
+    }
+
+    /**
+     * The candidates in id order, in pages bounded by count and size.
+     *
+     * @return Generator<int, stdClass>
+     */
+    private static function pagedRows(Builder $candidates): Generator
+    {
+        foreach (ActivityPageService::idPages($candidates, ['description', 'properties', 'attribute_changes']) as $pageIds) {
+            foreach ((clone $candidates)->whereIn('id', $pageIds)->orderBy('id')->get() as $row) {
+                yield $row;
+            }
+        }
     }
 
     /** A tombstone the patterns match would be scrubbed again on every run. */

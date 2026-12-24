@@ -129,7 +129,8 @@ it('reports a hold that starts while the batch runs', function (): void {
     $id = erasableRow();
     $hasHold = false;
     Event::listen(QueryExecuted::class, function (QueryExecuted $query) use ($id, &$hasHold): void {
-        if (! $hasHold && str_contains($query->sql, 'limit')) {
+        // After the page read, not after the id and size queries before it.
+        if (! $hasHold && str_contains($query->sql, 'description') && ! str_contains($query->sql, 'row_bytes')) {
             $hasHold = true;
             DB::table('activity_log')->where('id', $id)->update(['retain_until' => now('UTC')->addDay()]);
         }
