@@ -367,10 +367,17 @@ final class ActivityChainService
 
         $connection->transaction(function () use ($activityModel, $connection, $table, $hashes, $now, $retainUntil, $anonymisedPublicIds, $organisationId): void {
             foreach (array_chunk($anonymisedPublicIds, self::ERASED_ROWS_PER_RECORD) as $publicIds) {
-                $rows = $connection->table($table)->useWritePdo()->whereIn('public_id', $publicIds)->orderBy('id')->get();
-                $erasedRows = $rows->map(fn (stdClass $row): array => [
-                    self::text($row->public_id), $hashes->hash(self::erasedRowPayload($row)),
-                ])->all();
+                $erasedRows = [];
+
+                foreach (ActivityPageService::idPages($connection->table($table)->useWritePdo()->whereIn('public_id', $publicIds), self::personalColumns()) as $pageIds) {
+                    $rows = $connection->table($table)->useWritePdo()->whereIn('id', $pageIds)->orderBy('id')
+                        ->get(['public_id', ...self::personalColumns()]);
+
+                    foreach ($rows as $row) {
+                        $erasedRows[] = [self::text($row->public_id), $hashes->hash(self::erasedRowPayload($row))];
+                    }
+                }
+
                 $properties = [self::ERASED_ROWS_PROPERTY => $erasedRows];
 
                 if ($organisationId !== null) {
