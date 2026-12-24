@@ -16,6 +16,7 @@ use Qiick\Audit\Erasure\ErasureReport;
 use Qiick\Audit\Events\ActivityAnonymisedEvent;
 use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Services\ActivityChainService;
+use Qiick\Audit\Services\ActivityPageService;
 use Qiick\Audit\Services\AuditCommitService;
 use Qiick\Audit\Services\AuditConfigService;
 use Qiick\Audit\Services\SecretAttributeFloorService;
@@ -45,8 +46,8 @@ use UnexpectedValueException;
  * It never deletes a row and never changes the event, the log, the
  * timestamps, the morphs or the principal columns (A8). It never throws on stored JSON or free text.
  * It is idempotent: a row whose content does not change and that is already
- * marked is skipped. Rows are read lazily in chunks by id, inside one
- * transaction.
+ * marked is skipped. Rows are read in id order inside one transaction, in
+ * pages bounded by count and size.
  *
  * @api The default AuditAnonymiser binding.
  */
@@ -193,28 +194,30 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         // Unlocked, chunked scan by id: decide ownership from the page row, then
         // lock and recheck only eligible ids. Locking every properties-bearing
         // candidate would wait on unrelated rows held by other sessions.
-        foreach ($query->lazyById() as $scanned) {
-            $rowCounts = $this->scrubCandidate(
-                $activityModel,
-                $query,
-                $scanned,
-                $subject,
-                $publicIds,
-                $personalKeys,
-                $identifiers,
-                $isDryRun,
-            );
+        foreach (ActivityPageService::idPages($query, ['description', 'properties', 'attribute_changes']) as $pageIds) {
+            foreach ((clone $query)->whereIn('id', $pageIds)->orderBy('id')->get() as $scanned) {
+                $rowCounts = $this->scrubCandidate(
+                    $activityModel,
+                    $query,
+                    $scanned,
+                    $subject,
+                    $publicIds,
+                    $personalKeys,
+                    $identifiers,
+                    $isDryRun,
+                );
 
-            if ($rowCounts === null) {
-                continue;
-            }
+                if ($rowCounts === null) {
+                    continue;
+                }
 
-            foreach ($rowCounts as $countName => $rowCount) {
-                $counts[$countName] += $rowCount;
-            }
+                foreach ($rowCounts as $countName => $rowCount) {
+                    $counts[$countName] += $rowCount;
+                }
 
-            if ($rowCounts['anonymised'] === 1 && is_string($scanned->public_id)) {
-                $anonymisedPublicIds[] = $scanned->public_id;
+                if ($rowCounts['anonymised'] === 1 && is_string($scanned->public_id)) {
+                    $anonymisedPublicIds[] = $scanned->public_id;
+                }
             }
         }
 
