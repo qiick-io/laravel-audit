@@ -135,13 +135,14 @@ final class ActivityChainService
                         $afterId = $chunk['after_id'];
                     }
                 } while ($afterId !== null);
-            } catch (UniqueConstraintViolationException) {
-                // A concurrent seal claimed a position. The losing chunk rolled back.
-            } catch (DeadlockException|QueryException $exception) {
-                if (! self::isDeadlock($exception)) {
+            } catch (UniqueConstraintViolationException|DeadlockException) {
+                // A concurrent seal claimed a position or won a deadlock. The losing chunk rolled back.
+            } catch (QueryException $exception) {
+                // Laravel rethrows a deadlock that outlasts its attempts as a
+                // QueryException. The SQLSTATE names it in every server language.
+                if (! in_array((string) $exception->getCode(), ['40001', '40P01'], true)) {
                     throw $exception;
                 }
-                // A concurrent seal deadlocked. The losing chunk rolled back.
             }
         }
 
@@ -151,26 +152,6 @@ final class ActivityChainService
         }
 
         return ['sealed' => $sealedRows, 'failed_chains' => $failedChains];
-    }
-
-    /**
-     * Laravel rethrows a concurrency failure from an exhausted transaction as
-     * a QueryException (or a DeadlockException from a nested transaction).
-     * Other query failures must still reach the caller.
-     */
-    private static function isDeadlock(QueryException|DeadlockException $exception): bool
-    {
-        if ($exception instanceof DeadlockException) {
-            return true;
-        }
-
-        if (in_array($exception->getCode(), [40001, '40001', 40_001, '40P01', 1213, '1213'], true)) {
-            return true;
-        }
-
-        $message = strtolower($exception->getMessage());
-
-        return str_contains($message, 'deadlock');
     }
 
     /** @return array{sealed: int, skipped: int, after_id: ?string}|null Null means the head failed verification. */

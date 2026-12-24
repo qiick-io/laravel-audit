@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 
 /**
@@ -14,17 +15,25 @@ return new class extends Migration
 {
     public function up(): void
     {
-        if (! Schema::hasTable('activity_log') || ! Schema::hasColumn('activity_log', 'description')) {
+        if (! in_array(Schema::getConnection()->getDriverName(), ['mysql', 'mariadb'], true) || ! Schema::hasTable('activity_log')) {
             return;
         }
 
-        $connection = Schema::getConnection();
-        $driver = $connection->getDriverName();
+        $description = array_column(Schema::getColumns('activity_log'), null, 'name')['description'] ?? null;
 
-        if ($driver === 'mysql' || $driver === 'mariadb') {
-            $table = $connection->getQueryGrammar()->wrapTable('activity_log');
-            $connection->statement("ALTER TABLE {$table} MODIFY description MEDIUMTEXT NOT NULL");
+        // A product that already widened the column keeps it: LONGTEXT must not shrink.
+        if ($description === null || in_array($description['type_name'], ['mediumtext', 'longtext'], true)) {
+            return;
         }
+
+        // MODIFY resets every attribute it does not repeat.
+        Schema::table('activity_log', function (Blueprint $table) use ($description): void {
+            $table->addColumn('mediumText', 'description', [
+                'nullable' => $description['nullable'],
+                'collation' => $description['collation'],
+                'comment' => $description['comment'],
+            ])->change();
+        });
     }
 
     public function down(): void

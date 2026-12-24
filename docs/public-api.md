@@ -288,9 +288,9 @@ the impersonating principal's public id, and erasure will clear it like
   pagination (`ORDER BY created_at, id`) and for the hash chain, so two rows
   with the same timestamp have one stable order on every engine.
 - `AuditExporter::export()` returns
-  `['activity_log' => ['basis' => 'observed', 'rows' => …]]`. `rows` is an
-  iterable of one exported row at a time, so a large subject stays within
-  bounded memory; collect it only when the whole export must be a list. The
+  `['activity_log' => ['basis' => 'observed', 'rows' => …]]`. `rows` is a
+  `LazyCollection` that reads one row at a time when iterated, so a large
+  subject stays within bounded memory; consume it before erasing the person. The
   store basis is the conservative floor for a mixed store; every row carries a
   scalar `basis` that overrides it: `provided` when the person caused or
   created the activity, `observed` when somebody else did.

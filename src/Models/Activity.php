@@ -153,7 +153,7 @@ class Activity extends SpatieActivity
      */
     public function setAttribute($key, $value)
     {
-        if (($key === 'properties' || $key === 'attribute_changes') && $value !== null) {
+        if ($key === 'properties' || $key === 'attribute_changes') {
             $value = SecretAttributeFloorService::storedJsonValue($value);
         }
 
@@ -171,11 +171,7 @@ class Activity extends SpatieActivity
     {
         $logActivityActionClass = config('activitylog.actions.log_activity');
 
-        if (! is_string($logActivityActionClass)) {
-            throw new LogicException('activitylog.actions.log_activity must extend '.LogActivityAction::class.'.');
-        }
-
-        $logActivityAction = app($logActivityActionClass);
+        $logActivityAction = is_string($logActivityActionClass) ? app($logActivityActionClass) : null;
 
         if (! $logActivityAction instanceof LogActivityAction) {
             throw new LogicException('activitylog.actions.log_activity must extend '.LogActivityAction::class.'.');

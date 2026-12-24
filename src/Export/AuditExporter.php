@@ -7,6 +7,7 @@ namespace Qiick\Audit\Export;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
+use Illuminate\Support\LazyCollection;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use JsonException;
@@ -132,7 +133,7 @@ final class AuditExporter
      * second store and no second ownership rule.
      *
      * @param  list<string>  $publicIds  principal and credential UUIDs held by the person
-     * @return array{activity_log: array{basis: 'observed', rows: \Generator<int, array<string, scalar|null>>}}
+     * @return array{activity_log: array{basis: 'observed', rows: LazyCollection<int, array<string, scalar|null>>}}
      */
     public function export(
         #[SensitiveParameter] string $userId,
@@ -148,14 +149,15 @@ final class AuditExporter
         return [
             'activity_log' => [
                 'basis' => 'observed',
-                'rows' => $this->exportedRows($subject, $publicIds, $organisationId),
+                // json_encode() turns a bare generator into {}, which would lose every row.
+                'rows' => LazyCollection::make(fn (): \Generator => $this->exportedRows($subject, $publicIds, $organisationId)),
             ],
         ];
     }
 
     /**
      * Stream one exported row at a time so a large subject does not have to
-     * fit in memory. `export()` returns this generator as `rows`.
+     * fit in memory. `export()` wraps this generator as the lazy `rows`.
      *
      * @param  list<string>  $publicIds
      * @return \Generator<int, array<string, scalar|null>>

@@ -6,7 +6,7 @@
   holding every stored row in memory.
 - **NUL bytes and malformed UTF-8.** Descriptions, log names, events and
   property strings are stored in a form every engine keeps in full; a bad
-  property no longer drops the event.
+  property, also inside an object, no longer drops the event.
 - **MySQL descriptions.** `activity_log.description` is `MEDIUMTEXT`, so a
   description longer than 65,535 bytes is stored. `audit:check` fails until
   that column is widened.
@@ -29,8 +29,9 @@
 
 - Run the package migrations. Products with `audit.migrations.load` false
   widen `activity_log.description` to `MEDIUMTEXT` on MySQL and MariaDB.
-- Iterate `AuditExporter::export()['activity_log']['rows']`; it is no longer
-  a list.
+- `AuditExporter::export()['activity_log']['rows']` is a `LazyCollection` and
+  `ownedRowsForExport()` returns a generator: adapt code that expects an array,
+  and consume the export before erasing the person. See `UPGRADING.md`.
 - Remove empty entries from `audit.sensitive_parts` and
   `audit.sensitive_attributes`, and use a tombstone that is not an email
   address or a phone number.

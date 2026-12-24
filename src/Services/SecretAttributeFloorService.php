@@ -6,7 +6,6 @@ namespace Qiick\Audit\Services;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\Relation;
-use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use ReflectionMethod;
@@ -267,13 +266,14 @@ final class SecretAttributeFloorService
 
     /**
      * JSON columns are encoded as soon as they are set, so malformed UTF-8
-     * must be replaced before Eloquent stores the attribute. Nested strings
-     * and keys are sanitised; other scalars stay as they are.
+     * must be replaced before Eloquent stores the attribute. Objects take
+     * their JSON form, nested strings and keys are sanitised, and other
+     * scalars stay as they are.
      */
     public static function storedJsonValue(mixed $value): mixed
     {
-        if ($value instanceof Collection) {
-            $value = $value->all();
+        if (is_object($value)) {
+            $value = json_decode(json_encode($value, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE), true, flags: JSON_THROW_ON_ERROR);
         }
 
         if (is_string($value)) {

@@ -59,7 +59,7 @@ final readonly class AuditActorData
             throw new InvalidArgumentException('api_key_prefix must not be empty.');
         }
 
-        if (is_string($apiKeyPrefix) && mb_strlen($apiKeyPrefix) > self::API_KEY_PREFIX_MAX_LENGTH) {
+        if ($apiKeyPrefix !== null && mb_strlen($apiKeyPrefix) > self::API_KEY_PREFIX_MAX_LENGTH) {
             throw new InvalidArgumentException('api_key_prefix must be at most '.self::API_KEY_PREFIX_MAX_LENGTH.' characters.');
         }
 

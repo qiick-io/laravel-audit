@@ -117,7 +117,7 @@ final class AuditReadinessService
         $problems = [
             ...($hasIntegerPositions ? [] : [[AuditReadinessProblemEnum::InvalidColumn, 'needs a 64-bit integer chain_position']]),
             ...($chainPartition === null ? [[AuditReadinessProblemEnum::InvalidColumn, 'needs a generated chain_partition for unique seal positions']] : []),
-            ...$this->descriptionTypeProblems($activity, $columnsByName['description']['type_name'] ?? null),
+            ...$this->descriptionTypeProblems($activity, $columnsByName['description']['type_name']),
             ...$this->columnProblems($columns, $minimumWidths, [$subjectIdColumn, $causerIdColumn]),
             ...$this->missingIndexes($schema->getIndexes($table), $subjectIdColumn, $causerIdColumn),
             ...($isQuick ? [] : $this->unknownHashFormats($activity, $hashes)),
@@ -139,19 +139,15 @@ final class AuditReadinessService
      *
      * @return list<ReadinessProblem>
      */
-    private function descriptionTypeProblems(Activity $activity, ?string $descriptionType): array
+    private function descriptionTypeProblems(Activity $activity, string $descriptionType): array
     {
-        $driver = $activity->getConnection()->getDriverName();
+        $isMySql = in_array($activity->getConnection()->getDriverName(), ['mysql', 'mariadb'], true);
 
-        if (! in_array($driver, ['mysql', 'mariadb'], true)) {
+        if (! $isMySql || in_array($descriptionType, ['mediumtext', 'longtext'], true)) {
             return [];
         }
 
-        if (in_array($descriptionType, ['mediumtext', 'longtext'], true)) {
-            return [];
-        }
-
-        return [[AuditReadinessProblemEnum::InvalidColumn, 'stores description in '.($descriptionType ?? 'an unknown type').', narrower than the MEDIUMTEXT the package writes on MySQL and MariaDB']];
+        return [[AuditReadinessProblemEnum::InvalidColumn, "stores description in {$descriptionType}, narrower than the MEDIUMTEXT the package writes on MySQL and MariaDB"]];
     }
 
     /**

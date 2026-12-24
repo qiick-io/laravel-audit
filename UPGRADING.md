@@ -7,7 +7,9 @@ release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
 Run the package migrations. MySQL and MariaDB widen `activity_log.description`
 from `TEXT` to `MEDIUMTEXT`. A product that loads its own table
-(`audit.migrations.load` = false) must run the same `ALTER` itself.
+(`audit.migrations.load` = false) must run the same `ALTER` itself, repeating
+its own collation, nullability and comment, which `MODIFY` otherwise resets.
+A `MEDIUMTEXT` or `LONGTEXT` column is left as it is.
 `audit:check` fails on MySQL and MariaDB until that column is `MEDIUMTEXT`
 or `LONGTEXT`.
 
@@ -17,8 +19,20 @@ or `LONGTEXT`.
 wrote audit rows with `Activity::query()->create()` keeps that call; the
 stored row is no longer missing those guarantees.
 
-`AuditExporter::export()` returns `rows` as an iterable, not a list. Iterate
-it, or collect it only when the whole export must be held in memory.
+**Change your export code before taking this release.**
+
+- `AuditExporter::export()` returns `rows` as a `LazyCollection`, not an array.
+  `json_encode()` still writes every row. Iterate it, or call `->all()` where
+  code needs an array and the whole export fits in memory.
+- `ownedRowsForExport()` on the anonymiser now returns a generator, not an
+  array. `array_column()`, `count()`, an `array` type or an index on its result
+  fails: iterate it once, or wrap it in `iterator_to_array($rows, false)`. An
+  anonymiser of your own may keep returning an array, but code that decorates
+  the package's must accept an `iterable`.
+- Both read their rows when you iterate them, not when you call the method.
+  Consume or store the export **before** you erase the person: rows read after
+  the erasure are already anonymised or gone. A failed read also throws during
+  the iteration, so keep that inside your `try` block.
 
 An empty entry in `audit.sensitive_parts` or `audit.sensitive_attributes`,
 and a tombstone that looks like an email address or a phone number, now fail
