@@ -8,6 +8,7 @@ use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use InvalidArgumentException;
 use Qiick\Audit\Actions\CleanActivityLogAction;
 use Qiick\Audit\Actions\LogActivityAction;
+use Qiick\Audit\Anonymisation\ActivityAnonymiser;
 use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Services\ActivityHashService;
 use Qiick\Audit\Services\AuditConfigService;
@@ -75,7 +76,7 @@ final readonly class AuditBootChecks
         AuditConfigService::personalKeys($this->config);
         AuditConfigService::morphIdColumn($this->config, 'subject_id');
         AuditConfigService::morphIdColumn($this->config, 'causer_id');
-        AuditConfigService::erasureTombstone($this->config);
+        ActivityAnonymiser::assertSafeTombstone(AuditConfigService::erasureTombstone($this->config));
         ActivityHashService::assertBootConfiguration($this->config);
 
         $userAgentMaxLength = $this->config->get('audit.user_agent_max_length');

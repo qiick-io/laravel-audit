@@ -7,7 +7,9 @@ namespace Qiick\Audit\Services;
 use Closure;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\ConnectionInterface;
+use Illuminate\Database\DeadlockException;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
@@ -133,8 +135,14 @@ final class ActivityChainService
                         $afterId = $chunk['after_id'];
                     }
                 } while ($afterId !== null);
-            } catch (UniqueConstraintViolationException) {
-                // A concurrent seal claimed a position. The losing chunk rolled back.
+            } catch (UniqueConstraintViolationException|DeadlockException) {
+                // A concurrent seal claimed a position or won a deadlock. The losing chunk rolled back.
+            } catch (QueryException $exception) {
+                // Laravel rethrows a deadlock that outlasts its attempts as a
+                // QueryException. The SQLSTATE names it in every server language.
+                if (! in_array((string) $exception->getCode(), ['40001', '40P01'], true)) {
+                    throw $exception;
+                }
             }
         }
 
@@ -367,10 +375,17 @@ final class ActivityChainService
 
         $connection->transaction(function () use ($activityModel, $connection, $table, $hashes, $now, $retainUntil, $anonymisedPublicIds, $organisationId): void {
             foreach (array_chunk($anonymisedPublicIds, self::ERASED_ROWS_PER_RECORD) as $publicIds) {
-                $rows = $connection->table($table)->useWritePdo()->whereIn('public_id', $publicIds)->orderBy('id')->get();
-                $erasedRows = $rows->map(fn (stdClass $row): array => [
-                    self::text($row->public_id), $hashes->hash(self::erasedRowPayload($row)),
-                ])->all();
+                $erasedRows = [];
+
+                foreach (ActivityPageService::idPages($connection->table($table)->useWritePdo()->whereIn('public_id', $publicIds), self::personalColumns()) as $pageIds) {
+                    $rows = $connection->table($table)->useWritePdo()->whereIn('id', $pageIds)->orderBy('id')
+                        ->get(['public_id', ...self::personalColumns()]);
+
+                    foreach ($rows as $row) {
+                        $erasedRows[] = [self::text($row->public_id), $hashes->hash(self::erasedRowPayload($row))];
+                    }
+                }
+
                 $properties = [self::ERASED_ROWS_PROPERTY => $erasedRows];
 
                 if ($organisationId !== null) {

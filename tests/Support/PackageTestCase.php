@@ -29,6 +29,22 @@ abstract class PackageTestCase extends TestCase
     }
 
     /**
+     * Each test opens its own connections, which otherwise stay open until PHP
+     * collects the old application: PostgreSQL then runs out of them. The
+     * parent rolls the migrations back first and still needs them.
+     */
+    protected function tearDown(): void
+    {
+        $database = $this->app?->make('db');
+
+        parent::tearDown();
+
+        foreach ($database?->getConnections() ?? [] as $connection) {
+            $connection->disconnect();
+        }
+    }
+
+    /**
      * @param  Application  $app
      * @return list<class-string>
      */

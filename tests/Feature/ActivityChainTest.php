@@ -144,7 +144,7 @@ it('keeps the personal salt out of sealed activity serialisation and export', fu
     app()->forgetScopedInstances();
     $this->getJson('/sealed-activity')->assertOk()->assertJsonMissingPath('personal_salt');
 
-    $rows = app(AuditExporter::class)->export((string) $person->getKey(), (string) Str::uuid7())['activity_log']['rows'];
+    $rows = iterator_to_array(app(AuditExporter::class)->export((string) $person->getKey(), (string) Str::uuid7())['activity_log']['rows'], false);
 
     expect($rows)->toHaveCount(1)
         ->and($rows[0]['public_id'])->toBe($activity?->public_id)

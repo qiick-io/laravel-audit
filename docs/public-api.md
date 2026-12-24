@@ -37,6 +37,7 @@ the RC; `UPGRADING.md` has the beta-to-1.0 rename table.
 - `Qiick\Audit\Data\AnonymisationReportData` (class)
 - `Qiick\Audit\Data\AuditActorData` (class)
 - `Qiick\Audit\Data\AuditReadinessData` (class)
+- `Qiick\Audit\Data\ErasureBatchData` (class)
 - `Qiick\Audit\Data\ErasureSubjectData` (class)
 - `Qiick\Audit\Data\MorphReferenceData` (class)
 - `Qiick\Audit\Data\RetentionPolicyData` (class)
@@ -97,6 +98,22 @@ step with the lock and statement timeouts of `audit.prune` and returns its resul
 permanently removes top-level properties from a batch of old entries, records the
 change in the chain and returns the number of entries changed. It never touches
 entries under a legal hold, erasure proofs or entries within the security minimum.
+
+`Audit::recordErasure(array $publicIds): void` proves in the audit chain that the
+product removed personal data from these entries. It runs in the caller's
+transaction, sets `anonymised_at`, deletes the personal salts and refuses entries
+that are missing, under a legal hold or proofs themselves.
+
+`Audit::erasureTombstone(): string` returns the validated `audit.erasure_tombstone`.
+
+`ActivityAnonymiser::anonymiseBatch(ErasureSubjectData $subject, array $publicIds, int $afterId = 0, int $limit = 500): ErasureBatchData`
+erases at most `$limit` (1 to 1,000) entries in ascending id order and records
+their proof in the same transaction. `lastId`, `anonymisedRows`, `heldUntil` and
+`hasMoreRows` tell the product how to continue. It dispatches no event.
+
+`ActivityAnonymiser::concernsPerson(stdClass $row, ErasureSubjectData $subject, array $publicIds): bool`
+says whether erasure and export treat a full activity row as one of the person's.
+`rowOwnership()` of the same class is `@internal`.
 
 `Audit::readiness(): AuditReadinessData` returns `isReady` and diagnostic
 `problems`. It checks configuration, schema metadata and the retention lock
@@ -267,6 +284,8 @@ the impersonating principal's public id, and erasure will clear it like
   `audit.migrations.load` is false. The columns are in
   `docs/reference-schema.md`. The first RC freezes the migration as described
   in the [upgrade guide](../UPGRADING.md#after-the-rc).
+- `2026_12_23_000000_widen_activity_log_description.php` widens MySQL and
+  MariaDB `description` from `TEXT` to `MEDIUMTEXT`.
 
 ## Wire and storage formats
 
@@ -286,10 +305,12 @@ the impersonating principal's public id, and erasure will clear it like
   pagination (`ORDER BY created_at, id`) and for the hash chain, so two rows
   with the same timestamp have one stable order on every engine.
 - `AuditExporter::export()` returns
-  `['activity_log' => ['basis' => 'observed', 'rows' => …]]`. The store basis
-  is the conservative floor for a mixed store; every row carries a scalar
-  `basis` that overrides it: `provided` when the person caused or created the
-  activity, `observed` when somebody else did.
+  `['activity_log' => ['basis' => 'observed', 'rows' => …]]`. `rows` is a
+  `LazyCollection` that reads one row at a time when iterated, so a large
+  subject stays within bounded memory; consume it before erasing the person. The
+  store basis is the conservative floor for a mixed store; every row carries a
+  scalar `basis` that overrides it: `provided` when the person caused or
+  created the activity, `observed` when somebody else did.
 - Scope follows the same ownership decision as erasure. Both attribute the
   top-level IP address and user agent to the causer or credential holder, with
   one privacy exception. When an eligible row has no causer, erasure also

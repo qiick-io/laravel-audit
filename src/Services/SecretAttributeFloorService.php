@@ -6,11 +6,13 @@ namespace Qiick\Audit\Services;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\Relation;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use ReflectionMethod;
 use ReflectionNamedType;
 use Spatie\Activitylog\Support\ChangeDetector;
+use stdClass;
 
 /**
  * The secret floor of the audit log (threat A1 of the security checklist).
@@ -241,6 +243,72 @@ final class SecretAttributeFloorService
         return $this->redactChangePaths($properties, null, shouldKeepScalarMetadata: true);
     }
 
+    /**
+     * Text that every engine can store: invalid UTF-8 becomes the replacement
+     * character (U+FFFD), and a NUL byte is dropped so PostgreSQL cannot cut the value.
+     */
+    public static function storedText(string $value): string
+    {
+        $value = str_replace("\0", '', $value);
+
+        if (mb_check_encoding($value, 'UTF-8')) {
+            return $value;
+        }
+
+        // JSON_INVALID_UTF8_SUBSTITUTE always emits U+FFFD without mutating mb_substitute_character().
+        /** @var string $sanitised */
+        $sanitised = json_decode(
+            json_encode($value, JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR),
+            true,
+            flags: JSON_THROW_ON_ERROR,
+        );
+
+        return $sanitised;
+    }
+
+    /**
+     * JSON columns are encoded as soon as they are set, so a value JSON cannot
+     * hold must be replaced before Eloquent stores the attribute, or the event
+     * is lost. INF and NAN (PHP reads the JSON number 1e999 as INF) become
+     * text. Objects take their JSON form, in which PHP writes INF and NAN as 0.
+     */
+    public static function storedJsonValue(mixed $value): mixed
+    {
+        if ($value instanceof Collection) {
+            $value = $value->all();
+        }
+
+        if ($value instanceof stdClass) {
+            $value = (array) $value;
+        }
+
+        if (is_object($value)) {
+            $value = json_decode((string) json_encode($value, JSON_PARTIAL_OUTPUT_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE), true, flags: JSON_THROW_ON_ERROR);
+        }
+
+        if (is_string($value)) {
+            return self::storedText($value);
+        }
+
+        if (is_float($value) && ! is_finite($value)) {
+            // PHP 8.5 warns when NAN is cast to a string.
+            return var_export($value, true);
+        }
+
+        if (! is_array($value)) {
+            return $value;
+        }
+
+        $storedValue = [];
+
+        foreach ($value as $key => $nestedValue) {
+            $storedKey = is_string($key) ? self::storedText($key) : $key;
+            $storedValue[$storedKey] = self::storedJsonValue($nestedValue);
+        }
+
+        return $storedValue;
+    }
+
     /** Detect a credential even when its surrounding key or text is harmless. */
     public static function hasSecretValue(mixed $value): bool
     {
@@ -298,8 +366,8 @@ final class SecretAttributeFloorService
     {
         // Collections, array objects and value objects reach the log as their
         // JSON form, so they are redacted in that form.
-        if (is_object($value)) {
-            $value = json_decode(json_encode($value, JSON_THROW_ON_ERROR), true, flags: JSON_THROW_ON_ERROR);
+        if (is_object($value) || is_string($value)) {
+            $value = self::storedJsonValue($value);
         }
 
         if (! is_array($value)) {
@@ -379,7 +447,9 @@ final class SecretAttributeFloorService
         $names = [];
 
         foreach ($configuredNames as $configuredName) {
-            if (! is_string($configuredName)) {
+            // An empty part matches every name, so a blank explode() entry
+            // would redact the whole log.
+            if (! is_string($configuredName) || self::normalise($configuredName) === '') {
                 throw new InvalidArgumentException($message);
             }
 

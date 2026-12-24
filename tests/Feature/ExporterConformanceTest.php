@@ -115,11 +115,29 @@ function seedExporterRow(array $attributes = []): array
     return $row;
 }
 
+/**
+ * Collect a streamed export so the existing list assertions still apply.
+ *
+ * @param  list<string>  $publicIds
+ * @return array{activity_log: array{basis: 'observed', rows: list<array<string, mixed>>}}
+ */
+function materialisedAuditExport(
+    string $userId,
+    string $userPublicId,
+    array $publicIds = [],
+    ?string $organisationId = null,
+): array {
+    $export = app(AuditExporter::class)->export($userId, $userPublicId, $publicIds, $organisationId);
+    $export['activity_log']['rows'] = iterator_to_array($export['activity_log']['rows'], false);
+
+    return $export;
+}
+
 /** @return array<string, mixed> */
 function exportedRow(array $attributes = []): array
 {
     $row = seedExporterRow($attributes);
-    $export = app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID);
+    $export = materialisedAuditExport(EXPORT_USER_KEY, EXPORT_PUBLIC_ID);
 
     return collect($export['activity_log']['rows'])
         ->firstWhere('public_id', $row['public_id']);
@@ -128,7 +146,7 @@ function exportedRow(array $attributes = []): array
 it('X1: exports the observed store that the eraser anonymises', function (): void {
     $own = seedExporterRow();
 
-    $export = app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID);
+    $export = materialisedAuditExport(EXPORT_USER_KEY, EXPORT_PUBLIC_ID);
 
     expect(array_keys($export))->toBe(['activity_log'])
         ->and($export['activity_log']['basis'])->toBe('observed')
@@ -230,7 +248,7 @@ it('X3: matches morph refs and credential public ids case-insensitively', functi
         'properties' => json_encode(['api_key_id' => 'c3f4b9e1-4f2f-4c4e-b8fb-8c9d8e06f9b0'], JSON_THROW_ON_ERROR),
     ]);
 
-    $rows = collect(app(AuditExporter::class)->export(
+    $rows = collect(materialisedAuditExport(
         EXPORT_USER_KEY,
         EXPORT_PUBLIC_ID,
         [EXPORT_CREDENTIAL_ID],
@@ -253,7 +271,7 @@ it('X4: reads without changing rows, memo state or dispatching an event', functi
     $before = DB::table('activity_log')->orderBy('id')->get()->toArray();
     Event::fake([ActivityAnonymisedEvent::class, SubjectErasedEvent::class]);
 
-    app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID);
+    materialisedAuditExport(EXPORT_USER_KEY, EXPORT_PUBLIC_ID);
 
     expect(DB::table('activity_log')->orderBy('id')->get()->toArray())->toEqual($before);
     Event::assertNotDispatched(ActivityAnonymisedEvent::class);
@@ -262,7 +280,7 @@ it('X4: reads without changing rows, memo state or dispatching an event', functi
 
 it('X5: returns JSON-encodable scalar rows with UTC dates', function (): void {
     $row = exportedRow(['anonymised_at' => '2026-11-30 10:00:00', 'updated_at' => null]);
-    $export = app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID);
+    $export = materialisedAuditExport(EXPORT_USER_KEY, EXPORT_PUBLIC_ID);
     $json = json_encode($export, JSON_THROW_ON_ERROR);
 
     expect(json_decode($json, true, 512, JSON_THROW_ON_ERROR))->toBe($export)
@@ -288,13 +306,13 @@ it('X6: confines a scoped export to the organisation', function (): void {
     seedExporterRow(['organisation_id' => 'e4e0b521-3a10-4dd7-9ce5-a16a9f493c11']);
     seedExporterRow(['organisation_id' => null]);
 
-    $rows = app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID, organisationId: EXPORT_ORGANISATION_ID)['activity_log']['rows'];
+    $rows = materialisedAuditExport(EXPORT_USER_KEY, EXPORT_PUBLIC_ID, organisationId: EXPORT_ORGANISATION_ID)['activity_log']['rows'];
 
     expect($rows)->toHaveCount(1)
         ->and($rows[0]['public_id'])->toBe($scoped['public_id'])
         ->and($rows[0]['organisation_id'])->toBe(EXPORT_ORGANISATION_ID);
 
-    $uppercase = app(AuditExporter::class)->export(
+    $uppercase = materialisedAuditExport(
         EXPORT_USER_KEY,
         EXPORT_PUBLIC_ID,
         organisationId: strtoupper(EXPORT_ORGANISATION_ID),
@@ -335,7 +353,7 @@ it('X8: rethrows a database failure without exposing the statement or bound valu
     });
 
     try {
-        app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID);
+        materialisedAuditExport(EXPORT_USER_KEY, EXPORT_PUBLIC_ID);
         test()->fail('The query failure was swallowed.');
     } catch (RuntimeException $exception) {
         expect($exception->getMessage())->toBe('The audit export could not read its database rows.')
@@ -359,7 +377,7 @@ it('X9: uses the anonymiser contract selection and fails closed on unusable stor
     ]]);
     app()->instance(AuditAnonymiserContract::class, $anonymiser);
 
-    $row = app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID)['activity_log']['rows'][0];
+    $row = materialisedAuditExport(EXPORT_USER_KEY, EXPORT_PUBLIC_ID)['activity_log']['rows'][0];
 
     expect($row['description'])->toBe('contract selection')
         ->and($row['schema_version'])->toBe(0)
@@ -384,7 +402,7 @@ it('X10: exports a row the person authored about somebody else as a reference on
         'request_id' => 'request-about-bob',
     ]);
 
-    $export = app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID);
+    $export = materialisedAuditExport(EXPORT_USER_KEY, EXPORT_PUBLIC_ID);
     $exported = collect($export['activity_log']['rows'])->firstWhere('public_id', $row['public_id']);
 
     expect(array_keys($exported))->toEqualCanonicalizing(REFERENCED_COLUMNS)
@@ -417,7 +435,7 @@ it('X11: exports the full row when the person is the subject, whoever caused it'
         'properties' => json_encode(['name' => 'Ada Lovelace', 'password' => 'ada-secret'], JSON_THROW_ON_ERROR),
     ]);
 
-    $exported = collect(app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID)['activity_log']['rows'])
+    $exported = collect(materialisedAuditExport(EXPORT_USER_KEY, EXPORT_PUBLIC_ID)['activity_log']['rows'])
         ->firstWhere('public_id', $row['public_id']);
 
     expect($exported['scope'])->toBe('own')
@@ -453,7 +471,7 @@ it('X12: exports an owned credential in full and a credential the person created
         ], JSON_THROW_ON_ERROR),
     ]);
 
-    $rows = collect(app(AuditExporter::class)->export(
+    $rows = collect(materialisedAuditExport(
         EXPORT_USER_KEY,
         EXPORT_PUBLIC_ID,
         [EXPORT_CREDENTIAL_ID],
@@ -476,7 +494,7 @@ it('X13: treats a mismatched subject morph as a reference even when its id match
         'causer_id' => EXPORT_USER_KEY,
     ]);
 
-    $exported = collect(app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID)['activity_log']['rows'])
+    $exported = collect(materialisedAuditExport(EXPORT_USER_KEY, EXPORT_PUBLIC_ID)['activity_log']['rows'])
         ->firstWhere('public_id', $row['public_id']);
 
     expect($exported['scope'])->toBe('reference')
@@ -493,7 +511,7 @@ it('X14: exports a row whose subject is one of the person’s public ids', funct
         'causer_id' => 'other',
     ]);
 
-    $exported = collect(app(AuditExporter::class)->export(
+    $exported = collect(materialisedAuditExport(
         EXPORT_USER_KEY,
         EXPORT_PUBLIC_ID,
         [EXPORT_CREDENTIAL_ID],
@@ -518,7 +536,7 @@ it('exports a non-scalar plain column from a product anonymiser as null', functi
     ]]);
     app()->instance(AuditAnonymiserContract::class, $anonymiser);
 
-    $row = app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID)['activity_log']['rows'][0];
+    $row = materialisedAuditExport(EXPORT_USER_KEY, EXPORT_PUBLIC_ID)['activity_log']['rows'][0];
 
     expect($row['scope'])->toBe('own')
         ->and($row['description'])->toBeNull()
@@ -540,7 +558,7 @@ it('X15: redacts JSON columns supplied as arrays by a product anonymiser', funct
     ]]);
     app()->instance(AuditAnonymiserContract::class, $anonymiser);
 
-    $row = app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID)['activity_log']['rows'][0];
+    $row = materialisedAuditExport(EXPORT_USER_KEY, EXPORT_PUBLIC_ID)['activity_log']['rows'][0];
 
     expect($row['scope'])->toBe('own')
         ->and($row['basis'])->toBe('provided')
@@ -557,7 +575,7 @@ it('X16: exports a row the person caused with no other subject in full, as erasu
         'properties' => json_encode(['ip' => '203.0.113.7', 'user_agent' => 'AdaBrowser/1.0'], JSON_THROW_ON_ERROR),
     ]);
 
-    $exported = collect(app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID)['activity_log']['rows'])
+    $exported = collect(materialisedAuditExport(EXPORT_USER_KEY, EXPORT_PUBLIC_ID)['activity_log']['rows'])
         ->firstWhere('public_id', $row['public_id']);
 
     expect($exported['scope'])->toBe('own')
@@ -584,7 +602,7 @@ it('X17: exports a row the person caused through their API key about somebody el
         'properties' => json_encode(['api_key_id' => EXPORT_CREDENTIAL_ID], JSON_THROW_ON_ERROR),
     ]);
 
-    $export = app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID, [EXPORT_CREDENTIAL_ID]);
+    $export = materialisedAuditExport(EXPORT_USER_KEY, EXPORT_PUBLIC_ID, [EXPORT_CREDENTIAL_ID]);
     $exported = collect($export['activity_log']['rows'])->firstWhere('public_id', $row['public_id']);
     $json = json_encode($export, JSON_THROW_ON_ERROR);
 
@@ -615,7 +633,7 @@ it('X18: removes another actor’s request context and causer id from a row abou
         ], JSON_THROW_ON_ERROR),
     ]);
 
-    $exported = collect(app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID)['activity_log']['rows'])
+    $exported = collect(materialisedAuditExport(EXPORT_USER_KEY, EXPORT_PUBLIC_ID)['activity_log']['rows'])
         ->firstWhere('public_id', $row['public_id']);
 
     expect($exported['scope'])->toBe('own')
@@ -638,7 +656,7 @@ it('preserves foreign request context in erasure and withholds it in export', fu
         'properties' => json_encode([...$context, ...($attribution['properties'] ?? []), 'name' => 'Ada'], JSON_THROW_ON_ERROR),
     ]);
 
-    $exported = app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID, [EXPORT_CREDENTIAL_ID])['activity_log']['rows'][0];
+    $exported = materialisedAuditExport(EXPORT_USER_KEY, EXPORT_PUBLIC_ID, [EXPORT_CREDENTIAL_ID])['activity_log']['rows'][0];
     app(AuditEraser::class)->erase(EXPORT_USER_KEY, EXPORT_PUBLIC_ID, AuditEraser::ANONYMISE, [EXPORT_CREDENTIAL_ID], ['Example']);
     $stored = DB::table('activity_log')->where('public_id', $row['public_id'])->sole();
     $exportedProperties = json_decode((string) $exported['properties'], true, flags: JSON_THROW_ON_ERROR);
@@ -679,7 +697,7 @@ it('X19: applies the shared ownership rule to rows a product anonymiser returns'
     ]);
     app()->instance(AuditAnonymiserContract::class, $anonymiser);
 
-    $rows = collect(app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID, [EXPORT_CREDENTIAL_ID])['activity_log']['rows'])
+    $rows = collect(materialisedAuditExport(EXPORT_USER_KEY, EXPORT_PUBLIC_ID, [EXPORT_CREDENTIAL_ID])['activity_log']['rows'])
         ->keyBy('public_id');
     $credentialRow = $rows['0b0e9a52-8b8c-4c1e-9d4e-2a9f3c4d5e61'];
     $unrelatedRow = $rows['1c1fab63-9c9d-4d2f-8e5f-3bad4d5e6f72'];
@@ -715,7 +733,7 @@ it('X20: finds rows by the person’s acting or owning principal and shows those
         'actor_principal_public_id' => $otherAgent, 'owner_principal_public_id' => $otherOwner,
     ]);
 
-    $rows = collect(app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID, [$agentPrincipal])['activity_log']['rows'])
+    $rows = collect(materialisedAuditExport(EXPORT_USER_KEY, EXPORT_PUBLIC_ID, [$agentPrincipal])['activity_log']['rows'])
         ->keyBy('public_id');
 
     expect($rows)->toHaveCount(4)
@@ -753,7 +771,7 @@ it('X21: never gives one owner the rows a shared agent did for another owner', f
         'properties' => json_encode(['email' => 'bob@example.com'], JSON_THROW_ON_ERROR),
     ]);
 
-    expect(app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID, [$sharedAgent])['activity_log']['rows'])->toBe([]);
+    expect(materialisedAuditExport(EXPORT_USER_KEY, EXPORT_PUBLIC_ID, [$sharedAgent])['activity_log']['rows'])->toBe([]);
 });
 
 it('X9: rejects invalid schema versions without exposing their stored value', function (mixed $version): void {
@@ -766,6 +784,6 @@ it('X9: rejects invalid schema versions without exposing their stored value', fu
     ]]);
     app()->instance(AuditAnonymiserContract::class, $anonymiser);
 
-    expect(fn () => app(AuditExporter::class)->export(EXPORT_USER_KEY, EXPORT_PUBLIC_ID))
+    expect(fn () => materialisedAuditExport(EXPORT_USER_KEY, EXPORT_PUBLIC_ID))
         ->toThrow(AuditExportException::class, 'The audit export encountered an invalid schema_version.');
 })->with(['bad string' => ['private-value'], 'negative' => [-1], 'boolean' => [true], 'null' => [null]]);

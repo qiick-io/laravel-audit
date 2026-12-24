@@ -458,7 +458,8 @@ it('resumes after skipped entries when a later batch fails, and reads that batch
     $hasFailed = false;
     $batches = 0;
     Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$hasFailed, &$batches): void {
-        if (str_contains($query->sql, 'order by') && str_contains($query->sql, 'limit') && str_contains($query->sql, 'properties')) {
+        // The size scan of the erasure proof is not a purge batch.
+        if (str_contains($query->sql, 'order by') && str_contains($query->sql, 'limit') && str_contains($query->sql, 'properties') && ! str_contains($query->sql, 'row_bytes')) {
             $batches++;
         }
 
