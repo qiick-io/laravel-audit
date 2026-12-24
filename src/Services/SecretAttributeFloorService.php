@@ -6,11 +6,13 @@ namespace Qiick\Audit\Services;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\Relation;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use ReflectionMethod;
 use ReflectionNamedType;
 use Spatie\Activitylog\Support\ChangeDetector;
+use stdClass;
 
 /**
  * The secret floor of the audit log (threat A1 of the security checklist).
@@ -265,19 +267,31 @@ final class SecretAttributeFloorService
     }
 
     /**
-     * JSON columns are encoded as soon as they are set, so malformed UTF-8
-     * must be replaced before Eloquent stores the attribute. Objects take
-     * their JSON form, nested strings and keys are sanitised, and other
-     * scalars stay as they are.
+     * JSON columns are encoded as soon as they are set, so a value JSON cannot
+     * hold must be replaced before Eloquent stores the attribute, or the event
+     * is lost. INF and NAN (PHP reads the JSON number 1e999 as INF) become
+     * text. Objects take their JSON form, in which PHP writes INF and NAN as 0.
      */
     public static function storedJsonValue(mixed $value): mixed
     {
+        if ($value instanceof Collection) {
+            $value = $value->all();
+        }
+
+        if ($value instanceof stdClass) {
+            $value = (array) $value;
+        }
+
         if (is_object($value)) {
-            $value = json_decode(json_encode($value, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE), true, flags: JSON_THROW_ON_ERROR);
+            $value = json_decode((string) json_encode($value, JSON_PARTIAL_OUTPUT_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE), true, flags: JSON_THROW_ON_ERROR);
         }
 
         if (is_string($value)) {
             return self::storedText($value);
+        }
+
+        if (is_float($value) && ! is_finite($value)) {
+            return (string) $value;
         }
 
         if (! is_array($value)) {
@@ -351,12 +365,8 @@ final class SecretAttributeFloorService
     {
         // Collections, array objects and value objects reach the log as their
         // JSON form, so they are redacted in that form.
-        if (is_object($value)) {
-            $value = json_decode(json_encode($value, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE), true, flags: JSON_THROW_ON_ERROR);
-        }
-
-        if (is_string($value)) {
-            $value = self::storedText($value);
+        if (is_object($value) || is_string($value)) {
+            $value = self::storedJsonValue($value);
         }
 
         if (! is_array($value)) {

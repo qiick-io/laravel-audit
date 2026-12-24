@@ -6,7 +6,9 @@ release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 ## After 1.0.0-rc.9
 
 Run the package migrations. MySQL and MariaDB widen `activity_log.description`
-from `TEXT` to `MEDIUMTEXT`. A product that loads its own table
+from `TEXT` to `MEDIUMTEXT`. This copies the whole table and blocks writes to
+`activity_log` until it ends, so every request or job that logs an event waits.
+Run it in a quiet period when the table is large. A product that loads its own table
 (`audit.migrations.load` = false) must run the same `ALTER` itself, repeating
 its own collation, nullability and comment, which `MODIFY` otherwise resets.
 A `MEDIUMTEXT` or `LONGTEXT` column is left as it is.
@@ -15,9 +17,23 @@ or `LONGTEXT`.
 
 `Activity::create()` and `saveQuietly()` now apply the same write path as
 `activity()->log()`: secret floor, server attribution, current
-`schema_version`, UTC timestamps and normalised `log_name`. A product that
-wrote audit rows with `Activity::query()->create()` keeps that call; the
-stored row is no longer missing those guarantees.
+`schema_version`, UTC timestamps and normalised `log_name`. The call stays the
+same, but the stored row changes:
+
+- It now carries `actor_kind`, the principals, the organisation and the request
+  id, and inside an HTTP request also the IP address and user agent. With an API
+  key or OAuth grant, the credential's owner becomes the causer. A signed-in web
+  user does not: name them with `causer()->associate()` if you want that.
+- Your own values for `id`, `public_id`, `created_at`, `updated_at`,
+  `schema_version`, `retain_until` and `anonymised_at` are replaced or cleared.
+
+**Review every direct insert that was plain on purpose.** Excubia's
+`ErasureOrchestratorService::close()` writes "User erased" this way to leave out
+the causer, IP address and user agent. When the erasure runs inside the request
+that asked for it, the row now records that request's IP address and user agent;
+if people delete their own account, that is their data, written after the
+erasure. Run such a step in a console command or on a queue worker, which has no
+request to record. The `sync` queue driver still runs inside the request.
 
 **Change your export code before taking this release.**
 

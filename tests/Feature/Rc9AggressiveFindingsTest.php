@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Qiick\Audit\Actions\LogActivityAction;
@@ -101,6 +102,39 @@ it('still records the event when an object holds malformed UTF-8', function (Clo
     'collection' => [fn (): object => collect(['name' => "ada\xff"]), ['name' => "ada\u{FFFD}"]],
     'model' => [fn (): object => (new AuthenticatableRecord)->forceFill(['name' => "ada\xff"]), ['name' => "ada\u{FFFD}"]],
 ]);
+
+it('still records the event when a number is infinite or not a number', function (Closure $makeValue, mixed $stored): void {
+    activity('auth')->event('payment')
+        ->withProperties(['nested' => ['value' => $makeValue()]])
+        ->withChanges(['attributes' => ['value' => $makeValue()]])
+        ->log('Payment refused');
+
+    $row = DB::table('activity_log')->where('event', 'payment')->sole();
+
+    expect(json_decode((string) $row->properties, true, flags: JSON_THROW_ON_ERROR)['nested']['value'])->toBe($stored)
+        ->and(json_decode((string) $row->attribute_changes, true, flags: JSON_THROW_ON_ERROR)['attributes']['value'])->toBe($stored);
+})->with([
+    'request body' => [fn (): mixed => json_decode('{"amount": 1e999}', true), ['amount' => 'INF']],
+    'negative' => [fn (): float => -INF, '-INF'],
+    'not a number' => [fn (): float => NAN, 'NAN'],
+    'finite' => [fn (): float => 1.5, 1.5],
+    'decoded object' => [fn (): mixed => json_decode('{"amount": 1e999}'), ['amount' => 'INF']],
+    'collection' => [fn (): object => collect(['amount' => INF]), ['amount' => 'INF']],
+    'other object' => [fn (): object => new ArrayObject(['amount' => INF, 'currency' => 'EUR']), ['amount' => 0, 'currency' => 'EUR']],
+]);
+
+it('attributes a direct Eloquent insert to the request, as UPGRADING says', function (): void {
+    $user = (new AuthenticatableRecord)->forceFill(['id' => 42]);
+    Route::get('/direct-insert', fn () => Activity::query()->create(['description' => 'User erased'])->public_id);
+
+    $this->actingAs($user)->get('/direct-insert', ['User-Agent' => 'Probe'])->assertOk();
+
+    $row = latestStoredActivity();
+    $properties = json_decode((string) $row->properties, true, flags: JSON_THROW_ON_ERROR);
+
+    expect($properties)->toEqual(['ip' => '127.0.0.1', 'user_agent' => 'Probe', 'actor_kind' => 'web_session'])
+        ->and($row->causer_id)->toBeNull();
+});
 
 it('refuses an Eloquent insert when the configured logging action is not the package\'s', function (mixed $action): void {
     config()->set('activitylog.actions.log_activity', $action);
