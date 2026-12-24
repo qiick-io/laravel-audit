@@ -325,7 +325,7 @@ chunked JSON scan within the erasure transaction. A replacement anonymiser
 also triggers a check of held rows in scope. Pages are limited to 1,000 rows
 and 8 MiB; a single larger row is read as a whole. Run large erasures through the
 product’s queue. Queue the erasure request’s public ID and resolve the
-identifiers inside the job.
+identifiers inside the job. For a long history, [erase in batches](#erasing-in-batches).
 
 For the Art. 15 / 20 export step of the same orchestrator:
 
@@ -352,6 +352,69 @@ the eraser's ownership rule, so export and erasure agree row by row. The interna
 secrets the person set are exported as `{"value":null,"secret":true}`, internal
 digests and signing material are omitted, and dates are RFC 3339 UTC. See
 `docs/public-api.md` for the exact JSON shape.
+
+### Erasing in batches
+
+`AuditEraser::erase()` runs in one transaction. With tens of thousands of
+entries it can hold its locks long enough to make other writers time out.
+`ActivityAnonymiser::anonymiseBatch()` erases a bounded number of entries with
+the same rules. Each call commits the entries together with their proof, so
+`audit:verify` passes between two batches:
+
+```php
+use Qiick\Audit\Anonymisation\ActivityAnonymiser;
+use Qiick\Audit\Audit;
+use Qiick\Audit\Data\ErasureSubjectData;
+use Qiick\Audit\Data\MorphReferenceData;
+
+$subject = new ErasureSubjectData(
+    refs: [new MorphReferenceData((new User)->getMorphClass(), $userId), new MorphReferenceData(User::class, $userId)],
+    tombstone: Audit::erasureTombstone(),
+    identifiers: [$email, $username, $displayName, $userPublicId, $principalPublicId],
+);
+$batch = app(ActivityAnonymiser::class)->anonymiseBatch($subject, [$userPublicId, $principalPublicId, $apiKeyPublicId], $afterId, limit: 500);
+```
+
+The package does not drive the batches. Your product does the rest:
+
+- Store `$batch->lastId` and pass it as `$afterId` of the next batch, until
+  `$batch->hasMoreRows` is false.
+- Keep the earliest `$batch->heldUntil` of the pass. Entries under a legal hold
+  were left alone: start again from 0 at that time.
+- Dispatch your own event when the last pass ends. A batch dispatches none.
+- Pass both morph types of the user, as above, and the UUIDs among the
+  identifiers. `AuditEraser` does this for you, a batch does not.
+- Do not log a `QueryException` of a batch: its message can contain the
+  person's data. It is thrown as it is, so you can retry a deadlock.
+
+It covers every organisation. A batch always uses the package's own rules, also
+when your product binds another `AuditAnonymiserContract`.
+
+Until an erasure ends, use `ActivityAnonymiser::concernsPerson($row, $subject, $publicIds)`
+to hide the entries it has not reached. Pass a row with all its columns.
+
+### Recording an erasure of your own
+
+If your product removes personal data from entries itself, for example an email
+in an entry that is not linked to the person, record it. Otherwise `audit:verify`
+reports the entries as tampered with:
+
+```php
+DB::transaction(function () use ($ids, $publicIds): void {
+    DB::table('activity_log')->whereIn('id', $ids)->update(['properties' => $scrubbed]);
+    Audit::recordErasure($publicIds);
+});
+```
+
+`Audit::recordErasure()` marks the entries as anonymised, deletes their personal
+salts and writes a signed proof of their content. Call it after the change and
+in the same transaction on the audit connection. It throws a `LogicException`,
+which rolls the change back, when there is no transaction or when an entry does
+not exist, is under a legal hold or is itself a proof. It proves whatever the
+entries contain at that moment, so call it only for an erasure.
+
+A replacement `AuditAnonymiserContract` needs it in `anonymise()`. In
+`anonymiseForErasure()` the eraser records the proof itself.
 
 ### Erasure perimeter and caller duties
 

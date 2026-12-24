@@ -30,6 +30,7 @@ CLASSES=(
   'Qiick\Audit\Services\AuditSnapshotService'
   'Qiick\Audit\Actions\ClearExpiredContextAction'
   'Qiick\Audit\Actions\CleanActivityLogAction'
+  'Qiick\Audit\Actions\RecordErasureAction'
   'Qiick\Audit\Console\Commands\CleanActivityLogCommand'
   'Qiick\Audit\Console\Commands\PruneActivityLogCommand'
   'Qiick\Audit\Console\Commands\CheckAuditCommand'

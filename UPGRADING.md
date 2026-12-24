@@ -3,6 +3,30 @@
 This guide covers the pre-release sequence and the transition to the first
 release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
+## From 1.0.0-rc.9 to 1.0.0-rc.10
+
+No migration and no change of behaviour. If your product uses these internal
+classes and methods, switch to the public ones. They stop being safe to use at
+1.0.0, because an internal name can change in any release.
+
+| Internal | Public |
+| --- | --- |
+| private methods of `ActivityAnonymiser` through a bound closure | `ActivityAnonymiser::anonymiseBatch($subject, $publicIds, $afterId, $limit)` |
+| `ActivityAnonymiser::rowOwnership(...) !== null` | `ActivityAnonymiser::concernsPerson($row, $subject, $publicIds)` |
+| `ActivityChainService::recordErasure($connection, $table, $config, $publicIds)` | `Audit::recordErasure($publicIds)` |
+| `AuditConfigService::erasureTombstone(config())` | `Audit::erasureTombstone()` |
+| `AuditCommitService::afterCommit($connection, $dispatch)` | `$connection->afterCommit($dispatch)` of Laravel |
+
+Two differences to check:
+
+- `Audit::recordErasure()` also sets `anonymised_at` and deletes the personal
+  salt. It refuses to run outside a transaction, and refuses entries under a
+  legal hold.
+- With an empty list of UUIDs, `concernsPerson()` matches only the refs of the
+  subject. `rowOwnership()` matched every entry then.
+
+[Erasing in batches](README.md#erasing-in-batches)
+
 ## From 1.0.0-rc.8 to 1.0.0-rc.9
 
 No migration and no change of behaviour. If your product uses these internal
