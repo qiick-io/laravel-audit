@@ -8,6 +8,8 @@ use Qiick\Audit\Contracts\AuditActorResolverContract;
 use Qiick\Audit\Contracts\AuditAnonymiserContract;
 use Qiick\Audit\Contracts\OrganisationResolverContract;
 use Qiick\Audit\Data\AuditActorData;
+use Qiick\Audit\Erasure\AuditEraser;
+use Qiick\Audit\Export\AuditExporter;
 use Qiick\Audit\Laravel\AuditServiceProvider;
 use Qiick\Audit\Resolvers\NullOrganisationResolver;
 use Qiick\Audit\Resolvers\RequestAttributeActorResolver;
@@ -76,3 +78,17 @@ it('publishes the config under the audit-config tag', function (): void {
     expect(array_map(realpath(...), array_keys($publishedPaths)))->toBe([realpath(dirname(__DIR__, 2).'/config/audit.php')])
         ->and(array_values($publishedPaths))->toBe([config_path('audit.php')]);
 });
+
+it('registers the eraser and the exporter', function (): void {
+    expect(app()->bound(AuditEraser::class))->toBeTrue()
+        ->and(app()->bound(AuditExporter::class))->toBeTrue();
+});
+
+it('refuses a chain block or a chain switch of the wrong type at boot', function (string $key, mixed $value, string $message): void {
+    config([$key => $value]);
+
+    expect(fn () => app()->getProvider(AuditServiceProvider::class)->boot())->toThrow(InvalidArgumentException::class, $message);
+})->with([
+    'block' => ['audit.chain', 'on', 'audit.chain must be an array.'],
+    'switch' => ['audit.chain.schedule', 'true', 'audit.chain.schedule must be true or false.'],
+]);
