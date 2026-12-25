@@ -39,7 +39,7 @@ before upgrading from `0.1.0-beta.2`.
 - PHP `^8.4`. `spatie/laravel-activitylog` v5, which the design and every
   product build on, requires PHP 8.4, so the package cannot support 8.3.
 - PHP `intl` and `mbstring`, and the Composer 2 runtime API.
-- Illuminate console / contracts / database / http / support `^12.0 || ^13.0`
+- Illuminate console / contracts / http / support `^12.0 || ^13.0`, Illuminate database `^12.10 || ^13.0`
   (never `laravel/framework`)
 - `spatie/laravel-activitylog` `^5.1.3`: earlier 5.x releases write `causer_id`
   by name in the logger (`causedByAnonymous()`, the default causer), which
@@ -270,7 +270,9 @@ history with `Activity::inLog('settings')` and `properties->setting->key`.
   (`catch (Throwable $exception) { activity('security')->...->log(...); throw $exception; }`).
 - **Buffered logging** (`activitylog.buffer.enabled`), which writes after the
   response, is refused in production by a boot check: buffered security
-  events are lost when the process dies.
+  events are lost when the process dies. Elsewhere, buffered entries follow
+  the transaction they were logged in: a rollback drops them, and a retry
+  writes them once.
 - **Erasure joins the caller's transaction** as a savepoint on the activity
   model's connection. The erasure event is dispatched after the outermost
   commit of that connection. Rolling back the audit transaction undoes the

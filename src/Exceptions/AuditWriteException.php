@@ -4,8 +4,9 @@ declare(strict_types=1);
 
 namespace Qiick\Audit\Exceptions;
 
+use Illuminate\Database\DeadlockException;
 use Illuminate\Database\DetectsConcurrencyErrors;
-use Illuminate\Database\QueryException;
+use PDOException;
 use RuntimeException;
 use SensitiveParameter;
 
@@ -30,8 +31,13 @@ final class AuditWriteException extends RuntimeException
     private ?array $databaseCodes = null;
 
     /** @internal Laravel's original exception contains the statement and bindings. */
-    public static function fromQueryException(#[SensitiveParameter] QueryException $exception): self
+    public static function fromDatabaseException(#[SensitiveParameter] PDOException $exception): self
     {
+        // Laravel wraps a deadlock in a nested transaction without its codes, but with the full message.
+        if ($exception instanceof DeadlockException && $exception->getPrevious() instanceof PDOException) {
+            $exception = $exception->getPrevious();
+        }
+
         $sqlState = $exception->errorInfo[0] ?? $exception->getCode();
         $driverErrorCode = $exception->errorInfo[1] ?? null;
 
