@@ -5,16 +5,21 @@ release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
 ## From 1.0.0-rc.10 to 1.0.0-rc.11
 
-No migration. Entries with the event `erasure_completed` or `erasure.completed`
+The package has no new migration. Check these points before you upgrade:
+
+- **Laravel 12 needs `illuminate/database` 12.10 or newer.** In an application
+  that is `laravel/framework` 12.10 or newer. Composer refuses rc.11 on an
+  older version. Laravel 13 is unchanged.
+- A product that loads its own table may need a migration that blocks writes:
+  see [Widen `description` in your own table](#widen-description-in-your-own-table).
+- Entries that closed an erasure before rc.11 keep the data they hold until you
+  clean them: see [Clean erasure entries stored before rc.11](#clean-erasure-entries-stored-before-rc11).
+
+Entries with the event `erasure_completed` or `erasure.completed`
 no longer store a causer, IP address, user agent, actor kind, principals,
 credential or request id, whether you write them with `activity()->log()`,
 `Activity::create()` or `save()`. If your product closes an erasure with
 another event name, rename it to one of these two.
-
-Entries that rc.10, or `activity()->log()` in any earlier release, stored for a
-self-service erasure can still hold the person's IP address and user agent.
-Remove `ip` and `user_agent` from them and prove the change with
-`Audit::recordErasure()`.
 
 On a table whose `organisation_id` is NOT NULL, `audit:prune`, a full erasure
 and `Audit::recordErasure()` now write one proof per organisation, in the chain
@@ -22,11 +27,18 @@ of the changed entries. Since rc.8 the prune failed there as soon as it had
 expired context to clear (error 1048 on MySQL and MariaDB). Nothing changes on
 the package's own table, where the column is nullable.
 
-If your product loads its own table (`audit.migrations.load` = false) and
-`audit:check` reports a narrow `description` on MySQL or MariaDB, call the
-package migration from a migration of your own. It keeps the collation,
-nullability and comment of the column. It copies the table: run it in a quiet
-period.
+After a deadlock or a lock wait timeout on the insert of an entry,
+`DB::transaction()` with `attempts` now runs its callback again. Before, the
+whole change failed at once. Keep effects outside the database, such as mail
+and HTTP calls, out of that callback or dispatch them after the commit.
+
+### Widen `description` in your own table
+
+This applies only on MySQL and MariaDB, when your product loads its own table
+(`audit.migrations.load` = false) and `audit:check` reports a narrow
+`description`. Call the package migration from a new migration of your own. It
+keeps the collation, nullability and comment of the column, and leaves a column
+that is already `MEDIUMTEXT` or `LONGTEXT` as it is.
 
 ```php
 public function up(): void
@@ -34,6 +46,59 @@ public function up(): void
     (require base_path('vendor/qiick/laravel-audit/database/migrations/2026_12_23_000000_widen_activity_log_description.php'))->up();
 }
 ```
+
+**It copies the whole table, and every write to `activity_log` waits until the
+copy ends.** Requests and jobs that log an event wait with it. Externa measured
+85 seconds on MySQL with 1.9 million entries. Try it on a copy of your data
+first, and run it in a quiet period.
+
+### Clean erasure entries stored before rc.11
+
+The upgrade does not change stored entries. An entry that rc.10, or
+`activity()->log()` in any earlier release, stored for a self-service erasure
+can still hold the person's IP address and user agent. Run this once, for
+example in a console command, after all servers and workers run rc.11:
+
+```php
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
+use Qiick\Audit\Audit;
+
+DB::table('activity_log')
+    ->whereIn('event', ['erasure_completed', 'erasure.completed'])
+    ->where(fn ($holds) => $holds->whereNull('retain_until')->orWhere('retain_until', '<=', now('UTC')))
+    ->chunkById(500, function (Collection $entries): void {
+        DB::transaction(function () use ($entries): void {
+            $cleanedPublicIds = [];
+
+            foreach ($entries as $entry) {
+                $properties = json_decode($entry->properties ?? '{}', flags: JSON_THROW_ON_ERROR);
+
+                if (! isset($properties->ip) && ! isset($properties->user_agent)) {
+                    continue;
+                }
+
+                unset($properties->ip, $properties->user_agent);
+                DB::table('activity_log')->where('id', $entry->id)->update(['properties' => json_encode($properties, JSON_THROW_ON_ERROR)]);
+                $cleanedPublicIds[] = $entry->public_id;
+            }
+
+            Audit::recordErasure($cleanedPublicIds);
+        });
+    });
+```
+
+- **This cannot be undone.** It also cleans the entries of erasures that an
+  administrator ran. Narrow the query first if you must keep those.
+- Add the event name your product used, if it was another one.
+- It skips entries under a legal hold. Run it again when the hold ends; entries
+  that are already clean are not changed.
+- It leaves the causer, principals, credential and request id. If an entry still
+  names the erased person there, clear those values in the same `update()`, and
+  make sure the `continue` above does not skip that entry.
+- `Audit::recordErasure()` stores the proof of the change. Without it,
+  `audit:verify` reports the entries as tampered with. Run `audit:verify` at the end.
+- Backups made before the cleaning still hold the data.
 
 ## From 1.0.0-rc.9 to 1.0.0-rc.10
 
