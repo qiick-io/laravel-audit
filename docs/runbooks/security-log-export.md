@@ -10,7 +10,7 @@ application cannot change.
 | Part | Runs as | May do | Must not have |
 | --- | --- | --- | --- |
 | Application | its web, queue and scheduler processes | write `activity_log` | any credential of the collector or of the store |
-| Collector | its own account, outside the application's hosts and deployment | read the columns below, append to the store | write access to the database, change or delete access to the store |
+| Collector | its own account, outside the application's hosts and deployment | read the view below, append to the store | write access to the database, change or delete access to the store |
 | Store | a separate account or project | keep what it receives | a delete or overwrite permission for the two above |
 
 A command or a queued job of the application cannot be the collector: whoever
@@ -21,27 +21,44 @@ controls the application would then hold the credential of the store.
 The logs in `audit.security_log_names` (`auth`, `security`, `access` and
 `api-keys` by default), and the erasure proofs, which say which entries an
 erasure or the context expiry changed. When you change that setting, change the
-collector's list too.
+view below too.
 
-Give the collector a database role that reads these columns only. They leave out
-`id`, which is internal, and `personal_salt`, which an erasure must be able to
-destroy. PostgreSQL:
+Give the collector a view with these entries only, and a database role that reads
+the view and nothing else. A grant on the table could limit the columns but not
+the rows, so the role would see every log. PostgreSQL:
 
 ```sql
-CREATE ROLE audit_collector LOGIN PASSWORD '<from your secret store>';
-GRANT SELECT (
+CREATE VIEW security_log_export WITH (security_barrier) AS
+SELECT
     public_id, log_name, description, event, subject_type, subject_id,
-    causer_type, causer_id, actor_principal_public_id, owner_principal_public_id,
-    organisation_id, attribute_changes, properties, schema_version, request_id,
-    content_hash, previous_hash, chain_key, chain_position, is_erasure_record,
-    retain_until, anonymised_at, created_at
-) ON activity_log TO audit_collector;
+    causer_type, causer_id, subject_morph_uuid, causer_morph_uuid,
+    actor_principal_public_id, owner_principal_public_id, api_key_id,
+    api_key_created_by, organisation_id, attribute_changes, properties,
+    schema_version, request_id, trace_id, batch_uuid, content_hash,
+    previous_hash, chain_key, chain_position, previous_created_at,
+    personal_digest, is_erasure_record, retain_until, anonymised_at,
+    created_at, updated_at
+FROM activity_log
+WHERE log_name IN ('auth', 'security', 'access', 'api-keys') OR is_erasure_record;
+
+CREATE ROLE audit_collector LOGIN PASSWORD '<from your secret store>';
+GRANT SELECT ON security_log_export TO audit_collector;
 ```
 
-On MySQL and MariaDB, create the user with `CREATE USER` and `REQUIRE SSL`, and
-grant the same columns to `'audit_collector'@'<collector host>'`. If your product names its own columns in `audit.columns`,
-use those names. The role needs `USAGE` on the schema on PostgreSQL if the table
-is not in `public`.
+The view leaves out three columns of the table: `id`, which is internal,
+`chain_partition`, which the database derives from `chain_key`, and
+`personal_salt`, which an erasure must be able to destroy. Every other column that
+goes into `content_hash` is there.
+
+- **MySQL and MariaDB:** leave out `WITH (security_barrier)`. Create the user with
+  `CREATE USER` and `REQUIRE SSL`, and grant `SELECT` on the view to
+  `'audit_collector'@'<collector host>'`.
+- **Your own column names:** if `audit.columns` names other columns, select those.
+- **PostgreSQL schema:** if the view is not in `public`, the role also needs
+  `USAGE` on its schema.
+- **Later migrations:** PostgreSQL refuses to change the type of a column that a
+  view uses. Drop the view before such a migration, then create it and the grant
+  again. Do the same to add a column that a later release brings.
 
 Copy the values as they are:
 
@@ -56,14 +73,17 @@ Run this every few minutes, over a connection that verifies the server's
 certificate:
 
 ```sql
-SELECT public_id, log_name, description, event, subject_type, subject_id,
-    causer_type, causer_id, actor_principal_public_id, owner_principal_public_id,
-    organisation_id, attribute_changes, properties, schema_version, request_id,
-    content_hash, previous_hash, chain_key, chain_position, is_erasure_record,
-    retain_until, anonymised_at, created_at
-FROM activity_log
+SELECT
+    public_id, log_name, description, event, subject_type, subject_id,
+    causer_type, causer_id, subject_morph_uuid, causer_morph_uuid,
+    actor_principal_public_id, owner_principal_public_id, api_key_id,
+    api_key_created_by, organisation_id, attribute_changes, properties,
+    schema_version, request_id, trace_id, batch_uuid, content_hash,
+    previous_hash, chain_key, chain_position, previous_created_at,
+    personal_digest, is_erasure_record, retain_until, anonymised_at,
+    created_at, updated_at
+FROM security_log_export
 WHERE created_at >= :since
-  AND (log_name IN ('auth', 'security', 'access', 'api-keys') OR is_erasure_record)
 ORDER BY created_at, public_id;
 ```
 
@@ -91,9 +111,8 @@ The copy holds IP addresses, user agents and identifiers of people. An erasure i
 the application does not reach it. Decide before you start how long the store
 keeps the entries and on which legal basis, and record it. The erasure proofs list
 the changed entries in `properties.anonymised_rows`, as pairs of `public_id` and
-digest. If a copy
-has to go too, an administrator of the store removes it. Neither the application
-nor the collector can.
+digest. If a copy has to go too, an administrator of the store removes it. Neither
+the application nor the collector can.
 
 ## Verify
 
@@ -108,7 +127,7 @@ least once a year. Keep the result with its date as evidence.
        ->event('export_check')
        ->withProperties(['check' => 'export-2026-01-15', 'password' => 'not-a-real-one'])
        ->log('Security log export check')
-       ->public_id;
+       ?->public_id;
    ```
 
    After the next run, find that `public_id` in the store. `event`, `created_at`
@@ -118,9 +137,15 @@ least once a year. Keep the result with its date as evidence.
    credential the application has, try to overwrite and to delete that record in
    the store. Both are refused. Look at the record again: it is unchanged.
 3. **The collector cannot change the copy or the source.** Repeat step 2 with the
-   collector's credential. Then, with its database role, run
-   `UPDATE activity_log SET description = 'x' WHERE public_id = '<public_id>'`
-   and `SELECT personal_salt FROM activity_log`. All are refused.
+   collector's credential. Then run these with its database role. All are refused:
+
+   ```sql
+   UPDATE security_log_export SET description = 'x' WHERE public_id = '<public_id>';
+   DELETE FROM security_log_export WHERE public_id = '<public_id>';
+   UPDATE activity_log SET description = 'x' WHERE public_id = '<public_id>';
+   DELETE FROM activity_log WHERE public_id = '<public_id>';
+   SELECT personal_salt FROM activity_log;
+   ```
 4. **An outage is noticed.** Stop the collector until the alert fires. Start it
    again and check that an entry written meanwhile arrives.
 
