@@ -76,7 +76,9 @@ buffers the row. A database write failure raises `AuditWriteException`.
 Its `context()` returns the SQLSTATE (`sql_state`) and native driver code
 (`driver_error_code`), with `null` for unavailable codes. Laravel adds these
 fields to its exception log. The message and exception chain omit SQL,
-bindings and the driver's original message.
+bindings and the driver's original message. After a deadlock or a lock wait
+timeout the message contains `deadlock detected`, so `DB::transaction()` with
+`attempts` runs again as it does for Laravel's own exception.
 
 `Audit::retentionPolicy(?string $logName = null): RetentionPolicyData`
 returns the effective `keepLatest`, `minimumAgeDays`, `maxAgeDays`,
