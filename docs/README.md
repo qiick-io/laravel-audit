@@ -13,6 +13,8 @@ contract and a two-floor retention purge.
 ## How-to guides
 
 - [Security checklist](security-checklist.md) — harden an audit deployment.
+- [Export the security logs to separate storage](runbooks/security-log-export.md)
+  — set up and verify a copy the application cannot change.
 
 ## Reference
 
