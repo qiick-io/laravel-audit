@@ -18,7 +18,8 @@ use Spatie\Activitylog\ActivitylogServiceProvider;
 
 require __DIR__.'/../../vendor/autoload.php';
 
-const BYTES_LEFT = 1024 * 1024;
+/** Enough for Laravel, which reports the error before the purge can release its lock. */
+const BYTES_LEFT = 8 * 1024 * 1024;
 
 $app = Application::create();
 // The handler of an installed application. The one for tests needs more memory than is left.

@@ -129,7 +129,7 @@ it('releases the purge lock when a fatal error ends the process', function (): v
     $process = new Process([PHP_BINARY, '-d', 'display_errors=stderr', dirname(__DIR__).'/Support/prune-until-fatal-error.php', $lockDirectory]);
     $process->run();
 
-    // The lock is held during the statement that fails, so a directory without files proves the release.
+    // The purge holds the lock during the statement that fails.
     expect($process->getExitCode())->toBe(255)
         ->and($process->getOutput().$process->getErrorOutput())->toContain('Allowed memory size')
         ->and(RetentionPurgeService::retentionLock()->get())->toBeTrue();
@@ -143,7 +143,7 @@ it('releases a purge lock held in the transaction of the purge', function (): vo
     });
     config()->set('cache.stores.database', ['driver' => 'database', 'table' => 'cache', 'lock_table' => 'cache_locks', 'connection' => null]);
     config()->set('cache.default', 'database');
-    $memoryLimit = (string) ini_get('memory_limit');
+    $memoryLimit = (string) ini_set('memory_limit', '2G');
     $lock = RetentionPurgeService::retentionLock();
     expect($lock->get())->toBeTrue();
     DB::beginTransaction();
@@ -152,7 +152,8 @@ it('releases a purge lock held in the transaction of the purge', function (): vo
     try {
         RetentionPurgeService::releaseAfterFatalError(DB::connection(), $lock);
 
-        expect(ini_get('memory_limit'))->toBe('-1');
+        expect(ini_get('memory_limit'))->toBe('-1')
+            ->and(DB::table('cache_locks')->count())->toBe(0);
     } finally {
         ini_set('memory_limit', $memoryLimit);
         Schema::dropIfExists('cache_locks');
