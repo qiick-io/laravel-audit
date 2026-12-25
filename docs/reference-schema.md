@@ -148,6 +148,8 @@ other. `Qiick\Audit\Services\ActivityChainService` implements it.
   proof's `organisation_id` and `chain_key` and against the sealed rows the
   proof covers. Global erasure writes to the instance chain, and so does the
   prune when it clears the expired context of rows that `keep_latest` keeps.
+  Where a product declares `organisation_id` NOT NULL, both write one proof
+  per organisation instead, in the chain of that organisation.
   Each digest signs `erased-row:v1`, a
   newline and the canonical fields `public_id` followed by the personal
   fields in the order above, read back from storage after scrubbing. The

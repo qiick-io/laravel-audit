@@ -164,8 +164,8 @@ it('refuses a batch it cannot run safely', function (array $publicIds, int $limi
 })->with([
     'no public id' => [[], 500, 'erased', 'public UUIDs'],
     'an internal id' => [[BATCH_PUBLIC_ID, '42'], 500, 'erased', 'public UUIDs'],
-    'no entries' => [[BATCH_PUBLIC_ID], 0, 'erased', '1 to 1000'],
-    'too many entries' => [[BATCH_PUBLIC_ID], 1001, 'erased', '1 to 1000'],
+    'no entries' => [[BATCH_PUBLIC_ID], 0, 'erased', 'An erasure batch reads 1 to 1000 entries.'],
+    'too many entries' => [[BATCH_PUBLIC_ID], 1001, 'erased', 'An erasure batch reads 1 to 1000 entries.'],
     'a tombstone the patterns match' => [[BATCH_PUBLIC_ID], 500, 'x@example.com', 'must not look like'],
 ]);
 
@@ -174,6 +174,15 @@ it('accepts the smallest and the largest batch', function (int $limit): void {
 
     expect(app(ActivityAnonymiser::class)->anonymiseBatch(batchSubject(), [BATCH_PUBLIC_ID], limit: $limit)->anonymisedRows)->toBe(1);
 })->with([1, 1000]);
+
+it('reads 500 entries when no limit is given', function (): void {
+    foreach (range(1, 501) as $entry) {
+        erasableRow();
+    }
+
+    expect(app(ActivityAnonymiser::class)->anonymiseBatch(batchSubject(), [BATCH_PUBLIC_ID]))
+        ->toMatchObject(['anonymisedRows' => 500, 'hasMoreRows' => true]);
+});
 
 it('tells whether an entry concerns a person', function (array $attributes, array $publicIds, bool $concerns): void {
     $row = DB::table('activity_log')->find(erasableRow($attributes));
