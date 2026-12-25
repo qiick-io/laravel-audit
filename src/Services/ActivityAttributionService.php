@@ -34,6 +34,10 @@ use Qiick\Audit\Models\Activity;
  *   key qiick/laravel-http-basics sets) only when it is a safe token of at
  *   most 128 characters; any other value is left out with a warning.
  *
+ * The entry that says an erasure is complete is the exception: it names no
+ * actor and no request. A person who erases their own account is both, and
+ * nothing scrubs an entry written after their data was erased.
+ *
  * @internal
  */
 final class ActivityAttributionService
@@ -50,6 +54,13 @@ final class ActivityAttributionService
 
     public function attribute(Activity $activity): void
     {
+        // The events the fleet's products give the entry that closes an erasure.
+        if (in_array($activity->event, ['erasure_completed', 'erasure.completed'], true)) {
+            $this->withholdActor($activity);
+
+            return;
+        }
+
         $actor = $this->actorResolver->current();
 
         if ($actor->isCredential() && $actor->causer !== null) {
@@ -67,6 +78,19 @@ final class ActivityAttributionService
         $activity->setAttribute('causer_morph_uuid', Activity::lookupUuid($activity->getAttribute(Activity::idColumn('causer_id'))));
     }
 
+    /** Clears what a caller or Spatie's default causer set, and adds nothing of the request. */
+    private function withholdActor(Activity $activity): void
+    {
+        $activity->causer()->dissociate();
+        $activity->properties = $this->withReservedValues($activity->properties, []);
+        $activity->organisation_id = $this->organisationId($activity);
+        $activity->setAttribute('subject_morph_uuid', Activity::lookupUuid($activity->getAttribute(Activity::idColumn('subject_id'))));
+
+        foreach (['actor_principal_public_id', 'owner_principal_public_id', 'request_id', 'api_key_id', 'api_key_created_by', 'causer_morph_uuid'] as $column) {
+            $activity->setAttribute($column, null);
+        }
+    }
+
     /**
      * @param  Collection<array-key, mixed>|null  $properties
      * @return Collection<array-key, mixed>
@@ -78,9 +102,7 @@ final class ActivityAttributionService
         $userAgent = SecretAttributeFloorService::hasSecretValue($userAgent) ? SecretAttributeFloorService::REDACTED : $userAgent;
         $maxUserAgentLength = $this->configuredUserAgentMaxLength();
 
-        // A reserved key is always removed: merge only the values the server
-        // actually has, after dropping every key the caller supplied.
-        $reservedValues = [
+        return $this->withReservedValues($properties, [
             'ip' => $request?->ip(),
             'user_agent' => $userAgent === null ? null : mb_substr($userAgent, 0, $maxUserAgentLength),
             'actor_kind' => $actor->actorKind,
@@ -88,17 +110,29 @@ final class ActivityAttributionService
             'api_key_prefix' => $actor->apiKeyPrefix,
             'api_key_created_by' => $actor->apiKeyCreatedBy,
             'oauth_client_id' => $actor->oauthClientId,
-            // Reserved for impersonation after 1.0: the package will write it,
-            // so a caller's value is always removed until then.
-            'impersonator_id' => null,
-            ActivityChainService::ERASED_IDS_PROPERTY => null,
-            ActivityChainService::ERASED_ROWS_PROPERTY => null,
-            ActivityChainService::ERASURE_ORGANISATION_PROPERTY => null,
-        ];
+        ]);
+    }
 
+    /**
+     * A reserved key is always removed: merge only the values the server
+     * actually has, after dropping every key the caller supplied.
+     *
+     * @param  Collection<array-key, mixed>|null  $properties
+     * @param  array<string, string|null>  $serverValues
+     * @return Collection<array-key, mixed>
+     */
+    private function withReservedValues(?Collection $properties, array $serverValues): Collection
+    {
         return collect($properties ?? [])
-            ->except(array_keys($reservedValues))
-            ->merge(array_filter($reservedValues, fn (?string $value): bool => $value !== null));
+            ->except([
+                'ip', 'user_agent', 'actor_kind', 'api_key_id', 'api_key_prefix', 'api_key_created_by', 'oauth_client_id',
+                // Reserved for impersonation after 1.0: the package will write it then.
+                'impersonator_id',
+                ActivityChainService::ERASED_IDS_PROPERTY,
+                ActivityChainService::ERASED_ROWS_PROPERTY,
+                ActivityChainService::ERASURE_ORGANISATION_PROPERTY,
+            ])
+            ->merge(array_filter($serverValues, fn (?string $value): bool => $value !== null));
     }
 
     private function organisationId(Activity $activity): ?string

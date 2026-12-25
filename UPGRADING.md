@@ -3,7 +3,42 @@
 This guide covers the pre-release sequence and the transition to the first
 release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
+## From 1.0.0-rc.10 to 1.0.0-rc.11
+
+No migration. Entries with the event `erasure_completed` or `erasure.completed`
+no longer store a causer, IP address, user agent, actor kind, principals,
+credential or request id, whether you write them with `activity()->log()`,
+`Activity::create()` or `save()`. If your product closes an erasure with
+another event name, rename it to one of these two.
+
+Entries that rc.10, or `activity()->log()` in any earlier release, stored for a
+self-service erasure can still hold the person's IP address and user agent.
+Remove `ip` and `user_agent` from them and prove the change with
+`Audit::recordErasure()`.
+
+On a table whose `organisation_id` is NOT NULL, `audit:prune`, a full erasure
+and `Audit::recordErasure()` now write one proof per organisation, in the chain
+of the changed entries. Since rc.8 the prune failed there as soon as it had
+expired context to clear (error 1048 on MySQL and MariaDB). Nothing changes on
+the package's own table, where the column is nullable.
+
+If your product loads its own table (`audit.migrations.load` = false) and
+`audit:check` reports a narrow `description` on MySQL or MariaDB, call the
+package migration from a migration of your own. It keeps the collation,
+nullability and comment of the column. It copies the table: run it in a quiet
+period.
+
+```php
+public function up(): void
+{
+    (require base_path('vendor/qiick/laravel-audit/database/migrations/2026_12_23_000000_widen_activity_log_description.php'))->up();
+}
+```
+
 ## From 1.0.0-rc.9 to 1.0.0-rc.10
+
+If you upgrade from rc.9 directly to rc.11, the paragraph below about
+`ErasureOrchestratorService::close()` no longer applies.
 
 This release has a migration and changes behaviour. Read all of this section.
 
