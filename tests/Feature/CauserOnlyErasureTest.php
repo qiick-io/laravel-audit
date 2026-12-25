@@ -925,3 +925,15 @@ it('matches a top-level creator link when a letter in the key is JSON-escaped', 
         ->and((string) DB::table('activity_log')->where('id', $activityId)->value('properties'))
         ->toContain('someone-else@example.test');
 });
+
+it('erases the address of the person that follows another address', function (string $separator): void {
+    $activityId = seedCausedActivity('project', '7', '42', [], [
+        'attributes' => ['contacts' => 'other@example.org'.$separator.'ada@example.test'],
+    ]);
+
+    eraseAda('42');
+
+    // The second address starts inside the run that ends the first one.
+    expect(erasedActivityJson($activityId, 'attribute_changes'))
+        ->toEqual(['attributes' => ['contacts' => 'other@example.org'.$separator.'erased']]);
+})->with(['hyphen' => ['-'], 'underscore' => ['_'], 'plus' => ['+']]);
