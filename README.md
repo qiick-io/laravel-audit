@@ -200,6 +200,15 @@ every `beforeLogging` callback, so a caller can never forge it:
 
 A caller's value for any of these keys is removed.
 
+An entry with the event `erasure_completed` or `erasure.completed` is the
+exception: it is stored without a causer, IP address, user agent, actor kind,
+principals, credential or request id, however it is written. A person who
+erases their own account would otherwise leave that data behind after the
+erasure. Give the entry that closes an erasure one of these two events, keep
+personal data out of its `properties`, and record who asked for the erasure
+before the erasure runs. Every other entry written during the request still
+carries its attribution, so write none about the person after the audit step.
+
 The causer: when a credential acts, its owner principal replaces any causer
 the caller chose. Otherwise the caller's choice stands: an explicit
 `causedBy($admin)` (an admin stopping an impersonation) or
