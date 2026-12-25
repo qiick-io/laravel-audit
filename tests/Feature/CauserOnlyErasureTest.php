@@ -942,7 +942,8 @@ it('scrubs unreadable properties that hold a long string', function (string $fil
 
     expect($raw)->not->toContain('ada@example.test')
         ->and($raw)->toContain($note)
-        ->and($raw)->toContain('"source":"settings"');
+        // MySQL's JSON type prints a space after the colon.
+        ->and($raw)->toMatch('/"source":\s*"settings"/');
 })->with([
     'plain text' => ['word '],
     'escaped characters' => ['\\n\\"'],
