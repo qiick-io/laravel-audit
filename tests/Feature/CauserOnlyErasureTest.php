@@ -948,3 +948,20 @@ it('scrubs unreadable properties that hold a long string', function (string $fil
     'plain text' => ['word '],
     'escaped characters' => ['\\n\\"'],
 ]);
+
+it('reads a long list element of unreadable properties once', function (): void {
+    $activityId = seedCausedActivity('user', '42', '42', ['ip' => '203.0.113.9'], []);
+
+    // A string that no colon follows is not a key. Without (*SKIP) the pattern
+    // for keys started again at every escaped quote inside it: 80 kB took a second.
+    DB::table('activity_log')->where('id', $activityId)->update([
+        'properties' => '{"\\u0000meta":"x","tags":["'.str_repeat('\\"', 100_000).'"],"contact":"ada@example.test"}',
+    ]);
+
+    $startedAt = hrtime(true);
+
+    eraseAda('42');
+
+    expect((hrtime(true) - $startedAt) / 1_000_000_000)->toBeLessThan(1.0)
+        ->and((string) DB::table('activity_log')->where('id', $activityId)->value('properties'))->not->toContain('ada@example.test');
+});

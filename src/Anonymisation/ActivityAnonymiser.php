@@ -773,7 +773,8 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         $encodedTombstone = json_encode($tombstone, JSON_THROW_ON_ERROR);
 
         $patched = preg_replace_callback(
-            '/('.self::JSON_STRING_PATTERN.')(\s*:\s*)('.self::JSON_STRING_PATTERN.'|true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/',
+            // (*SKIP): a string that no colon follows is not a key, and no match can start inside it.
+            '/('.self::JSON_STRING_PATTERN.')(*SKIP)(\s*:\s*)('.self::JSON_STRING_PATTERN.'|true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/',
             function (array $match) use ($personalKeys, $encodedTombstone, &$isDirty): string {
                 $key = json_decode($match[1]);
 
