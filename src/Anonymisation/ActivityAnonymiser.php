@@ -138,7 +138,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
      * A database failure is thrown as it is, so the caller can retry a
      * deadlock. Its message can contain the person's data: do not log it.
      *
-     * @param  list<string>  $publicIds  the person's user, principal and API key UUIDs
+     * @param  list<string>  $publicIds  the person's user, principal and API key UUIDs, also scrubbed as identifiers
      * @param  int  $afterId  0 for the first batch, then `lastId` of the previous one
      * @param  int  $limit  the entries to read, at most 1,000
      */
@@ -158,6 +158,8 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
 
         self::assertSafeTombstone($subject->tombstone);
         $publicIds = array_map(strtolower(...), $publicIds);
+        // As AuditEraser does: the properties hold the same UUIDs.
+        $subject = new ErasureSubjectData($subject->refs, $subject->tombstone, [...$subject->identifiers, ...$publicIds]);
         $activityModel = Activity::newConfiguredModel();
         $connection = $activityModel->getConnection();
 
@@ -166,7 +168,8 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
             $personalKeys = $this->personalKeys();
             $query = $this->candidateQuery($activityModel, $subject, $publicIds, null);
             // The ids alone decide the cursor, so the size of the entries cannot change it. pluck() alone would still read every selected column.
-            $batchIds = (clone $query)->select('id')->where('id', '>', $afterId)->orderBy('id')->limit($limit)->pluck('id')->all();
+            $batchIds = ActivityPageService::withoutJsonInSort((clone $query)->select('id')->where('id', '>', $afterId))
+                ->orderBy('id')->limit($limit)->pluck('id')->all();
             $anonymisedPublicIds = [];
             $keptIds = [];
 
@@ -237,9 +240,9 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         $subjectIdColumn = Activity::idColumn('subject_id');
         $causerIdColumn = Activity::idColumn('causer_id');
 
-        foreach ($candidateQuery->select('*')->lazyById() as $candidate) {
+        foreach (self::pagedRows($candidateQuery->select('*')) as $candidate) {
             if (self::rowOwnership($candidate, $subject, $publicIds, $subjectIdColumn, $causerIdColumn) !== null) {
-                yield get_object_vars((object) $candidate);
+                yield get_object_vars($candidate);
             }
         }
     }
@@ -335,11 +338,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
      */
     private static function pagedRows(Builder $candidates): Generator
     {
-        foreach (ActivityPageService::idPages($candidates, ['description', 'properties', 'attribute_changes']) as $pageIds) {
-            foreach ((clone $candidates)->whereIn('id', $pageIds)->orderBy('id')->get() as $row) {
-                yield $row;
-            }
-        }
+        return ActivityPageService::rows($candidates, ['description', 'properties', 'attribute_changes'], hasJsonFilter: true);
     }
 
     /**

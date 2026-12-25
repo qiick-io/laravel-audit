@@ -163,8 +163,8 @@ with passwords, are redacted even under ordinary keys. Callers must still
 keep arbitrary secrets out of descriptions and other log inputs.
 
 Audit rows are written once: the model refuses to update or delete a stored
-row, with or without model events (`saveQuietly()`, `deleteQuietly()`,
-`Model::withoutEvents()`), and the package columns are not mass-assignable,
+row, also through `increment()` and `decrement()`, with or without model events
+(`saveQuietly()`, `deleteQuietly()`, `Model::withoutEvents()`), and the package columns are not mass-assignable,
 even inside `Model::unguarded()`. This guards against
 mistakes, not against product code: `Activity::query()->update()` and
 `->delete()` go through the query builder, which the anonymiser and the purge
@@ -334,7 +334,8 @@ binding implements `AuditAnonymiserContract`, which declares `anonymise()`,
 New rows use indexed ownership lookups. Historical rows can require a
 chunked JSON scan within the erasure transaction. A replacement anonymiser
 also triggers a check of held rows in scope. Pages are limited to 1,000 rows
-and 8 MiB; a single larger row is read as a whole. Run large erasures through the
+and 8 MiB; a single larger row is read as a whole. `audit:seal`, `audit:verify`,
+context expiry and the export read in the same pages. Run large erasures through the
 product’s queue. Queue the erasure request’s public ID and resolve the
 identifiers inside the job. For a long history, [erase in batches](#erasing-in-batches).
 
@@ -384,7 +385,7 @@ use Qiick\Audit\Data\MorphReferenceData;
 $subject = new ErasureSubjectData(
     refs: [new MorphReferenceData((new User)->getMorphClass(), $userId), new MorphReferenceData(User::class, $userId)],
     tombstone: Audit::erasureTombstone(),
-    identifiers: [$email, $username, $displayName, $userPublicId, $principalPublicId],
+    identifiers: [$email, $username, $displayName],
 );
 $batch = app(ActivityAnonymiser::class)->anonymiseBatch($subject, [$userPublicId, $principalPublicId, $apiKeyPublicId], $afterId, limit: 500);
 ```
@@ -396,8 +397,8 @@ The package does not drive the batches. Your product does the rest:
 - Keep the earliest `$batch->heldUntil` of the pass. Entries under a legal hold
   were left alone: start again from 0 at that time.
 - Dispatch your own event when the last pass ends. A batch dispatches none.
-- Pass both morph types of the user, as above, and the UUIDs among the
-  identifiers. `AuditEraser` does this for you, a batch does not.
+- Pass both morph types of the user, as above. `AuditEraser` does this for you,
+  a batch does not. The public UUIDs are scrubbed as identifiers in both.
 - Do not log a `QueryException` of a batch: its message can contain the
   person's data. It is thrown as it is, so you can retry a deadlock.
 
@@ -424,7 +425,8 @@ DB::transaction(function () use ($ids, $publicIds): void {
 salts and writes a signed proof of their content. Call it after the change and
 in the same transaction on the audit connection. It throws a `LogicException`,
 which rolls the change back, when there is no transaction or when an entry does
-not exist, is under a legal hold or is itself a proof. It proves whatever the
+not exist, is under a legal hold or is itself a proof. A value that is not a UUID
+is an `InvalidArgumentException`. It proves whatever the
 entries contain at that moment, so call it only for an erasure.
 
 A replacement `AuditAnonymiserContract` needs it in `anonymise()`. In
@@ -578,9 +580,10 @@ types. For custom stores, verify that `lock()` uses the same shared backend
 in every process.
 
 An overlapping live run fails before reading the audit table.
-The purge releases its lock when it finishes or throws. If it is killed
-before cleanup, the lock remains held until its lease expires, 24 hours
-after acquisition.
+The purge releases its lock when it finishes or throws, and when a PHP fatal
+error such as the memory limit ends it. If the process is killed, or runs out of
+memory again while PHP reports that error, the lock remains held until its lease
+expires, 24 hours after acquisition.
 Set `audit.prune.schedule` to `false` when you schedule it yourself. Deletes run
 in chunks on the write connection and recheck the age and hold guards.
 

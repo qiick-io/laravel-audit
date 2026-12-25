@@ -3,6 +3,28 @@
 This guide covers the pre-release sequence and the transition to the first
 release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
+## From 1.0.0-rc.11 to 1.0.0-rc.12
+
+The package has no new migration and no configuration change.
+
+**Repeat the batched erasures of people who had an API key.** With
+`ActivityAnonymiser::anonymiseBatch()` in rc.10 and rc.11, the UUID of the
+person's API key stayed in the `api_key_id` column and property of an entry,
+unless your product passed it among the identifiers too, as `AuditEraser::erase()`
+does. Run the batches again from `$afterId` 0 with the same `$publicIds`: entries
+that still hold a UUID are scrubbed and proved again, the others are left as they
+are. `audit:verify` does not report this. From this release a batch scrubs the
+`$publicIds` itself, so you can remove them from the identifiers.
+
+**After large entries stopped a run.** `audit:seal` continues by itself with the
+next run. If `audit:prune` reported a fatal memory error on the old release and
+now answers "An audit purge is already running", its lock ends 24 hours after
+that run started.
+
+`$activity->increment()` and `decrement()` on a stored entry now throw a
+`LogicException`, and `Audit::recordErasure()` throws an
+`InvalidArgumentException` for a value that is not a UUID.
+
 ## From 1.0.0-rc.10 to 1.0.0-rc.11
 
 The package has no new migration. Check these points before you upgrade:
@@ -140,8 +162,8 @@ request to record. The `sync` queue driver still runs inside the request.
 **Change your export code before taking this release.**
 
 - `AuditExporter::export()` returns `rows` as a `LazyCollection`, not an array.
-  `json_encode()` still writes every row. Iterate it, or call `->all()` where
-  code needs an array and the whole export fits in memory.
+  Iterate it and write one row at a time. `json_encode()` and `->all()` still
+  work, but they hold the whole export in memory: 50,000 entries can exceed 128 MB.
 - `ownedRowsForExport()` on the anonymiser now returns a generator, not an
   array. `array_column()`, `count()`, an `array` type or an index on its result
   fails: iterate it once, or wrap it in `iterator_to_array($rows, false)`. An
