@@ -925,3 +925,25 @@ it('matches a top-level creator link when a letter in the key is JSON-escaped', 
         ->and((string) DB::table('activity_log')->where('id', $activityId)->value('properties'))
         ->toContain('someone-else@example.test');
 });
+
+it('scrubs unreadable properties that hold a long string', function (string $filler): void {
+    $activityId = seedCausedActivity('user', '42', '42', ['ip' => '203.0.113.9'], []);
+    $note = str_repeat($filler, intdiv(60_000, strlen($filler)));
+
+    // The pattern that reads one stored string used to fail on a value of about
+    // 10 kB, and the column then kept every string as it was.
+    DB::table('activity_log')->where('id', $activityId)->update([
+        'properties' => '{"\\u0000meta":"x","note":"'.$note.' ada@example.test wrote","contact":"ada@example.test","source":"settings"}',
+    ]);
+
+    eraseAda('42');
+
+    $raw = (string) DB::table('activity_log')->where('id', $activityId)->value('properties');
+
+    expect($raw)->not->toContain('ada@example.test')
+        ->and($raw)->toContain($note)
+        ->and($raw)->toContain('"source":"settings"');
+})->with([
+    'plain text' => ['word '],
+    'escaped characters' => ['\\n\\"'],
+]);
