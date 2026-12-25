@@ -34,12 +34,10 @@ final class AuditWriteException extends RuntimeException
     public static function fromDatabaseException(#[SensitiveParameter] PDOException $exception): self
     {
         // Laravel wraps a deadlock in a nested transaction without its codes, but with the full message.
-        if ($exception instanceof DeadlockException && $exception->getPrevious() instanceof PDOException) {
-            $exception = $exception->getPrevious();
-        }
-
-        $sqlState = $exception->errorInfo[0] ?? $exception->getCode();
-        $driverErrorCode = $exception->errorInfo[1] ?? null;
+        $cause = $exception instanceof DeadlockException ? $exception->getPrevious() : $exception;
+        $errorInfo = $cause instanceof PDOException ? $cause->errorInfo : null;
+        $sqlState = $errorInfo[0] ?? $cause?->getCode();
+        $driverErrorCode = $errorInfo[1] ?? null;
 
         $failure = new self(self::MESSAGE);
 

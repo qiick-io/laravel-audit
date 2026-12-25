@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\DeadlockException;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\DB;
@@ -78,6 +79,20 @@ it('keeps SQL and bindings out of the exception of a flush inside a transaction'
     }
 })->with('retryable errors');
 
+it('keeps the database codes of a deadlock that Laravel wrapped, and of an error it did not', function (PDOException $exception, array $expectedContext): void {
+    expect(AuditWriteException::fromDatabaseException($exception)->context())->toBe($expectedContext);
+})->with(function (): array {
+    $driverError = new PDOException('driver');
+    $driverError->errorInfo = ['40001', 1213, 'private detail'];
+    $codes = ['sql_state' => '40001', 'driver_error_code' => 1213];
+
+    return [
+        'wrapped' => [new DeadlockException('driver', 0, new QueryException('testing', 'insert', [], $driverError)), $codes],
+        'not wrapped' => [$driverError, $codes],
+        'without a cause' => [new DeadlockException('driver'), ['sql_state' => null, 'driver_error_code' => null]],
+    ];
+});
+
 it('drops the entries of a transaction that rolls back, and only those', function (): void {
     activity()->log('before');
 
@@ -114,6 +129,19 @@ it('writes an earlier entry again when the transaction that flushed it rolls bac
     flushBuffer();
     expect(storedDescriptions())->toBe(['before']);
 })->with(['one transaction' => false, 'nested transactions' => true]);
+
+it('writes entries in the order they were logged after a flush rolled back', function (): void {
+    activity()->log('first');
+    activity()->log('second');
+    DB::beginTransaction();
+    flushBuffer();
+    activity()->log('rolled back');
+    DB::rollBack();
+    activity()->log('third');
+    flushBuffer();
+
+    expect(storedDescriptions())->toBe(['first', 'second', 'third']);
+});
 
 it('writes nothing twice from a flush in a callback after the commit', function (): void {
     DB::transaction(function (): void {

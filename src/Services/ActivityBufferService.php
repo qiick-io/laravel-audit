@@ -23,9 +23,9 @@ use Spatie\Activitylog\Support\ActivityBuffer;
  */
 final class ActivityBufferService extends ActivityBuffer
 {
-    private int $lastKey = 0;
+    private ?int $lastKey = null;
 
-    /** @var array<int, true> */
+    /** @var array<int, int> */
     private array $rolledBackKeys = [];
 
     public function add(Model $activity): void
@@ -36,17 +36,13 @@ final class ActivityBufferService extends ActivityBuffer
         // A rolled-back flush may put the entry back before or after this runs.
         $this->onRollback(function () use ($key): void {
             unset($this->pending[$key]);
-            $this->rolledBackKeys[$key] = true;
+            $this->rolledBackKeys[$key] = $key;
         });
     }
 
     public function flush(): void
     {
         $entries = $this->pending;
-
-        if ($entries === []) {
-            return;
-        }
 
         try {
             parent::flush();
@@ -55,8 +51,8 @@ final class ActivityBufferService extends ActivityBuffer
         }
 
         $this->onRollback(function () use ($entries): void {
-            $this->pending += array_diff_key($entries, $this->rolledBackKeys);
-            ksort($this->pending);
+            // What outlives the rollback was logged before the transaction, so before anything that waits now.
+            $this->pending = array_diff_key($entries, $this->rolledBackKeys) + $this->pending;
         });
     }
 
