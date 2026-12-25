@@ -11,6 +11,7 @@ use Qiick\Audit\Anonymisation\ActivityAnonymiser;
 use Qiick\Audit\Audit;
 use Qiick\Audit\Data\ErasureSubjectData;
 use Qiick\Audit\Data\MorphReferenceData;
+use Qiick\Audit\Services\ActivityChainService;
 
 /*
  * A product may declare activity_log.organisation_id NOT NULL. A proof of
@@ -70,4 +71,16 @@ it('keeps one proof in the instance chain where the column is nullable', functio
 
     expect(DB::table('activity_log')->where('is_erasure_record', true)->sole())->organisation_id->toBeNull()->chain_key->toBeNull();
     $this->artisan('audit:verify')->assertSuccessful();
+});
+
+it('keeps the organisation a scoped erasure asks for on a NOT NULL column', function (): void {
+    Schema::table('activity_log', fn (Blueprint $table) => $table->uuid('organisation_id')->nullable(false)->change());
+    sealedOrganisationEntries();
+    $foreignId = DB::table('activity_log')->where('organisation_id', PROOF_ORGANISATIONS[1])->value('public_id');
+
+    ActivityChainService::recordErasure(DB::connection(), 'activity_log', config(), [$foreignId], PROOF_ORGANISATIONS[0]);
+
+    // audit:verify then reports the entry outside the scope, instead of a proof that hides it.
+    expect(DB::table('activity_log')->where('is_erasure_record', true)->sole()->organisation_id)->toBe(PROOF_ORGANISATIONS[0]);
+    $this->artisan('audit:verify')->assertFailed();
 });

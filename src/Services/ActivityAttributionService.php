@@ -45,17 +45,6 @@ final class ActivityAttributionService
     /** The request_id column is string(128); longer or unsafe tokens are dropped. */
     private const int MAX_REQUEST_ID_LENGTH = 128;
 
-    /** Property keys only the server writes. `impersonator_id` is reserved for impersonation after 1.0. */
-    private const array RESERVED_KEYS = [
-        'ip', 'user_agent', 'actor_kind', 'api_key_id', 'api_key_prefix', 'api_key_created_by', 'oauth_client_id', 'impersonator_id',
-        ActivityChainService::ERASED_IDS_PROPERTY,
-        ActivityChainService::ERASED_ROWS_PROPERTY,
-        ActivityChainService::ERASURE_ORGANISATION_PROPERTY,
-    ];
-
-    /** The events the fleet's products give the entry that closes an erasure. */
-    private const array ERASURE_COMPLETED_EVENTS = ['erasure_completed', 'erasure.completed'];
-
     public function __construct(
         private readonly Container $container,
         private readonly ConfigRepository $config,
@@ -65,7 +54,8 @@ final class ActivityAttributionService
 
     public function attribute(Activity $activity): void
     {
-        if (in_array($activity->event, self::ERASURE_COMPLETED_EVENTS, true)) {
+        // The events the fleet's products give the entry that closes an erasure.
+        if (in_array($activity->event, ['erasure_completed', 'erasure.completed'], true)) {
             $this->withholdActor($activity);
 
             return;
@@ -134,7 +124,14 @@ final class ActivityAttributionService
     private function withReservedValues(?Collection $properties, array $serverValues): Collection
     {
         return collect($properties ?? [])
-            ->except(self::RESERVED_KEYS)
+            ->except([
+                'ip', 'user_agent', 'actor_kind', 'api_key_id', 'api_key_prefix', 'api_key_created_by', 'oauth_client_id',
+                // Reserved for impersonation after 1.0: the package will write it then.
+                'impersonator_id',
+                ActivityChainService::ERASED_IDS_PROPERTY,
+                ActivityChainService::ERASED_ROWS_PROPERTY,
+                ActivityChainService::ERASURE_ORGANISATION_PROPERTY,
+            ])
             ->merge(array_filter($serverValues, fn (?string $value): bool => $value !== null));
     }
 

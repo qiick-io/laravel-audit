@@ -435,19 +435,19 @@ final class ActivityChainService
             && ! array_column($activityModel->getConnection()->getSchemaBuilder()->getColumns($table), 'nullable', 'name')['organisation_id'];
 
         foreach (array_chunk($publicIds, self::ERASED_ROWS_PER_RECORD) as $chunk) {
-            if (! $isOwnOrganisationRequired) {
+            if ($isOwnOrganisationRequired) {
+                $rows = $connection->table($table)->useWritePdo()->whereIn('public_id', $chunk)->get(['public_id', 'organisation_id']);
+
+                foreach ($rows->groupBy('organisation_id') as $ownRows) {
+                    /** @var string $ownOrganisationId a NOT NULL uuid column here */
+                    $ownOrganisationId = $ownRows->value('organisation_id');
+                    /** @var list<string> $ownPublicIds public_id is a non-null uuid column */
+                    $ownPublicIds = $ownRows->pluck('public_id')->all();
+
+                    yield [$ownOrganisationId, $ownPublicIds];
+                }
+            } else {
                 yield [$organisationId, $chunk];
-
-                continue;
-            }
-
-            $rows = $connection->table($table)->useWritePdo()->whereIn('public_id', $chunk)->get(['public_id', 'organisation_id']);
-
-            foreach ($rows->groupBy('organisation_id') as $ownOrganisationId => $ownRows) {
-                /** @var list<string> $ownPublicIds public_id is a non-null uuid column */
-                $ownPublicIds = $ownRows->pluck('public_id')->all();
-
-                yield [(string) $ownOrganisationId, $ownPublicIds];
             }
         }
     }

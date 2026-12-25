@@ -370,7 +370,13 @@ it('checks the description type only on MySQL and MariaDB', function (string $dr
 
     $problem = "The activity_log table stores description in {$type}, narrower than the MEDIUMTEXT the package writes on MySQL and MariaDB.";
 
-    expect(in_array($problem, Audit::readiness()->problems, true))->toBe(! $isReady);
+    $readiness = Audit::readiness();
+    $advice = array_values(array_filter($readiness->problems, fn (string $line): bool => str_contains($line, '2026_12_23_000000_widen_activity_log_description.php')));
+
+    expect(in_array($problem, $readiness->problems, true))->toBe(! $isReady)
+        ->and($advice)->toHaveCount($isReady ? 0 : 1)
+        ->and(array_filter($readiness->codes, fn (AuditReadinessProblemEnum $code): bool => $code === AuditReadinessProblemEnum::SchemaFixHint))->toHaveCount($isReady ? 0 : 1)
+        ->and($readiness->codes)->toHaveCount(count($readiness->problems));
 })->with([
     ['mysql', 'text', false], ['mariadb', 'text', false], ['mysql', 'mediumtext', true],
     ['mysql', 'longtext', true], ['sqlite', 'text', true],

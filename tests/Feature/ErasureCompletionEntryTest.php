@@ -9,8 +9,10 @@ use Illuminate\Support\Facades\Route;
 use Qiick\Audit\AuditContext;
 use Qiick\Audit\Data\AuditActorData;
 use Qiick\Audit\Models\Activity;
+use Qiick\Audit\Services\ActivityChainService;
 use Qiick\Audit\Tests\Support\CreatesKeyedRecordTables;
 use Qiick\Audit\Tests\Support\Models\AuthenticatableRecord;
+use Qiick\Audit\Tests\Support\Models\UuidKeyedRecord;
 use Spatie\Activitylog\Support\ActivityBuffer;
 
 /*
@@ -82,3 +84,38 @@ it('still attributes every other entry of the same request', function (Closure $
         ->toEqual(['case' => 7, 'ip' => '203.0.113.50', 'user_agent' => 'PersonalBrowser/1.0', 'actor_kind' => 'web_session'])
         ->and($row->request_id)->toBe('request-of-the-person');
 })->with('entry writers');
+
+it('removes the actor and request a caller set on the entry that closes an erasure', function (): void {
+    $organisationId = '0193a3b0-7c1d-7000-8000-00000000000c';
+    $subject = AuthenticatableRecord::query()->create(['name' => 'case']);
+    $reservedKeys = [
+        'ip', 'user_agent', 'actor_kind', 'api_key_id', 'api_key_prefix', 'api_key_created_by', 'oauth_client_id', 'impersonator_id',
+        ActivityChainService::ERASED_IDS_PROPERTY, ActivityChainService::ERASED_ROWS_PROPERTY, ActivityChainService::ERASURE_ORGANISATION_PROPERTY,
+    ];
+    $columns = ['actor_principal_public_id', 'owner_principal_public_id', 'request_id', 'api_key_id', 'api_key_created_by', 'causer_morph_uuid'];
+
+    activity()->event('erasure_completed')->performedOn($subject)
+        ->withProperties(['case' => 7, ...array_fill_keys($reservedKeys, ERASURE_KEY_UUID)])
+        ->tap(function (Activity $activity) use ($columns, $organisationId): void {
+            $activity->organisation_id = strtoupper($organisationId);
+
+            foreach ($columns as $column) {
+                $activity->setAttribute($column, ERASURE_KEY_UUID);
+            }
+        })->log('User erased');
+
+    $row = DB::table('activity_log')->first();
+    expect(json_decode((string) $row->properties, true, flags: JSON_THROW_ON_ERROR))->toBe(['case' => 7])
+        ->and($row->organisation_id)->toBe($organisationId)
+        ->and($row->subject_id)->toBe((string) $subject->getKey());
+
+    foreach ($columns as $column) {
+        expect($row->{$column})->toBeNull();
+    }
+});
+
+it('keeps the UUID of the subject of the entry that closes an erasure in its lookup column', function (): void {
+    activity()->event('erasure_completed')->performedOn((new UuidKeyedRecord)->forceFill(['id' => ERASURE_KEY_UUID]))->log('User erased');
+
+    expect(DB::table('activity_log')->value('subject_morph_uuid'))->toBe(ERASURE_KEY_UUID);
+});
