@@ -161,7 +161,7 @@ final class ActivityChainService
         $progress = ['sealed' => 0, 'skipped' => 0, 'after_id' => null];
         $head = self::positionedChain($connection->table($table), $chainKey)
             ->whereNotNull('chain_position')->orderByDesc('chain_position')->lockForUpdate()
-            ->first();
+            ->first(['content_hash', 'previous_hash', ...self::contentColumns()]);
 
         if ($head !== null && ! $hashes->verifies(self::text($head->content_hash), self::contentPayload($head))) {
             return null;
@@ -187,11 +187,10 @@ final class ActivityChainService
             $ids[] = self::text($candidate->id);
         }
 
-        $rows = $connection->table($table)->whereIn('id', $ids)->whereNull('content_hash')->whereNull('chain_position')
-            ->orderBy('id')->lockForUpdate()->get()->all();
+        $rows = $connection->table($table)->whereIn('id', $ids)->whereNull('content_hash')->whereNull('chain_position')->lockForUpdate();
 
         // Another seal got there first: this chain waits for the next run.
-        if (count($rows) !== count($ids)) {
+        if (count((clone $rows)->orderBy('id')->pluck('id')->all()) !== count($ids)) {
             return $progress;
         }
 
@@ -200,9 +199,9 @@ final class ActivityChainService
         $chainPosition = (int) self::text($head?->chain_position);
 
         // Advance over skipped rows for this run without modifying the evidence.
-        $progress['after_id'] = count($rows) === self::CHUNK_SIZE ? self::text(end($ids)) : null;
+        $progress['after_id'] = count($ids) === self::CHUNK_SIZE ? self::text(end($ids)) : null;
 
-        foreach ($rows as $row) {
+        foreach (ActivityPageService::rows($rows, self::personalColumns()) as $row) {
             if ($row->is_erasure_record && ! self::hasAuthenticatedErasureProof($row, $hashes)) {
                 $progress['skipped']++;
 
@@ -281,7 +280,7 @@ final class ActivityChainService
 
             $positionedChain = self::positionedChain($connection->table($table)->useWritePdo(), $chainKey);
 
-            foreach ((clone $positionedChain)->whereNotNull('chain_position')->lazyById(self::CHUNK_SIZE, 'chain_position') as $row) {
+            foreach (ActivityPageService::rows((clone $positionedChain)->whereNotNull('chain_position'), self::personalColumns(), 'chain_position') as $row) {
                 $break = self::rowBreak($row, $previous, $pruneFloor, $erasedRowDigests, $hashes, $report['gaps']);
 
                 if ($break !== null) {
@@ -382,13 +381,10 @@ final class ActivityChainService
             foreach (self::proofBatches($connection, $activityModel, $anonymisedPublicIds, $organisationId) as [$organisationId, $publicIds]) {
                 $erasedRows = [];
 
-                foreach (ActivityPageService::idPages($connection->table($table)->useWritePdo()->whereIn('public_id', $publicIds), self::personalColumns()) as $pageIds) {
-                    $rows = $connection->table($table)->useWritePdo()->whereIn('id', $pageIds)->orderBy('id')
-                        ->get(['public_id', ...self::personalColumns()]);
+                $rows = $connection->table($table)->useWritePdo()->whereIn('public_id', $publicIds)->select(['id', 'public_id', ...self::personalColumns()]);
 
-                    foreach ($rows as $row) {
-                        $erasedRows[] = [self::text($row->public_id), $hashes->hash(self::erasedRowPayload($row))];
-                    }
+                foreach (ActivityPageService::rows($rows, self::personalColumns()) as $row) {
+                    $erasedRows[] = [self::text($row->public_id), $hashes->hash(self::erasedRowPayload($row))];
                 }
 
                 $properties = [self::ERASED_ROWS_PROPERTY => $erasedRows];
@@ -462,7 +458,7 @@ final class ActivityChainService
     private function erasedRowDigests(ConnectionInterface $connection, string $table, ActivityHashService $hashes, array &$breaks): array
     {
         $erasedRowDigests = [];
-        $records = $connection->table($table)->useWritePdo()->where('is_erasure_record', true)->lazyById(self::CHUNK_SIZE);
+        $records = ActivityPageService::rows($connection->table($table)->useWritePdo()->where('is_erasure_record', true), self::personalColumns());
 
         foreach ($records as $record) {
             $chainName = self::text($record->chain_key ?? 'instance');
@@ -522,10 +518,15 @@ final class ActivityChainService
         return $digests;
     }
 
-    /** Bind the post-scrub digest to the row UUID under its own domain. */
-    private static function erasedRowPayload(stdClass $row): string
+    /**
+     * Bind the post-scrub digest to the row UUID under its own domain.
+     *
+     * @return Generator<string>
+     */
+    private static function erasedRowPayload(stdClass $row): Generator
     {
-        return "erased-row:v1\n".self::payload($row, ['public_id', ...self::personalColumns()]);
+        yield "erased-row:v1\n";
+        yield from self::payload($row, ['public_id', ...self::personalColumns()]);
     }
 
     private static function hasAuthenticatedErasureProof(stdClass $record, ActivityHashService $hashes): bool
@@ -551,12 +552,15 @@ final class ActivityChainService
         return $query->where('chain_partition', $chainKey ?? '');
     }
 
-    private static function contentPayload(stdClass $row): string
+    /** @return Generator<string> */
+    private static function contentPayload(stdClass $row): Generator
     {
-        return ($row->previous_hash === null ? '' : self::text($row->previous_hash))."\n".self::payload($row, self::contentColumns());
+        yield self::text($row->previous_hash)."\n";
+        yield from self::payload($row, self::contentColumns());
     }
 
-    private static function personalPayload(stdClass $row): string
+    /** @return Generator<string> */
+    private static function personalPayload(stdClass $row): Generator
     {
         if ($row->is_erasure_record) {
             // Bind the proof to both its UUID and the database id that orders it against earlier proofs.
@@ -564,27 +568,28 @@ final class ActivityChainService
             $canonicalRecord = clone $row;
             $canonicalRecord->properties = json_encode(json_decode(self::text($row->properties)), JSON_THROW_ON_ERROR);
 
-            return sprintf(
-                "erasure-record:v1\n%s\n%s\n%s",
-                self::text($row->public_id),
-                self::text($row->personal_salt),
-                self::payload($canonicalRecord, ['id', ...self::personalColumns()]),
-            );
+            yield sprintf("erasure-record:v1\n%s\n%s\n", self::text($row->public_id), self::text($row->personal_salt));
+            yield from self::payload($canonicalRecord, ['id', ...self::personalColumns()]);
+
+            return;
         }
 
-        return self::text($row->personal_salt)."\n".self::payload($row, self::personalColumns());
+        yield self::text($row->personal_salt)."\n";
+        yield from self::payload($row, self::personalColumns());
     }
 
     /**
      * `name=N` for null, `name=S<bytes>:<value>` otherwise, one per line in a
      * fixed order. Dates are normalised to UTC seconds and numbers to their
-     * decimal text, so every engine yields the same payload.
+     * decimal text, so every engine yields the same payload. A value is a part
+     * of its own, because an entry of many megabytes must not be copied.
      *
      * @param  list<string>  $columns
+     * @return Generator<string>
      */
-    private static function payload(stdClass $row, array $columns): string
+    private static function payload(stdClass $row, array $columns): Generator
     {
-        $lines = [];
+        $separator = '';
 
         foreach ($columns as $column) {
             $value = $row->{$column} ?? null;
@@ -597,10 +602,10 @@ final class ActivityChainService
                 };
             }
 
-            $lines[] = $column.'='.($value === null ? 'N' : 'S'.strlen($value).':'.$value);
+            yield $separator.$column.'='.($value === null ? 'N' : 'S'.strlen($value).':');
+            yield $value ?? '';
+            $separator = "\n";
         }
-
-        return implode("\n", $lines);
     }
 
     private static function utc(mixed $value): Carbon

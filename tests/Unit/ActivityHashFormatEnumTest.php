@@ -112,3 +112,20 @@ it('accepts only unkeyed hashes and ignores absent credentials in explicit unkey
     expect($hashes->hash(CANONICAL_PAYLOAD))->toBe('sha256:v1:'.hash('sha256', CANONICAL_PAYLOAD))
         ->and($hashes->storedHashPatterns())->toBe(['sha256:v1:'.str_repeat('_', 64)]);
 });
+
+it('hashes a payload in parts like the whole payload', function (?string $key, ActivityHashFormatEnum $format): void {
+    $parts = (function (): Generator {
+        yield from str_split(CANONICAL_PAYLOAD, 7);
+    })();
+
+    expect($format->hash($parts, $key, $key))->toBe($format->hash(CANONICAL_PAYLOAD, $key, $key));
+})->with([[null, ActivityHashFormatEnum::Sha256V1], ['test-key', ActivityHashFormatEnum::HmacSha256V1]]);
+
+it('does not copy a large part to hash it', function (): void {
+    $part = str_repeat('x', 8 * 1024 * 1024);
+    memory_reset_peak_usage();
+    $memoryBefore = memory_get_usage();
+    ActivityHashFormatEnum::Sha256V1->hash([$part, $part]);
+
+    expect(memory_get_peak_usage() - $memoryBefore)->toBeLessThan(1024 * 1024);
+});

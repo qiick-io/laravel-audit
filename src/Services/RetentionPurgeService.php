@@ -302,17 +302,38 @@ final readonly class RetentionPurgeService
             throw new LockTimeoutException('An audit purge is already running. Retry after it completes.');
         }
 
+        $heldLocks = [$lock];
+        // A fatal error, such as reaching the memory limit, skips catch and finally, and the lease lasts a day.
+        register_shutdown_function(static function () use ($connection, &$heldLocks): void {
+            foreach ($heldLocks as $heldLock) {
+                self::releaseAfterFatalError($connection, $heldLock);
+            }
+        });
+
         try {
             $result = $purge();
         } catch (Throwable $purgeFailure) {
             RetentionStatementLimitService::withoutMasking(static fn () => $lock->release());
 
             throw $purgeFailure;
+        } finally {
+            $heldLocks = [];
         }
 
         $lock->release();
 
         return $result;
+    }
+
+    /** Frees the lock while PHP shuts down. The cache can share the connection the purge was using. */
+    public static function releaseAfterFatalError(Connection $connection, Lock $lock): void
+    {
+        // Nothing the purge held in memory is freed yet.
+        ini_set('memory_limit', '-1');
+
+        // An open transaction would take the release back with it.
+        RetentionStatementLimitService::withoutMasking(static fn () => $connection->rollBack(toLevel: 0));
+        RetentionStatementLimitService::withoutMasking(static fn () => $lock->release());
     }
 
     private function hasCapForScope(?string $onlyLogName): bool
@@ -658,16 +679,24 @@ final readonly class RetentionPurgeService
         }
 
         while ($share > 0) {
-            $entries = (clone $remaining)->orderBy('created_at')->orderBy('id')
+            $entries = ActivityPageService::withoutJsonInSort((clone $remaining)->select(['id', 'created_at']))->orderBy('created_at')->orderBy('id')
                 // At most what one proof covers, so each batch writes exactly one.
-                ->limit(min($this->chunkSize, $share, ActivityChainService::ERASED_ROWS_PER_RECORD))->get(['id', 'created_at', 'properties'])->all();
+                ->limit(min($this->chunkSize, $share, ActivityChainService::ERASED_ROWS_PER_RECORD))->get()->all();
 
             if ($entries === []) {
                 break;
             }
 
-            /** @var list<int|string> $ids */
-            $ids = array_column(array_filter($entries, $action->hasContext(...)), 'id');
+            /** @var list<int|string> $entryIds */
+            $entryIds = array_column($entries, 'id');
+            $ids = [];
+
+            foreach ($action->entriesWithContext($expired, $entryIds) as $entry) {
+                /** @var int|string $id */
+                $id = $entry->id;
+                $ids[] = $id;
+            }
+
             $cleared = $isDryRun || $ids === [] ? count($ids) : $action->execute($expired, $ids);
             $limits->enforceDeadline();
             $previewedProofs += $isDryRun && $ids !== [] ? 1 : 0;

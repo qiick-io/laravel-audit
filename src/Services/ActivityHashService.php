@@ -102,7 +102,8 @@ final readonly class ActivityHashService
         return $usesAppKey ? hash_hkdf('sha256', $key, self::KEY_BYTES, self::APP_KEY_CONTEXT) : $key;
     }
 
-    public function hash(string $canonicalPayload): string
+    /** @param string|iterable<string> $canonicalPayload */
+    public function hash(string|iterable $canonicalPayload): string
     {
         $currentKeyId = array_key_first($this->keysById);
 
@@ -113,7 +114,8 @@ final readonly class ActivityHashService
         return ActivityHashFormatEnum::HmacSha256V1->hash($canonicalPayload, $this->keysById[$currentKeyId], $currentKeyId);
     }
 
-    public function verifies(string $storedHash, string $canonicalPayload): bool
+    /** @param string|iterable<string> $canonicalPayload */
+    public function verifies(string $storedHash, string|iterable $canonicalPayload): bool
     {
         if ($this->keysById === []) {
             return hash_equals(ActivityHashFormatEnum::Sha256V1->hash($canonicalPayload), $storedHash);

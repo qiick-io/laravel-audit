@@ -104,13 +104,15 @@ entries under a legal hold, erasure proofs or entries within the security minimu
 `Audit::recordErasure(array $publicIds): void` proves in the audit chain that the
 product removed personal data from these entries. It runs in the caller's
 transaction, sets `anonymised_at`, deletes the personal salts and refuses entries
-that are missing, under a legal hold or proofs themselves.
+that are missing, under a legal hold or proofs themselves (`LogicException`), and
+values that are not UUIDs (`InvalidArgumentException`).
 
 `Audit::erasureTombstone(): string` returns the validated `audit.erasure_tombstone`.
 
 `ActivityAnonymiser::anonymiseBatch(ErasureSubjectData $subject, array $publicIds, int $afterId = 0, int $limit = 500): ErasureBatchData`
 erases at most `$limit` (1 to 1,000) entries in ascending id order and records
-their proof in the same transaction. `lastId`, `anonymisedRows`, `heldUntil` and
+their proof in the same transaction. The public ids are also scrubbed as
+identifiers. `lastId`, `anonymisedRows`, `heldUntil` and
 `hasMoreRows` tell the product how to continue. It dispatches no event.
 
 `ActivityAnonymiser::concernsPerson(stdClass $row, ErasureSubjectData $subject, array $publicIds): bool`

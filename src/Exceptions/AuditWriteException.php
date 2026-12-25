@@ -6,6 +6,7 @@ namespace Qiick\Audit\Exceptions;
 
 use Illuminate\Database\DeadlockException;
 use Illuminate\Database\DetectsConcurrencyErrors;
+use Illuminate\Database\QueryException;
 use PDOException;
 use RuntimeException;
 use SensitiveParameter;
@@ -41,7 +42,10 @@ final class AuditWriteException extends RuntimeException
 
         $failure = new self(self::MESSAGE);
 
-        if ($failure->causedByConcurrencyError($exception)) {
+        // Laravel's own message holds the stored values, and one of them can say "deadlock detected".
+        $driverException = $cause instanceof QueryException ? $cause->getPrevious() : $cause;
+
+        if ($driverException !== null && $failure->causedByConcurrencyError($driverException)) {
             $failure = new self(self::RETRYABLE_MESSAGE);
         }
 
