@@ -791,7 +791,8 @@ trusted. The application's database credentials are trusted with the table.
 - **Completeness of audit evidence.** Independent checkpoints or an external
   log store can establish that a database writer did not delete the tail or
   the entire chain. Products that need protected security logs (ASVS 5.0
-  V16.4) export `audit.security_log_names` to separate storage (#24).
+  V16.4) export `audit.security_log_names` to separate storage: see the
+  [export runbook](./docs/runbooks/security-log-export.md).
 - Free text the anonymiser cannot recognise, rows written after an erasure
   run, application logs, queues, replicas and backups ("Erasure perimeter").
 - Authorization of who may read the log, and escaping when it is rendered.
@@ -818,6 +819,7 @@ This package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) 
 
 - [Dependency register](./docs/dependencies.md)
 - [Security checklist](./docs/security-checklist.md)
+- [Export the security logs to separate storage](./docs/runbooks/security-log-export.md)
 
 ## Security
 
