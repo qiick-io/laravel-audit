@@ -282,6 +282,8 @@ history with `Activity::inLog('settings')` and `properties->setting->key`.
   events are lost when the process dies. Elsewhere, buffered entries follow
   the transaction they were logged in: a rollback drops them, and a retry
   writes them once.
+  An entry the database refuses stays in the buffer, so every later flush of
+  that process fails with the same `AuditWriteException` until it ends.
 - **Erasure joins the caller's transaction** as a savepoint on the activity
   model's connection. The erasure event is dispatched after the outermost
   commit of that connection. Rolling back the audit transaction undoes the
