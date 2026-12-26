@@ -46,7 +46,7 @@ beforeEach(function (): void {
     CreatesKeyedRecordTables::create();
 });
 
-function chainRow(?string $organisationId, string $description = 'Ada Lovelace signed in', int $minutesAgo = 10, array $attributes = []): int
+function chainRow(?string $organisationId, string $description = 'ada@example.test signed in', int $minutesAgo = 10, array $attributes = []): int
 {
     return (int) DB::table('activity_log')->insertGetId([
         'public_id' => (string) Str::uuid7(),
@@ -700,7 +700,7 @@ it('rolls back a product anonymiser that changes a row under legal hold', functi
 
     expect(fn () => app(AuditEraser::class)->erase('420000', (string) Str::uuid(), AuditEraser::ANONYMISE))
         ->toThrow(LogicException::class, 'The audit anonymiser changed or deleted a row under legal hold: the erasure was rolled back.')
-        ->and(DB::table('activity_log')->whereIn('id', [$held, $free])->pluck('description')->unique()->all())->toBe(['Ada Lovelace signed in']);
+        ->and(DB::table('activity_log')->whereIn('id', [$held, $free])->pluck('description')->unique()->all())->toBe(['ada@example.test signed in']);
 });
 
 it('deletes the salt and records the erasure of rows a product anonymiser scrubbed', function (): void {

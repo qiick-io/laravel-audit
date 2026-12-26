@@ -8,6 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.13] - 2026-12-27
+
+### Security
+
+- **Audit erasure.** Free-text search keys are limited to verified email addresses, recorded IP literals and the person's public UUIDs on linked entries. Names and usernames are erased through structured personal keys.
+- **Secret floor.** A `totp` that is a number, or that the model casts as an integer, is now stored as `[redacted]`. `1.0.0-rc.12` redacted it only as a string, so `withProperties(['totp' => 123456])` kept the code readable.
+- **Secret floor.** `two_factor_code`, `recovery_code` and `recovery_codes` are now redacted even when passed as numbers or cast as integers. A flag named exactly `totp` is redacted too; name it `totp_enabled` to keep it readable.
+
+### Upgrade notes
+
+- `totp`, `two_factor_code`, `recovery_code` and `recovery_codes` are now stored as `[redacted]` also when they are numbers: see [UPGRADING](UPGRADING.md#more-code-names-are-redacted).
+- Your erasure orchestrator must pass only verified email addresses and IP addresses the system recorded as `identifiers`. Other values are ignored: see [UPGRADING](UPGRADING.md#pass-only-verified-identifiers).
+- Update adapters copied from the previous erasure reference. Remove text-based row selectors and name, username and phone substitutions. Pass verified emails and recorded IPs as `identifiers` and keep public UUIDs in the public ID arguments. See [UPGRADING.md](UPGRADING.md#updating-a-copied-audit-erasure-adapter).
+
 ## [1.0.0-rc.12] - 2026-12-26
 
 ### Added
@@ -714,7 +728,8 @@ First pre-release. Before `1.0.0` any minor version may break the public API
   `composer.json` `require` entry with constraint rationale, usage,
   maintainer, license, known risk and an in-package exit plan.
 
-[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.12...HEAD
+[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.13...HEAD
+[1.0.0-rc.13]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.12...v1.0.0-rc.13
 [1.0.0-rc.12]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.11...v1.0.0-rc.12
 [1.0.0-rc.11]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.10...v1.0.0-rc.11
 [1.0.0-rc.10]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.9...v1.0.0-rc.10

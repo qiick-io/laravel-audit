@@ -18,7 +18,7 @@ use Qiick\Audit\Tests\Support\Models\AuthenticatableRecord;
  * Concurrent erasures: one row can belong to two people (one
  * causer, the other subject). Two erasures in independent database sessions
  * must not overwrite each other: the second one to write would otherwise put
- * back the name the first one scrubbed. The anonymiser locks the rows it
+ * back the address the first one scrubbed. The anonymiser locks the rows it
  * reads, so the other session waits for its commit and reads the scrubbed row.
  *
  * Runs on PostgreSQL, MySQL and MariaDB with a second connection to the same
@@ -49,17 +49,17 @@ afterEach(function (): void {
     Relation::morphMap([], false);
 });
 
-it('never restores a name another erasure scrubbed while both run in separate sessions', function (): void {
+it('never restores an address another erasure scrubbed while both run in separate sessions', function (): void {
     $ada = AuthenticatableRecord::query()->create(['name' => 'Ada Lovelace']);
     $grace = AuthenticatableRecord::query()->create(['name' => 'Grace Hopper']);
-    activity()->causedBy($ada)->performedOn($grace)->log('Ada Lovelace reset the password of Grace Hopper');
+    activity()->causedBy($ada)->performedOn($grace)->log('192.0.2.7 reset the password of 2001:db8::7');
 
     $defaultConnection = DB::getDefaultConnection();
     $eraseGrace = function () use ($grace, $defaultConnection): void {
         DB::setDefaultConnection('second_session');
 
         try {
-            app(AuditAnonymiserContract::class)->anonymise(new ErasureSubjectData([MorphReferenceData::of($grace)], 'erased-grace', ['Grace Hopper']));
+            app(AuditAnonymiserContract::class)->anonymise(new ErasureSubjectData([MorphReferenceData::of($grace)], 'erased-grace', ['2001:db8::7']));
         } finally {
             DB::setDefaultConnection($defaultConnection);
         }
@@ -93,7 +93,7 @@ it('never restores a name another erasure scrubbed while both run in separate se
         }
     });
 
-    app(AuditAnonymiserContract::class)->anonymise(new ErasureSubjectData([MorphReferenceData::of($ada)], 'erased-ada', ['Ada Lovelace']));
+    app(AuditAnonymiserContract::class)->anonymise(new ErasureSubjectData([MorphReferenceData::of($ada)], 'erased-ada', ['192.0.2.7']));
 
     expect($secondSessionOutcome)->toBe('waited for the lock');
 

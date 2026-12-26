@@ -38,7 +38,7 @@ function insertHeldRow(int $ageInDays, ?string $retainUntil): int
     return (int) DB::table('activity_log')->insertGetId([
         'public_id' => (string) Str::uuid7(),
         'log_name' => 'default',
-        'description' => 'Ada Lovelace signed in',
+        'description' => 'ada@example.test signed in',
         'subject_type' => 'user',
         'subject_id' => HELD_USER_KEY,
         'created_at' => now('UTC')->subDays($ageInDays),
@@ -98,24 +98,24 @@ it('leaves a held row unchanged on erasure and counts it as kept, in a dry run t
     $released = insertHeldRow(1, '2026-12-01 12:00:00');
     $eraser = app(AuditEraser::class);
 
-    $predicted = $eraser->erase(HELD_USER_KEY, (string) Str::uuid(), AuditEraser::ANONYMISE, identifiers: ['Ada Lovelace'], dryRun: true);
-    $report = $eraser->erase(HELD_USER_KEY, (string) Str::uuid(), AuditEraser::ANONYMISE, identifiers: ['Ada Lovelace']);
+    $predicted = $eraser->erase(HELD_USER_KEY, (string) Str::uuid(), AuditEraser::ANONYMISE, identifiers: ['ada@example.test'], dryRun: true);
+    $report = $eraser->erase(HELD_USER_KEY, (string) Str::uuid(), AuditEraser::ANONYMISE, identifiers: ['ada@example.test']);
 
     expect($report->stores['activity_log'])->toBe(['deleted' => 0, 'anonymised' => 1, 'kept' => 2, 'reason' => 'legal_obligation'])
         ->and($predicted->stores)->toBe($report->stores)
         ->and(DB::table('activity_log')->where('id', $held)->first(['description', 'anonymised_at']))
-        ->toEqual((object) ['description' => 'Ada Lovelace signed in', 'anonymised_at' => null])
+        ->toEqual((object) ['description' => 'ada@example.test signed in', 'anonymised_at' => null])
         ->and(DB::table('activity_log')->where('id', $released)->value('description'))->toBe('erased signed in');
 });
 
 it('scrubs a row once its hold has passed when erasure runs again', function (): void {
     $held = insertHeldRow(1, '2026-12-02 00:00:00');
     $eraser = app(AuditEraser::class);
-    $eraser->erase(HELD_USER_KEY, (string) Str::uuid(), AuditEraser::ANONYMISE, identifiers: ['Ada Lovelace']);
+    $eraser->erase(HELD_USER_KEY, (string) Str::uuid(), AuditEraser::ANONYMISE, identifiers: ['ada@example.test']);
 
     $this->travelTo(now('UTC')->setDate(2026, 12, 2)->setTime(0, 0, 1));
 
-    expect($eraser->erase(HELD_USER_KEY, (string) Str::uuid(), AuditEraser::ANONYMISE, identifiers: ['Ada Lovelace'])->changed())->toBe(1)
+    expect($eraser->erase(HELD_USER_KEY, (string) Str::uuid(), AuditEraser::ANONYMISE, identifiers: ['ada@example.test'])->changed())->toBe(1)
         ->and(DB::table('activity_log')->where('id', $held)->value('description'))->toBe('erased signed in');
 });
 
@@ -133,16 +133,16 @@ it('reads the hold from the locked row, so a hold set during the scan is honoure
         DB::table('activity_log')->where('id', $heldMeanwhile)->update(['retain_until' => '2027-12-01 00:00:00']);
     });
 
-    app(AuditEraser::class)->erase(HELD_USER_KEY, (string) Str::uuid(), AuditEraser::ANONYMISE, identifiers: ['Ada Lovelace']);
+    app(AuditEraser::class)->erase(HELD_USER_KEY, (string) Str::uuid(), AuditEraser::ANONYMISE, identifiers: ['ada@example.test']);
 
-    expect(DB::table('activity_log')->where('id', $heldMeanwhile)->value('description'))->toBe('Ada Lovelace signed in');
+    expect(DB::table('activity_log')->where('id', $heldMeanwhile)->value('description'))->toBe('ada@example.test signed in');
 });
 
 it('lists only the scrubbed rows in the erasure proof, not a held one', function (): void {
     insertHeldRow(1, '2027-12-01 00:00:00');
     $free = insertHeldRow(1, null);
 
-    app(AuditEraser::class)->erase(HELD_USER_KEY, (string) Str::uuid(), AuditEraser::ANONYMISE, identifiers: ['Ada Lovelace']);
+    app(AuditEraser::class)->erase(HELD_USER_KEY, (string) Str::uuid(), AuditEraser::ANONYMISE, identifiers: ['ada@example.test']);
 
     $proof = json_decode(DB::table('activity_log')->where('is_erasure_record', true)->sole()->properties, true);
     expect(array_column($proof['anonymised_rows'], 0))->toBe([DB::table('activity_log')->where('id', $free)->value('public_id')]);

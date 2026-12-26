@@ -51,13 +51,18 @@ it('accepts a 64-character id', function (): void {
     expect((new MorphReferenceData('user', str_repeat('a', 64)))->id)->toHaveLength(64);
 });
 
-it('carries the refs, the tombstone and the identifiers', function (): void {
+it('carries refs, verified contacts and public UUIDs for the anonymiser', function (): void {
     $ref = new MorphReferenceData('user', '1');
-    $subject = new ErasureSubjectData([$ref], 'erased-user-0193a3b0', ['ada@example.com', 'Ada Lovelace']);
+    $publicId = '801254e4-d031-45fd-b7ad-f53caf353fc2';
+    $subject = new ErasureSubjectData([$ref], 'erased-user', [
+        'ada@example.com', 'é.ada@bücher.example', '2001:db8::7', '192.0.2.7',
+        'Ada Lovelace', 'ada', '1234567890', 'ada@', 'ada@invalid domain.example', 'ada@@example.com',
+        '192.0.2.999', '192.0.2.7/24', 'a', '801254e4-d031-45fd-b7ad-f53caf353fc3',
+    ], [$publicId]);
 
     expect($subject->refs)->toBe([$ref])
-        ->and($subject->tombstone)->toBe('erased-user-0193a3b0')
-        ->and($subject->identifiers)->toBe(['ada@example.com', 'Ada Lovelace']);
+        ->and($subject->tombstone)->toBe('erased-user')
+        ->and($subject->identifiers)->toBe(['ada@example.com', 'é.ada@bücher.example', '2001:db8::7', '192.0.2.7', $publicId]);
 });
 
 it('refuses an erasure subject that could not be erased cleanly', function (array $refs, string $tombstone, array $identifiers, string $message): void {
@@ -69,9 +74,24 @@ it('refuses an erasure subject that could not be erased cleanly', function (arra
     'empty identifier' => [[new MorphReferenceData('user', '1')], 'erased-1', [''], 'An identifier must be a non-empty string.'],
     'blank identifier' => [[new MorphReferenceData('user', '1')], 'erased-1', ['  '], 'An identifier must be a non-empty string.'],
     'non-string identifier' => [[new MorphReferenceData('user', '1')], 'erased-1', [42], 'An identifier must be a non-empty string.'],
-    'tombstone contains an identifier' => [[new MorphReferenceData('user', '1')], 'erased-ada', ['ADA'], 'The tombstone must not contain an identifier, or erasure would never settle.'],
-    'tombstone contains a URL-encoded form' => [[new MorphReferenceData('user', '1')], 'Ada%20Lovelace!', ['Ada Lovelace'], 'The tombstone must not contain an identifier, or erasure would never settle.'],
+    'tombstone contains an identifier' => [[new MorphReferenceData('user', '1')], 'erased (192.0.2.7)', ['192.0.2.7'], 'The tombstone must not contain an identifier, or erasure would never settle.'],
+    'tombstone contains a URL-encoded form' => [[new MorphReferenceData('user', '1')], 'ada%40example.com!', ['ada@example.com'], 'The tombstone must not contain an identifier, or erasure would never settle.'],
 ]);
+
+it('checks the mailbox domain of an identifier', function (string $identifier, bool $isKept): void {
+    $subject = new ErasureSubjectData([new MorphReferenceData('user', '1')], 'erased', [$identifier]);
+
+    expect($subject->identifiers)->toBe($isKept ? [$identifier] : []);
+})->with([
+    'one-letter domain' => ['ada@x', true],
+    'longest domain label' => ['ada@'.str_repeat('a', 63).'.example', true],
+    'domain label over the limit' => ['ada@'.str_repeat('a', 64).'.example', false],
+]);
+
+it('refuses a malformed public UUID', function (): void {
+    expect(fn () => new ErasureSubjectData([new MorphReferenceData('user', '1')], 'erased', publicIds: ['invalid']))
+        ->toThrow(InvalidArgumentException::class, 'A public identifier must be a UUID.');
+});
 
 it('adds encoded email and space forms and returns them longest first', function (): void {
     $forms = ErasureSubjectData::identifierForms(['ada@example.test', 'Ada Lovelace', 'ab', 'a']);
@@ -88,19 +108,47 @@ it('adds encoded email and space forms and returns them longest first', function
 });
 
 it('uses mailbox boundaries for unicode at-sign tokens in either case', function (): void {
-    expect(ErasureSubjectData::tokenPattern('ada\\u0040example.test'))
-        ->toContain('._%+-')
-        ->and(ErasureSubjectData::tokenPattern('ada\\U0040example.test'))
-        ->toContain('._%+-')
-        ->and(ErasureSubjectData::tokenPattern('ada.l'))
-        ->not->toContain('._%+-');
+    foreach (['ada\\u0040example.test', 'ada\\U0040example.test'] as $token) {
+        $pattern = ErasureSubjectData::tokenPattern($token);
+        expect(preg_match($pattern, "billing.$token"))->toBe(0)
+            ->and(preg_match($pattern, "key=$token"))->toBe(1);
+    }
 });
 
-it('allows an identifier that equals the tombstone ignoring case', function (): void {
-    $subject = new ErasureSubjectData([new MorphReferenceData('user', '1')], 'erased', ['ERASED']);
+it('matches a UUID in a URL path', function (): void {
+    $publicId = '801254e4-d031-45fd-b7ad-f53caf353fc2';
 
-    expect($subject->tombstone)->toBe('erased')
-        ->and($subject->identifiers)->toBe(['ERASED']);
+    expect(preg_match(ErasureSubjectData::tokenPattern($publicId), "GET /users/$publicId/keys"))->toBe(1);
+});
+
+it('does not match an address inside a longer mailbox', function (string $text): void {
+    expect(preg_match(ErasureSubjectData::tokenPattern('ada@example.test'), $text))->toBe(0);
+})->with(['x@ada@example.test', 'a!key=ada@example.test']);
+
+it('keeps literal search text after failed or invalid UTF-8 decoding', function (): void {
+    expect(ErasureSubjectData::decodedOrLiteral(null, 'quoted mailbox'))->toBe('quoted mailbox')
+        ->and(ErasureSubjectData::decodedOrLiteral("part\xAB", 'literal mailbox'))->toBe('literal mailbox')
+        ->and(ErasureSubjectData::decodedOrLiteral('50%off', '50%25off'))->toBe('50%off');
+});
+
+it('keeps UUID fragments and larger IP literals intact', function (string $token, array $partial): void {
+    $pattern = ErasureSubjectData::tokenPattern($token);
+    expect(preg_match($pattern, "($token)"))->toBe(1);
+
+    foreach ($partial as $value) {
+        expect(preg_match($pattern, $value))->toBe(0);
+    }
+})->with([
+    'UUID' => ['801254e4-d031-45fd-b7ad-f53caf353fc2', ['copy-801254e4-d031-45fd-b7ad-f53caf353fc2', '801254e4-d031-45fd-b7ad-f53caf353fc2-copy']],
+    'IPv4' => ['192.0.2.1', ['192.0.2.1/24', '::ffff:192.0.2.1']],
+    'IPv6' => ['2001:db8::7', ['2001:db8::7/64', '2001:db8::7:8']],
+]);
+
+it('allows an identifier that equals the tombstone ignoring case', function (): void {
+    $subject = new ErasureSubjectData([new MorphReferenceData('user', '1')], '2001:DB8::7', ['2001:db8::7']);
+
+    expect($subject->tombstone)->toBe('2001:DB8::7')
+        ->and($subject->identifiers)->toBe(['2001:db8::7']);
 });
 
 it('reports the anonymised row count', function (): void {
