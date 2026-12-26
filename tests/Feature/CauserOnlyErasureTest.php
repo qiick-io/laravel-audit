@@ -965,3 +965,15 @@ it('reads a long list element of unreadable properties once', function (): void 
     expect((hrtime(true) - $startedAt) / 1_000_000_000)->toBeLessThan(1.0)
         ->and((string) DB::table('activity_log')->where('id', $activityId)->value('properties'))->not->toContain('ada@example.test');
 });
+
+it('erases the address of the person that follows another address', function (string $separator): void {
+    $activityId = seedCausedActivity('project', '7', '42', [], [
+        'attributes' => ['contacts' => 'other@example.org'.$separator.'ada@example.test'],
+    ]);
+
+    eraseAda('42');
+
+    // The second address starts inside the run that ends the first one.
+    expect(erasedActivityJson($activityId, 'attribute_changes'))
+        ->toEqual(['attributes' => ['contacts' => 'other@example.org'.$separator.'erased']]);
+})->with(['hyphen' => ['-'], 'underscore' => ['_'], 'plus' => ['+']]);
