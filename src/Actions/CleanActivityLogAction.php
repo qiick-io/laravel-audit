@@ -30,7 +30,11 @@ class CleanActivityLogAction extends SpatieCleanActivityLogAction
         return $deletedRows->generalRows + $deletedRows->securityRows;
     }
 
-    /** Preserve Spatie's integer contract while exposing the bounded run to the command. */
+    /**
+     * Preserve Spatie's integer contract while exposing the bounded run to the command.
+     *
+     * @internal
+     */
     final public function executeWithResult(int $maxAgeInDays, ?string $logName = null): RetentionPurgeResultData
     {
         return RetentionPurgeService::fromConfig(app(ConfigRepository::class))->purge($maxAgeInDays, $logName);

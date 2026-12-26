@@ -16,6 +16,10 @@ that still hold a UUID are scrubbed and proved again, the others are left as the
 are. `audit:verify` does not report this. From this release a batch scrubs the
 `$publicIds` itself, so you can remove them from the identifiers.
 
+If your product deleted the key and no longer knows its UUID, read it from the
+entries: the `api_key_id` column of the entries the person caused still holds
+it. Pass only the UUIDs of keys that belonged to this person.
+
 **After large entries stopped a run.** `audit:seal` continues by itself with the
 next run. If `audit:prune` reported a fatal memory error on the old release and
 now answers "An audit purge is already running", its lock ends 24 hours after
