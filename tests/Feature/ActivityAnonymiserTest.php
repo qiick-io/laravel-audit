@@ -541,3 +541,13 @@ it('never reports an erasure when another connection opens a transaction during 
     Event::assertNotDispatched(ActivityAnonymisedEvent::class);
     expect(Activity::query()->findOrFail($activity->getKey())->getProperty('email'))->toBe('ada@example.com');
 });
+
+it('reads a long value of dotted words once, not once per dot', function (): void {
+    // The mailbox pattern used to start again after every dot, so 100 kB without
+    // an address took seconds for each of its four passes, inside the erasure transaction.
+    $startedAt = hrtime(true);
+
+    ActivityAnonymiser::assertSafeTombstone(str_repeat('a.', 50_000));
+
+    expect((hrtime(true) - $startedAt) / 1_000_000_000)->toBeLessThan(2.0);
+});

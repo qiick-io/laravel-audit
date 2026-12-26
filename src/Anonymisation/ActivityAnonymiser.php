@@ -49,7 +49,8 @@ use UnexpectedValueException;
  * retention prune deletes the row once hold and floor have passed.
  *
  * It never deletes a row and never changes the event, the log, the
- * timestamps, the morphs or the principal columns (A8). It never throws on stored JSON or free text.
+ * timestamps, the morphs or the principal columns (A8). Stored JSON or free text that PHP cannot decode
+ * is scrubbed as text. If a pattern cannot read it either, the erasure stops and is rolled back.
  * It is idempotent: a row whose content does not change and that is already
  * marked is skipped. Rows are read in id order inside one transaction, in
  * pages bounded by count and size.
@@ -61,9 +62,19 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
     /**
      * Mailboxes with Unicode local-parts and letter-aware edges (A14).
      * ASCII-only local parts would mask the suffix of `é.ada@…` and leave the
-     * full IDN address unmatched after restore.
+     * full IDN address unmatched after restore. A match starts where a run
+     * of local-part characters starts, or one separator after the previous address
+     * (`a@b.org-c@d.org` holds two), and never gives characters back, so a long value
+     * of dotted words is read once instead of once per dot.
      */
-    private const string EMAIL_PATTERN = '/(?<![\p{L}\p{N}])[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.[\p{L}]{2,}(?![\p{L}\p{N}])/iu';
+    private const string EMAIL_PATTERN = '/(?:(?<![\p{L}\p{N}._%+-])|\G[._%+-]\K)[\p{L}\p{N}._%+-]++@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.[\p{L}]{2,}(?![\p{L}\p{N}])/iu';
+
+    /**
+     * One stored JSON string. Each loop keeps what it read, so a string of any
+     * length needs no more stack than a short one: the simpler `(?:\\.|[^"\\])*`
+     * fails on a value of about 10 kB.
+     */
+    private const string JSON_STRING_PATTERN = '"[^"\\\\]*+(?:\\\\.[^"\\\\]*+)*+"';
 
     /** Placeholder host for masking mailboxes during username scrubbing. */
     private const string MAILBOX_MASK_PREFIX = "\x00MB";
@@ -765,7 +776,8 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         $encodedTombstone = json_encode($tombstone, JSON_THROW_ON_ERROR);
 
         $patched = preg_replace_callback(
-            '/("(?:\\\\.|[^"\\\\])*")(\s*:\s*)("(?:\\\\.|[^"\\\\])*"|true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/',
+            // (*SKIP): a string that no colon follows is not a key, and no match can start inside it.
+            '/('.self::JSON_STRING_PATTERN.')(*SKIP)(\s*:\s*)('.self::JSON_STRING_PATTERN.'|true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/',
             function (array $match) use ($personalKeys, $encodedTombstone, &$isDirty): string {
                 $key = json_decode($match[1]);
 
@@ -782,10 +794,10 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
                 return $match[1].$match[2].$encodedTombstone;
             },
             $raw,
-        ) ?? $raw;
+        ) ?? throw new RuntimeException('The stored JSON text could not be scrubbed.');
 
         $patched = preg_replace_callback(
-            '/"(?:\\\\.|[^"\\\\])*"/',
+            '/'.self::JSON_STRING_PATTERN.'/',
             function (array $match) use ($identifiers, $tombstone, $shouldScrubPatterns, $encodedTombstone, &$isDirty): string {
                 $decoded = json_decode($match[0]);
 
@@ -806,7 +818,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
                 return json_encode($scrubbed, JSON_THROW_ON_ERROR);
             },
             $patched,
-        ) ?? $patched;
+        ) ?? throw new RuntimeException('The stored JSON text could not be scrubbed.');
 
         return $isDirty ? $patched : null;
     }
