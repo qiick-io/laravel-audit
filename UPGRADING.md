@@ -25,6 +25,40 @@ next run. If `audit:prune` reported a fatal memory error on the old release and
 now answers "An audit purge is already running", its lock ends 24 hours after
 that run started.
 
+**More names are redacted by default.** Entries already stored do not change.
+The floor matches a name after it removes `_`, `-`, `.` and whitespace and
+lowers the case, so `accessKey`, `access-key` and `access_key` are one name.
+
+- **Always redacted, whatever the value or the cast,** when the whole name is
+  one of: `passcode`, `otp_code`, `totp_code`, `verification_code`,
+  `security_code`, `backup_code`, `backup_codes`, `mfa_code`, `2fa_code`,
+  `login_code`, `sms_code`, `one_time_code`, `card_number`, `card_cvc`,
+  `card_cvv`, `cvv2`, `cvc`, `salt`, `decryption_key`, `webhook_signing_key`.
+  `verification_code => 123456` and a `card_number` cast as an integer are
+  stored as `[redacted]`.
+- **Redacted when the name contains one of these parts:** the names above
+  except `cvc`, `salt` and `login_code`, and `totp`, `encryption_key`, `access_key`,
+  `license_key` (or `licence_key`), `ssh_key`, `hmac_key`, `code_verifier`,
+  `client_assertion`. So `email_verification_code` and `stripe_access_key`
+  are redacted too. As for the other built-in parts, a part alone keeps the
+  value when the name ends in `_at` or `_on`, when the model casts it as a
+  date, a boolean or an integer, and for a boolean or a number in
+  `properties`: `totp_enabled`, `backup_codes_count` and
+  `email_verification_code => 123456` stay readable. Give a numeric code one
+  of the exact names above, or add its name to `audit.sensitive_attributes`.
+
+Because separators are removed first, a part also matches across two words.
+`totp` matches `tot_price`, `tot_paid` and `tot_pages`, and `passcode` matches
+`bypass_code` and `compass_code`: a text value under such a name is now
+`[redacted]`. `code`, `key`, `key_id` and `pin_code` are logged as before.
+
+No setting takes a built-in name off the floor. If your product logs one of
+these fields on purpose, for example the public id of an access key as
+`access_key_id` or a total as `tot_price`, log it under a name the floor does
+not match (`key_id`, `total_price`). Search your models that use
+`LogsActivityTrait` and your `withProperties()` calls for these names before
+you upgrade.
+
 `$activity->increment()` and `decrement()` on a stored entry now throw a
 `LogicException`, and `Audit::recordErasure()` throws an
 `InvalidArgumentException` for a value that is not a UUID.
