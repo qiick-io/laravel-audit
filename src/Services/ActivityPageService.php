@@ -35,6 +35,18 @@ final class ActivityPageService
     }
 
     /**
+     * The keys read by one sorted statement. On MySQL that statement reads every
+     * remaining match (see withoutJsonInSort()), so one per page would make a
+     * scan of a long history quadratic.
+     *
+     * @return positive-int
+     */
+    public static function maxKeysPerScan(): int
+    {
+        return 50 * self::maxRows();
+    }
+
+    /**
      * The matching rows in ascending order of the key, while at most one page
      * is in memory. A lock on the query also covers the reads of keys and sizes.
      *
@@ -78,26 +90,29 @@ final class ActivityPageService
 
             /** @var list<int|string> $keys */
             $keys = ($hasJsonFilter ? self::withoutJsonInSort($remaining) : $remaining)
-                ->orderBy($key)->limit(self::maxRows())->pluck($key)->all();
-            $sizes = (clone $query)->whereIn($key, $keys)->select($key)->addSelect(new AuditRowBytesExpression($sizedColumns))->get();
+                ->orderBy($key)->limit(self::maxKeysPerScan())->pluck($key)->all();
 
-            foreach ($sizes->sortBy($key) as $row) {
-                /** @var object{row_bytes: int} $row */
-                if ($pageKeys !== [] && (count($pageKeys) === self::maxRows() || $pageBytes + $row->row_bytes > self::maxBytes())) {
-                    yield $pageKeys;
+            foreach (array_chunk($keys, self::maxRows()) as $sizedKeys) {
+                $sizes = (clone $query)->whereIn($key, $sizedKeys)->select($key)->addSelect(new AuditRowBytesExpression($sizedColumns))->get();
 
-                    $pageKeys = [];
-                    $pageBytes = 0;
+                foreach ($sizes->sortBy($key) as $row) {
+                    /** @var object{row_bytes: int} $row */
+                    if ($pageKeys !== [] && (count($pageKeys) === self::maxRows() || $pageBytes + $row->row_bytes > self::maxBytes())) {
+                        yield $pageKeys;
+
+                        $pageKeys = [];
+                        $pageBytes = 0;
+                    }
+
+                    /** @var int|string $rowKey */
+                    $rowKey = $row->{$key};
+                    $pageKeys[] = $rowKey;
+                    $pageBytes += $row->row_bytes;
                 }
-
-                /** @var int|string $rowKey */
-                $rowKey = $row->{$key};
-                $pageKeys[] = $rowKey;
-                $pageBytes += $row->row_bytes;
             }
 
             $lastKey = end($keys);
-        } while (count($keys) === self::maxRows());
+        } while (count($keys) === self::maxKeysPerScan());
 
         if ($pageKeys !== []) {
             yield $pageKeys;

@@ -30,7 +30,7 @@ A1–A14.
 | W3C Trace Context | correlate rows with application logs | implemented: `request_id` (`string(128)`) |
 | OWASP Logging CS, "where" | IP and user agent of the request | implemented: reserved keys `ip`, `user_agent` (cut to `audit.user_agent_max_length`) |
 | ASVS 16.4.2 | logs cannot be modified | partly implemented: the application cannot update or delete rows outside the anonymiser and the purge (`ActivityImmutabilityTest`); protection against holders of the database credentials is the product's, with 16.4.3 |
-| ASVS 16.4.3 | security logs sent to a logically separate, protected system | product duty, documented in the README threat model; export procedure tracked in #24 |
+| ASVS 16.4.3 | security logs sent to a logically separate, protected system | product duty, documented in the README threat model; set-up and verification in `docs/runbooks/security-log-export.md` |
 | GDPR Art. 32 | erasure safe under concurrency | implemented: row locks (`AnonymiserConcurrencyTest`); proof under truly parallel processes is part of the RC review (#10) |
 | Fleet erasure decision 2026-11-24 | one fleet eraser shape, constant tombstone | implemented: `docs/decisions/2026-11-25-standard-eraser-after-conformance.md` |
 | Fleet core schema, `public_id` on rows that leave the database | implemented | — |
