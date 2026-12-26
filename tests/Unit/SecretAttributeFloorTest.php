@@ -131,7 +131,7 @@ it('lists exactly the built-in names and parts', function (): void {
         'passcode', 'totp', 'otpcode', 'verificationcode', 'securitycode', 'backupcode',
         'encryptionkey', 'accesskey', 'licensekey', 'licencekey', 'sshkey', 'hmackey',
         'codeverifier', 'clientassertion', 'cardnumber',
-        'mfacode', '2facode', 'logincode', 'smscode', 'onetimecode', 'cardcvc', 'cardcvv', 'cvv2',
+        'mfacode', '2facode', 'smscode', 'onetimecode', 'cardcvc', 'cardcvv', 'cvv2',
         'decryptionkey', 'webhooksigningkey',
     ]);
 });
@@ -161,7 +161,7 @@ it('treats one-time codes, key material and card data as secret (security review
     'passcode', 'device_passcode', 'totp_code', 'totp_seed', 'TotpUri', 'otp_code', 'verification_code', 'emailVerificationCode',
     'security_code', 'backup_codes', 'backup-code', 'encryption_key', 'dataEncryptionKey', 'access_key', 'aws_access_key_id',
     'license_key', 'licence_key', 'ssh_key', 'hmac_key', 'code_verifier', 'client_assertion', 'card_number', 'CardNumber',
-    'cvc', 'CVC', 'salt', 'Salt', 'mfa_code', 'user_mfa_code', '2fa_code', 'login_code', 'email_login_code', 'sms_code',
+    'cvc', 'CVC', 'salt', 'Salt', 'mfa_code', 'user_mfa_code', '2fa_code', 'login_code', 'LoginCode', 'sms_code',
     'one_time_code', 'oneTimeCode', 'card_cvc', 'card_cvv', 'cvv2', 'decryption_key', 'webhook_signing_key', 'stripeWebhookSigningKey',
 ]);
 
@@ -173,7 +173,7 @@ it('keeps ordinary names that share a word with the new ones', function (string 
     'postal_code', 'status_code', 'error_code', 'currency_code', 'key_id', 'sort_key', 'public_key', 'encryption', 'verifier',
     'assertion', 'basalt', 'salted_at', 'personal_salt', 'cvc_checked', 'ssh', 'hmac', 'security', 'pin_code', 'otp_enabled',
     'mfa', 'login', 'login_count', 'sms', 'sms_number', 'one_time', 'card_brand', 'card_last_four', 'decryption', 'webhook',
-    'webhook_url', 'signing_algorithm', 'time_code', 'region_code',
+    'webhook_url', 'signing_algorithm', 'time_code', 'region_code', 'email_login_code',
 ]);
 
 it('keeps the flags and moments of the new names', function (): void {

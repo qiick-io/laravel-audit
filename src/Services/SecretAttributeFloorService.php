@@ -85,7 +85,7 @@ final class SecretAttributeFloorService
             'passcode', 'totp', 'otpcode', 'verificationcode', 'securitycode', 'backupcode',
             'encryptionkey', 'accesskey', 'licensekey', 'licencekey', 'sshkey', 'hmackey',
             'codeverifier', 'clientassertion', 'cardnumber',
-            'mfacode', '2facode', 'logincode', 'smscode', 'onetimecode', 'cardcvc', 'cardcvv', 'cvv2',
+            'mfacode', '2facode', 'smscode', 'onetimecode', 'cardcvc', 'cardcvv', 'cvv2',
             'decryptionkey', 'webhooksigningkey',
         ];
     }

@@ -141,7 +141,7 @@ or when its name contains a secret part: `password`, `secret`, `token`,
 `passphrase`, `passwd`, `credential`, `authorization`, `cookie`, `session`,
 `segreto`, the one-time codes `passcode`, `totp`, `otp_code`,
 `verification_code`, `security_code`, `backup_code`, `mfa_code`, `2fa_code`,
-`login_code`, `sms_code` and `one_time_code`, the keys `encryption_key`,
+`sms_code` and `one_time_code`, the keys `encryption_key`,
 `decryption_key`, `access_key`, `license_key`, `ssh_key`, `hmac_key` and
 `webhook_signing_key`, `code_verifier`, `client_assertion`, `card_number`,
 `card_cvc`, `card_cvv` and `cvv2`, plus

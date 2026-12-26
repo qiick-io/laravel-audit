@@ -33,7 +33,7 @@ lowers the case, so `accessKey`, `access-key` and `access_key` are one name.
   `verification_code => 123456` and a `card_number` cast as an integer are
   stored as `[redacted]`.
 - **Redacted when the name contains one of these parts:** the names above
-  except `cvc` and `salt`, and `totp`, `encryption_key`, `access_key`,
+  except `cvc`, `salt` and `login_code`, and `totp`, `encryption_key`, `access_key`,
   `license_key` (or `licence_key`), `ssh_key`, `hmac_key`, `code_verifier`,
   `client_assertion`. So `email_verification_code` and `stripe_access_key`
   are redacted too. As for the other built-in parts, a part alone keeps the
