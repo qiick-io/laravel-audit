@@ -21,6 +21,24 @@ next run. If `audit:prune` reported a fatal memory error on the old release and
 now answers "An audit purge is already running", its lock ends 24 hours after
 that run started.
 
+**More names are redacted by default.** A logged attribute or property is now
+stored as `[redacted]` when its name contains `passcode`, `totp`, `otp_code`,
+`verification_code`, `security_code`, `backup_code`, `encryption_key`,
+`access_key`, `license_key` (or `licence_key`), `ssh_key`, `hmac_key`,
+`code_verifier`, `client_assertion` or `card_number`, in any spelling
+(`accessKey`, `access-key`), or when it is exactly `cvc` or `salt`. Entries
+already stored do not change. As for the other built-in names, a value is kept
+when the name ends in `_at` or `_on`, when the model casts it as a date, a
+boolean or an integer, and for a boolean or a number in `properties`
+(`totp_enabled`, `backup_codes_count`). `code`, `key`, `key_id` and `pin_code`
+are logged as before.
+
+No setting takes a built-in name off the floor. If your product logs one of
+these fields on purpose, for example the public id of an access key as
+`access_key_id`, log it under a name the floor does not match (`key_id`).
+Search your models that use `LogsActivityTrait` and your `withProperties()`
+calls for these names before you upgrade.
+
 `$activity->increment()` and `decrement()` on a stored entry now throw a
 `LogicException`, and `Audit::recordErasure()` throws an
 `InvalidArgumentException` for a value that is not a UUID.

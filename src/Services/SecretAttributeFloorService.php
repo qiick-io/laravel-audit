@@ -71,8 +71,9 @@ final class SecretAttributeFloorService
 
     /**
      * Parts of a name that make it secret wherever they appear. Short
-     * abbreviations (`pass`, `pin`) are exact names instead, or they would
-     * match `passport` or `shipping`.
+     * abbreviations (`pass`, `pin`, `salt`) are exact names instead, or they
+     * would match `passport`, `shipping` or `basalt`. A part is never a bare
+     * `code` or `key`: those name too many ordinary fields.
      *
      * @return list<string>
      */
@@ -81,6 +82,9 @@ final class SecretAttributeFloorService
         return [
             'password', 'secret', 'token', 'privatekey', 'apikey', 'twofactor', 'recoverycode', 'remember',
             'passphrase', 'passwd', 'credential', 'authorization', 'cookie', 'session', 'segreto',
+            'passcode', 'totp', 'otpcode', 'verificationcode', 'securitycode', 'backupcode',
+            'encryptionkey', 'accesskey', 'licensekey', 'licencekey', 'sshkey', 'hmackey',
+            'codeverifier', 'clientassertion', 'cardnumber',
         ];
     }
 
@@ -110,6 +114,8 @@ final class SecretAttributeFloorService
             'iban',
             'signing_key',
             'dsn',
+            'cvc',
+            'salt',
         ];
     }
 

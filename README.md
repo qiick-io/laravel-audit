@@ -139,12 +139,18 @@ the log. A value is secret when the model casts it as `encrypted*` or
 or when its name contains a secret part: `password`, `secret`, `token`,
 `private_key`, `api_key`, `two_factor`, `recovery_code`, `remember`,
 `passphrase`, `passwd`, `credential`, `authorization`, `cookie`, `session`,
-`segreto`, plus `audit.sensitive_parts` (for names in other languages). A
+`segreto`, the one-time codes `passcode`, `totp`, `otp_code`,
+`verification_code`, `security_code` and `backup_code`, the keys
+`encryption_key`, `access_key`, `license_key`, `ssh_key` and `hmac_key`,
+`code_verifier`, `client_assertion` and `card_number`, plus
+`audit.sensitive_parts` (for names in other languages). A
 name with a secret part is not redacted when the name ends in `_at` / `_on`
 or the cast is a date, a boolean or an integer: `two_factor_confirmed_at`
 records who turned two-factor on, and its value is a time. Short
-abbreviations (`pwd`, `pass`, `otp`, `pin`, `cvv`, `iban`, `dsn`) are exact
-names only.
+abbreviations (`pwd`, `pass`, `otp`, `pin`, `cvv`, `cvc`, `salt`, `iban`,
+`dsn`) are exact names only. `code` and `key` alone are never secret. A
+built-in name cannot be taken off the floor: a field that must stay readable
+needs a name the floor does not match.
 
 This holds by name, by JSON path (`settings->secret`), through a relation
 (`owner.password`) and at any depth inside a logged JSON value. A relation

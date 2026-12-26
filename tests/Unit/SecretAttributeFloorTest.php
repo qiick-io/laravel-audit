@@ -122,11 +122,39 @@ it('lists exactly the built-in names and parts', function (): void {
     expect(SecretAttributeFloorService::builtInAttributes())->toBe([
         'password', 'remember_token', 'two_factor_secret', 'two_factor_recovery_codes', 'key_hash',
         'previous_key_hash', 'secret', 'token_hash', 'private_key', 'pwd', 'pass', 'otp', 'pin', 'cvv',
-        'iban', 'signing_key', 'dsn',
+        'iban', 'signing_key', 'dsn', 'cvc', 'salt',
     ])->and(SecretAttributeFloorService::builtInSecretParts())->toBe([
         'password', 'secret', 'token', 'privatekey', 'apikey', 'twofactor', 'recoverycode', 'remember',
         'passphrase', 'passwd', 'credential', 'authorization', 'cookie', 'session', 'segreto',
+        'passcode', 'totp', 'otpcode', 'verificationcode', 'securitycode', 'backupcode',
+        'encryptionkey', 'accesskey', 'licensekey', 'licencekey', 'sshkey', 'hmackey',
+        'codeverifier', 'clientassertion', 'cardnumber',
     ]);
+});
+
+it('treats one-time codes, key material and card data as secret (security review AU-3)', function (string $key): void {
+    expect(secretFloor()->namesAFloorKey([$key]))->toBeTrue()
+        ->and(secretFloor()->isSecret(new AuditedAccount, $key))->toBeTrue()
+        ->and(secretFloor()->redactProperties([$key => 'value']))->toBe([$key => SecretAttributeFloorService::REDACTED]);
+})->with([
+    'passcode', 'device_passcode', 'totp_code', 'totp_seed', 'TotpUri', 'otp_code', 'verification_code', 'emailVerificationCode',
+    'security_code', 'backup_codes', 'backup-code', 'encryption_key', 'dataEncryptionKey', 'access_key', 'aws_access_key_id',
+    'license_key', 'licence_key', 'ssh_key', 'hmac_key', 'code_verifier', 'client_assertion', 'card_number', 'CardNumber',
+    'cvc', 'CVC', 'salt', 'Salt',
+]);
+
+it('keeps ordinary names that share a word with the new ones', function (string $key): void {
+    expect(secretFloor()->namesAFloorKey([$key]))->toBeFalse()
+        ->and(secretFloor()->redactProperties([$key => 'value']))->toBe([$key => 'value']);
+})->with([
+    'code', 'key', 'access', 'license', 'verification', 'verified', 'backup', 'card', 'card_type', 'number', 'country_code',
+    'postal_code', 'status_code', 'error_code', 'currency_code', 'key_id', 'sort_key', 'public_key', 'encryption', 'verifier',
+    'assertion', 'basalt', 'salted_at', 'personal_salt', 'cvc_checked', 'ssh', 'hmac', 'security', 'pin_code', 'otp_enabled',
+]);
+
+it('keeps the flags and moments of the new names', function (): void {
+    expect(secretFloor()->redactProperties(['totp_enabled' => true, 'backup_codes_generated_at' => '2026-12-26', 'backup_codes_count' => 8]))
+        ->toBe(['totp_enabled' => true, 'backup_codes_generated_at' => '2026-12-26', 'backup_codes_count' => 8]);
 });
 
 it('matches the abbreviations and other names of the review', function (string $key): void {
