@@ -926,6 +926,46 @@ it('matches a top-level creator link when a letter in the key is JSON-escaped', 
         ->toContain('someone-else@example.test');
 });
 
+it('scrubs unreadable properties that hold a long string', function (string $filler): void {
+    $activityId = seedCausedActivity('user', '42', '42', ['ip' => '203.0.113.9'], []);
+    $note = str_repeat($filler, intdiv(60_000, strlen($filler)));
+
+    // The pattern that reads one stored string used to fail on a value of about
+    // 10 kB, and the column then kept every string as it was.
+    DB::table('activity_log')->where('id', $activityId)->update([
+        'properties' => '{"\\u0000meta":"x","note":"'.$note.' ada@example.test wrote","contact":"ada@example.test","source":"settings"}',
+    ]);
+
+    eraseAda('42');
+
+    $raw = (string) DB::table('activity_log')->where('id', $activityId)->value('properties');
+
+    expect($raw)->not->toContain('ada@example.test')
+        ->and($raw)->toContain($note)
+        // MySQL's JSON type prints a space after the colon.
+        ->and($raw)->toMatch('/"source":\s*"settings"/');
+})->with([
+    'plain text' => ['word '],
+    'escaped characters' => ['\\n\\"'],
+]);
+
+it('reads a long list element of unreadable properties once', function (): void {
+    $activityId = seedCausedActivity('user', '42', '42', ['ip' => '203.0.113.9'], []);
+
+    // A string that no colon follows is not a key. Without (*SKIP) the pattern
+    // for keys started again at every escaped quote inside it: 80 kB took a second.
+    DB::table('activity_log')->where('id', $activityId)->update([
+        'properties' => '{"\\u0000meta":"x","tags":["'.str_repeat('\\"', 100_000).'"],"contact":"ada@example.test"}',
+    ]);
+
+    $startedAt = hrtime(true);
+
+    eraseAda('42');
+
+    expect((hrtime(true) - $startedAt) / 1_000_000_000)->toBeLessThan(1.0)
+        ->and((string) DB::table('activity_log')->where('id', $activityId)->value('properties'))->not->toContain('ada@example.test');
+});
+
 it('erases the address of the person that follows another address', function (string $separator): void {
     $activityId = seedCausedActivity('project', '7', '42', [], [
         'attributes' => ['contacts' => 'other@example.org'.$separator.'ada@example.test'],
