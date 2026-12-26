@@ -98,7 +98,13 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         return ['ip', 'ip_address', 'user_agent', 'email', 'username', 'name', 'first_name', 'last_name'];
     }
 
-    /** @return list<string> Normalised request-context keys shared by erasure and export. */
+    /**
+     * Normalised request-context keys shared by erasure and export.
+     *
+     * @internal
+     *
+     * @return list<string>
+     */
     public static function requestContextKeys(): array
     {
         return ['ip', 'ipaddress', 'useragent'];

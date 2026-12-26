@@ -794,6 +794,12 @@ trusted. The application's database credentials are trusted with the table.
   V16.4) export `audit.security_log_names` to separate storage (#24).
 - Free text the anonymiser cannot recognise, rows written after an erasure
   run, application logs, queues, replicas and backups ("Erasure perimeter").
+- **Deleted security entries between the two floors.** `audit:verify` accepts
+  a gap after an entry older than `audit.retention_days`, because the purge may
+  have left it. It cannot tell the log of a deleted entry, so a database writer
+  who deletes a sealed security entry younger than
+  `audit.security_retention_days` is not reported either. The protected export
+  above covers this.
 - Authorization of who may read the log, and escaping when it is rendered.
 - Externa 1.x's backfill and dual write (A12).
 

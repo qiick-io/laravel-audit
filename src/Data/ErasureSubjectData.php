@@ -50,6 +50,8 @@ final readonly class ErasureSubjectData
     }
 
     /**
+     * @internal
+     *
      * @param  list<string>  $identifiers
      * @return list<string> longest first, with URL- and unicode-encoded forms
      */
