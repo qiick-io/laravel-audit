@@ -282,6 +282,8 @@ history with `Activity::inLog('settings')` and `properties->setting->key`.
   events are lost when the process dies. Elsewhere, buffered entries follow
   the transaction they were logged in: a rollback drops them, and a retry
   writes them once.
+  An entry the database refuses stays in the buffer, so every later flush of
+  that process fails with the same `AuditWriteException` until it ends.
 - **Erasure joins the caller's transaction** as a savepoint on the activity
   model's connection. The erasure event is dispatched after the outermost
   commit of that connection. Rolling back the audit transaction undoes the
@@ -795,6 +797,12 @@ trusted. The application's database credentials are trusted with the table.
   [export runbook](./docs/runbooks/security-log-export.md).
 - Free text the anonymiser cannot recognise, rows written after an erasure
   run, application logs, queues, replicas and backups ("Erasure perimeter").
+- **Deleted security entries between the two floors.** `audit:verify` accepts
+  a gap after an entry older than `audit.retention_days`, because the purge may
+  have left it. It cannot tell the log of a deleted entry, so a database writer
+  who deletes a sealed security entry younger than
+  `audit.security_retention_days` is not reported either. The protected export
+  above covers this.
 - Authorization of who may read the log, and escaping when it is rendered.
 - Externa 1.x's backfill and dual write (A12).
 
