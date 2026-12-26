@@ -61,9 +61,12 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
     /**
      * Mailboxes with Unicode local-parts and letter-aware edges (A14).
      * ASCII-only local parts would mask the suffix of `é.ada@…` and leave the
-     * full IDN address unmatched after restore.
+     * full IDN address unmatched after restore. A match starts where a run
+     * of local-part characters starts, or one separator after the previous address
+     * (`a@b.org-c@d.org` holds two), and never gives characters back, so a long value
+     * of dotted words is read once instead of once per dot.
      */
-    private const string EMAIL_PATTERN = '/(?<![\p{L}\p{N}])[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.[\p{L}]{2,}(?![\p{L}\p{N}])/iu';
+    private const string EMAIL_PATTERN = '/(?:(?<![\p{L}\p{N}._%+-])|\G[._%+-]\K)[\p{L}\p{N}._%+-]++@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.[\p{L}]{2,}(?![\p{L}\p{N}])/iu';
 
     /** Placeholder host for masking mailboxes during username scrubbing. */
     private const string MAILBOX_MASK_PREFIX = "\x00MB";
