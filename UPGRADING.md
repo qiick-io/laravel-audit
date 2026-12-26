@@ -5,10 +5,30 @@ release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
 ## From 1.0.0-rc.11 to 1.0.0-rc.12
 
-The package has no new migration and no configuration change.
+The package has no new migration and no configuration change. Check these points
+before you upgrade:
 
-**Repeat the batched erasures of people who had an API key.** With
-`ActivityAnonymiser::anonymiseBatch()` in rc.10 and rc.11, the UUID of the
+- **More names are redacted by default, and no setting turns this off.** Search
+  your logged fields first: see [More names are redacted](#more-names-are-redacted).
+- Erasures by an earlier release can have left personal data in two cases:
+  [people who had an API key](#repeat-batched-erasures-of-people-who-had-an-api-key),
+  when you erase in batches, and
+  [entries that PHP cannot decode](#find-erased-entries-that-php-cannot-decode).
+
+`$activity->increment()` and `decrement()` on a stored entry now throw a
+`LogicException`, and `Audit::recordErasure()` throws an
+`InvalidArgumentException` for a value that is not a UUID. An erasure that cannot
+read a stored JSON column now stops with a `RuntimeException` and is rolled back.
+Before, it recorded the entry as erased and left the column as it was.
+
+**After large entries stopped a run.** `audit:seal` continues by itself with the
+next run. If `audit:prune` reported a fatal memory error on the old release and
+now answers "An audit purge is already running", its lock ends 24 hours after
+that run started.
+
+### Repeat batched erasures of people who had an API key
+
+With `ActivityAnonymiser::anonymiseBatch()` in rc.10 and rc.11, the UUID of the
 person's API key stayed in the `api_key_id` column and property of an entry,
 unless your product passed it among the identifiers too, as `AuditEraser::erase()`
 does. Run the batches again from `$afterId` 0 with the same `$publicIds`: entries
@@ -20,12 +40,46 @@ If your product deleted the key and no longer knows its UUID, read it from the
 entries: the `api_key_id` column of the entries the person caused still holds
 it. Pass only the UUIDs of keys that belonged to this person.
 
-**After large entries stopped a run.** `audit:seal` continues by itself with the
-next run. If `audit:prune` reported a fatal memory error on the old release and
-now answers "An audit purge is already running", its lock ends 24 hours after
-that run started.
+### Find erased entries that PHP cannot decode
 
-**More names are redacted by default.** Entries already stored do not change.
+This is rare. PHP cannot decode stored JSON with a key that starts with `\u0000`,
+half of a surrogate pair such as `\ud800`, or more than 512 levels. When such a
+column also held a string of about 10 kB or more, an erasure in any earlier
+release left the column as it was and still marked the entry as erased. This
+lists the erased entries with such a column, long strings or not:
+
+```php
+use Illuminate\Support\Facades\DB;
+
+DB::table('activity_log')
+    ->whereNotNull('anonymised_at')
+    ->select(['id', 'properties', 'attribute_changes'])
+    ->lazyById(100)
+    ->filter(function (object $entry): bool {
+        foreach ([$entry->properties, $entry->attribute_changes] as $json) {
+            json_decode($json ?? 'null');
+
+            if (json_last_error() !== JSON_ERROR_NONE) {
+                return true;
+            }
+        }
+
+        return false;
+    })
+    ->each(fn (object $entry) => dump($entry->id));
+```
+
+If it lists an entry of a person you erased, repeat that erasure on this release
+with the same identifiers. The list can also name entries that only lost their
+expired context in `audit:prune`: they need nothing. The erasure scrubs and proves the entry again, and leaves the entries
+that are already clean as they are.
+
+### More names are redacted
+
+Entries already stored do not change: a secret that one of them holds in clear
+text stays until the retention purge deletes the entry, so replace a key that was
+logged.
+
 The floor matches a name after it removes `_`, `-`, `.` and whitespace and
 lowers the case, so `accessKey`, `access-key` and `access_key` are one name.
 
@@ -57,11 +111,8 @@ these fields on purpose, for example the public id of an access key as
 `access_key_id` or a total as `tot_price`, log it under a name the floor does
 not match (`key_id`, `total_price`). Search your models that use
 `LogsActivityTrait` and your `withProperties()` calls for these names before
-you upgrade.
-
-`$activity->increment()` and `decrement()` on a stored entry now throw a
-`LogicException`, and `Audit::recordErasure()` throws an
-`InvalidArgumentException` for a value that is not a UUID.
+you upgrade. The floor also applies to the keys of `laravel-settings` changes in
+the log.
 
 ## From 1.0.0-rc.10 to 1.0.0-rc.11
 

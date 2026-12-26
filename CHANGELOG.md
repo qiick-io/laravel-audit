@@ -8,6 +8,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.12] - 2026-12-26
+
+### Added
+
+- **Runbook for a protected copy of the security logs.** [Export the security logs to separate storage](docs/runbooks/security-log-export.md) describes a collector with its own database role, a store the application cannot change, and how to verify both (ASVS 5.0.0, 16.4.3) (#24).
+
+### Changed
+
+- **Public API.** `ActivityAnonymiser::requestContextKeys()`, `ErasureSubjectData::identifierForms()` and `CleanActivityLogAction::executeWithResult()` are marked `@internal`: only the package calls them. `docs/public-api.md` lists every `@internal` method of a public class.
+- **Threat model.** The README says that `audit:verify` does not report a deleted security entry that is older than `audit.retention_days`.
+- **Verification runbook.** `audit:verify` keeps about 1 kB per erased entry in memory. The runbook says when to raise PHP's memory limit.
+- **Buffered logging.** The README says that an entry the database refuses blocks the buffer of its process. Production refuses the buffer.
+- **Support policy.** `SECURITY.md` says how long a major version is supported. The current major version gets every fix. The previous one gets security fixes for 6 months after the next one ships, and never past the end of security support of the newest Laravel version it supports. New Laravel versions are added in minor releases.
+
+### Fixed
+
+- **Erasure of long values.** The address pattern of the anonymiser started again after every dot, so erasing an entry with a long value of dotted words (100 kB and more) took seconds to minutes inside the erasure transaction. It now reads each value once. The addresses it matches are the same.
+- **Erasure of stored JSON that PHP cannot decode.** When such a column held a string of about 10 kB or more, the pattern that reads one string failed and the column kept every string as it was, while the entry was recorded as erased. Strings of any length are now read. If a pattern still cannot read a column, the erasure stops with a `RuntimeException` and is rolled back.
+- **Long scans on MySQL and MariaDB.** Since the size-bounded pages, an erasure or export read every remaining matching entry again for each 1,000 entries, so the time grew with the square of the history: 400,000 entries took 38 seconds for the keys alone. The keys of 50 pages are now read at a time, which takes 1 second.
+- **Large entries.** A few hundred entries of 1 MB made `audit:seal`, `audit:verify`, `audit:prune` and `AuditExporter::export()` exceed PHP's memory limit, so sealing and retention stopped. They now read at most 1,000 entries or 8 MiB at a time, as the erasure does. A single larger entry is still read as a whole.
+- **MySQL sort memory.** On MySQL, one entry larger than the sort buffer (256 KiB by default) could stop context expiry in `audit:prune`, `AuditEraser::erase()`, `ActivityAnonymiser::anonymiseBatch()` and the export with error 1038, "Out of sort memory".
+- **Purge lock.** `audit:prune` also releases its lock when a PHP fatal error, such as the memory limit, ends the run. The lock stayed for 24 hours.
+- **Retried writes.** `AuditWriteException` takes only the driver's own message for a deadlock. A description that said "deadlock detected" made `DB::transaction()` run its callback again for any failed write.
+- **`Audit::recordErasure()`** refuses a value that is not a UUID with an `InvalidArgumentException` on every engine. PostgreSQL threw a `QueryException` that held the value.
+- **Stored entries.** The model also refuses `increment()` and `decrement()` on an entry.
+
+### Security
+
+- **Batched erasure.** `ActivityAnonymiser::anonymiseBatch()` left the UUID of the person's API key in their entries when the product followed the README. It now scrubs the public ids it is given, as `AuditEraser::erase()` does.
+- **Secret floor.** More names are redacted by default. One-time codes: `passcode`, `totp`, `otp_code`, `verification_code`, `security_code`, `backup_code`, `mfa_code`, `2fa_code`, `login_code`, `sms_code`, `one_time_code`. Keys: `encryption_key`, `decryption_key`, `access_key`, `license_key`, `licence_key`, `ssh_key`, `hmac_key`, `webhook_signing_key`, and `code_verifier`, `client_assertion`, `salt`. Card data: `card_number`, `card_cvc`, `card_cvv`, `cvv2`, `cvc`. A model that logged such an attribute stored its value in clear text unless the cast or `audit.sensitive_parts` covered it. The codes and card names are also redacted when the value is a number.
+
+### Upgrade notes
+
+- Repeat the batched erasures of people who had an API key: see [UPGRADING](UPGRADING.md#repeat-batched-erasures-of-people-who-had-an-api-key).
+- If your product deleted the API key of an erased person, [UPGRADING](UPGRADING.md#repeat-batched-erasures-of-people-who-had-an-api-key) says where to find its UUID.
+- An erasure by an earlier release can have left personal data in an entry whose stored JSON PHP cannot decode. This is rare: [UPGRADING](UPGRADING.md#find-erased-entries-that-php-cannot-decode) lists such entries.
+- The values of the names added to the secret floor are now stored as `[redacted]`, also under names that only contain one of them (`totp` matches `tot_price`), and no setting takes a built-in name off the floor: see [UPGRADING](UPGRADING.md#more-names-are-redacted).
+
 ## [1.0.0-rc.11] - 2026-12-25
 
 ### Changed
@@ -676,7 +714,8 @@ First pre-release. Before `1.0.0` any minor version may break the public API
   `composer.json` `require` entry with constraint rationale, usage,
   maintainer, license, known risk and an in-package exit plan.
 
-[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.11...HEAD
+[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.12...HEAD
+[1.0.0-rc.12]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.11...v1.0.0-rc.12
 [1.0.0-rc.11]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.10...v1.0.0-rc.11
 [1.0.0-rc.10]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.9...v1.0.0-rc.10
 [1.0.0-rc.9]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.8...v1.0.0-rc.9
