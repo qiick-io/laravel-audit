@@ -57,6 +57,10 @@ final class SecretCastsRecord extends Model
             'secret_day' => 'immutable_date',
             'session_closed' => 'immutable_datetime',
             'pin' => 'integer',
+            'verification_code' => 'integer',
+            'card_number' => 'int',
+            'backup_codes_count' => 'integer',
+            'totp_enabled' => 'boolean',
         ];
     }
 }

@@ -15,8 +15,14 @@ and the public properties of readonly value objects. Internal on purpose:
 `AuditBootChecks`, `PruneActivityLogCommand` (the command name is public, not
 the class), `StringKeyedMorphMany`, `ActivityAttributionService`,
 `ActivityLoggerService`, `RetentionPurgeService`, `SettingsChangeLogService` (bound for laravel-settings, see the README) and
-`SecretAttributeFloorService`. `AuditContext::rememberHttpRequest()`
-and `AuditContext::httpRequest()` are `@internal` methods of a public class.
+`SecretAttributeFloorService`. A method marked `@internal` in a public class is
+not public either: `AuditContext::rememberHttpRequest()` and `httpRequest()`,
+`ActivityAnonymiser::requestContextKeys()`, `assertSafeTombstone()` and
+`rowOwnership()`, `ErasureSubjectData::identifierForms()`, `tokenPattern()` and
+`sameToken()`, `CleanActivityLogAction::executeWithResult()`,
+`LogActivityAction::prepareForWrite()`, `Activity::reservedColumns()` and
+`lookupUuid()`, `MorphReferenceData::assertValidId()` and
+`AuditWriteException::fromDatabaseException()`.
 
 `Qiick\Audit\Audit` is this package's organisation stamp; it is unrelated to
 the `Qiick\ApiKeys\Audit` helper, so import it by its full name where both
@@ -104,13 +110,15 @@ entries under a legal hold, erasure proofs or entries within the security minimu
 `Audit::recordErasure(array $publicIds): void` proves in the audit chain that the
 product removed personal data from these entries. It runs in the caller's
 transaction, sets `anonymised_at`, deletes the personal salts and refuses entries
-that are missing, under a legal hold or proofs themselves.
+that are missing, under a legal hold or proofs themselves (`LogicException`), and
+values that are not UUIDs (`InvalidArgumentException`).
 
 `Audit::erasureTombstone(): string` returns the validated `audit.erasure_tombstone`.
 
 `ActivityAnonymiser::anonymiseBatch(ErasureSubjectData $subject, array $publicIds, int $afterId = 0, int $limit = 500): ErasureBatchData`
 erases at most `$limit` (1 to 1,000) entries in ascending id order and records
-their proof in the same transaction. `lastId`, `anonymisedRows`, `heldUntil` and
+their proof in the same transaction. The public ids are also scrubbed as
+identifiers. `lastId`, `anonymisedRows`, `heldUntil` and
 `hasMoreRows` tell the product how to continue. It dispatches no event.
 
 `ActivityAnonymiser::concernsPerson(stdClass $row, ErasureSubjectData $subject, array $publicIds): bool`

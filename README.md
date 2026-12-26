@@ -139,12 +139,26 @@ the log. A value is secret when the model casts it as `encrypted*` or
 or when its name contains a secret part: `password`, `secret`, `token`,
 `private_key`, `api_key`, `two_factor`, `recovery_code`, `remember`,
 `passphrase`, `passwd`, `credential`, `authorization`, `cookie`, `session`,
-`segreto`, plus `audit.sensitive_parts` (for names in other languages). A
+`segreto`, the one-time codes `passcode`, `totp`, `otp_code`,
+`verification_code`, `security_code`, `backup_code`, `mfa_code`, `2fa_code`,
+`sms_code` and `one_time_code`, the keys `encryption_key`,
+`decryption_key`, `access_key`, `license_key`, `ssh_key`, `hmac_key` and
+`webhook_signing_key`, `code_verifier`, `client_assertion`, `card_number`,
+`card_cvc`, `card_cvv` and `cvv2`, plus
+`audit.sensitive_parts` (for names in other languages). Separators are removed
+before a part is compared, so `totp` also matches `tot_price`. A
 name with a secret part is not redacted when the name ends in `_at` / `_on`
 or the cast is a date, a boolean or an integer: `two_factor_confirmed_at`
 records who turned two-factor on, and its value is a time. Short
-abbreviations (`pwd`, `pass`, `otp`, `pin`, `cvv`, `iban`, `dsn`) are exact
-names only.
+abbreviations (`pwd`, `pass`, `otp`, `pin`, `cvv`, `cvc`, `salt`, `iban`,
+`dsn`) are exact names only. A code or a card number is often a number, so
+the exact names `passcode`, `otp_code`, `totp_code`, `verification_code`,
+`security_code`, `backup_code(s)`, `mfa_code`, `2fa_code`, `login_code`,
+`sms_code`, `one_time_code`, `card_number`, `card_cvc`, `card_cvv` and `cvv2`
+are redacted whatever the value or the cast. `code` and `key` alone are never
+secret. A
+built-in name cannot be taken off the floor: a field that must stay readable
+needs a name the floor does not match.
 
 This holds by name, by JSON path (`settings->secret`), through a relation
 (`owner.password`) and at any depth inside a logged JSON value. A relation
@@ -163,8 +177,8 @@ with passwords, are redacted even under ordinary keys. Callers must still
 keep arbitrary secrets out of descriptions and other log inputs.
 
 Audit rows are written once: the model refuses to update or delete a stored
-row, with or without model events (`saveQuietly()`, `deleteQuietly()`,
-`Model::withoutEvents()`), and the package columns are not mass-assignable,
+row, also through `increment()` and `decrement()`, with or without model events
+(`saveQuietly()`, `deleteQuietly()`, `Model::withoutEvents()`), and the package columns are not mass-assignable,
 even inside `Model::unguarded()`. This guards against
 mistakes, not against product code: `Activity::query()->update()` and
 `->delete()` go through the query builder, which the anonymiser and the purge
@@ -282,6 +296,8 @@ history with `Activity::inLog('settings')` and `properties->setting->key`.
   events are lost when the process dies. Elsewhere, buffered entries follow
   the transaction they were logged in: a rollback drops them, and a retry
   writes them once.
+  An entry the database refuses stays in the buffer, so every later flush of
+  that process fails with the same `AuditWriteException` until it ends.
 - **Erasure joins the caller's transaction** as a savepoint on the activity
   model's connection. The erasure event is dispatched after the outermost
   commit of that connection. Rolling back the audit transaction undoes the
@@ -334,7 +350,8 @@ binding implements `AuditAnonymiserContract`, which declares `anonymise()`,
 New rows use indexed ownership lookups. Historical rows can require a
 chunked JSON scan within the erasure transaction. A replacement anonymiser
 also triggers a check of held rows in scope. Pages are limited to 1,000 rows
-and 8 MiB; a single larger row is read as a whole. Run large erasures through the
+and 8 MiB; a single larger row is read as a whole. `audit:seal`, `audit:verify`,
+context expiry and the export read in the same pages. Run large erasures through the
 product’s queue. Queue the erasure request’s public ID and resolve the
 identifiers inside the job. For a long history, [erase in batches](#erasing-in-batches).
 
@@ -384,7 +401,7 @@ use Qiick\Audit\Data\MorphReferenceData;
 $subject = new ErasureSubjectData(
     refs: [new MorphReferenceData((new User)->getMorphClass(), $userId), new MorphReferenceData(User::class, $userId)],
     tombstone: Audit::erasureTombstone(),
-    identifiers: [$email, $username, $displayName, $userPublicId, $principalPublicId],
+    identifiers: [$email, $username, $displayName],
 );
 $batch = app(ActivityAnonymiser::class)->anonymiseBatch($subject, [$userPublicId, $principalPublicId, $apiKeyPublicId], $afterId, limit: 500);
 ```
@@ -396,8 +413,8 @@ The package does not drive the batches. Your product does the rest:
 - Keep the earliest `$batch->heldUntil` of the pass. Entries under a legal hold
   were left alone: start again from 0 at that time.
 - Dispatch your own event when the last pass ends. A batch dispatches none.
-- Pass both morph types of the user, as above, and the UUIDs among the
-  identifiers. `AuditEraser` does this for you, a batch does not.
+- Pass both morph types of the user, as above. `AuditEraser` does this for you,
+  a batch does not. The public UUIDs are scrubbed as identifiers in both.
 - Do not log a `QueryException` of a batch: its message can contain the
   person's data. It is thrown as it is, so you can retry a deadlock.
 
@@ -424,7 +441,8 @@ DB::transaction(function () use ($ids, $publicIds): void {
 salts and writes a signed proof of their content. Call it after the change and
 in the same transaction on the audit connection. It throws a `LogicException`,
 which rolls the change back, when there is no transaction or when an entry does
-not exist, is under a legal hold or is itself a proof. It proves whatever the
+not exist, is under a legal hold or is itself a proof. A value that is not a UUID
+is an `InvalidArgumentException`. It proves whatever the
 entries contain at that moment, so call it only for an erasure.
 
 A replacement `AuditAnonymiserContract` needs it in `anonymise()`. In
@@ -578,9 +596,10 @@ types. For custom stores, verify that `lock()` uses the same shared backend
 in every process.
 
 An overlapping live run fails before reading the audit table.
-The purge releases its lock when it finishes or throws. If it is killed
-before cleanup, the lock remains held until its lease expires, 24 hours
-after acquisition.
+The purge releases its lock when it finishes or throws, and when a PHP fatal
+error such as the memory limit ends it. If the process is killed, or runs out of
+memory again while PHP reports that error, the lock remains held until its lease
+expires, 24 hours after acquisition.
 Set `audit.prune.schedule` to `false` when you schedule it yourself. Deletes run
 in chunks on the write connection and recheck the age and hold guards.
 
@@ -788,9 +807,16 @@ trusted. The application's database credentials are trusted with the table.
 - **Completeness of audit evidence.** Independent checkpoints or an external
   log store can establish that a database writer did not delete the tail or
   the entire chain. Products that need protected security logs (ASVS 5.0
-  V16.4) export `audit.security_log_names` to separate storage (#24).
+  V16.4) export `audit.security_log_names` to separate storage: see the
+  [export runbook](./docs/runbooks/security-log-export.md).
 - Free text the anonymiser cannot recognise, rows written after an erasure
   run, application logs, queues, replicas and backups ("Erasure perimeter").
+- **Deleted security entries between the two floors.** `audit:verify` accepts
+  a gap after an entry older than `audit.retention_days`, because the purge may
+  have left it. It cannot tell the log of a deleted entry, so a database writer
+  who deletes a sealed security entry younger than
+  `audit.security_retention_days` is not reported either. The protected export
+  above covers this.
 - Authorization of who may read the log, and escaping when it is rendered.
 - Externa 1.x's backfill and dual write (A12).
 
@@ -815,6 +841,7 @@ This package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) 
 
 - [Dependency register](./docs/dependencies.md)
 - [Security checklist](./docs/security-checklist.md)
+- [Export the security logs to separate storage](./docs/runbooks/security-log-export.md)
 
 ## Security
 

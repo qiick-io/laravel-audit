@@ -49,7 +49,8 @@ use UnexpectedValueException;
  * retention prune deletes the row once hold and floor have passed.
  *
  * It never deletes a row and never changes the event, the log, the
- * timestamps, the morphs or the principal columns (A8). It never throws on stored JSON or free text.
+ * timestamps, the morphs or the principal columns (A8). Stored JSON or free text that PHP cannot decode
+ * is scrubbed as text. If a pattern cannot read it either, the erasure stops and is rolled back.
  * It is idempotent: a row whose content does not change and that is already
  * marked is skipped. Rows are read in id order inside one transaction, in
  * pages bounded by count and size.
@@ -61,9 +62,19 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
     /**
      * Mailboxes with Unicode local-parts and letter-aware edges (A14).
      * ASCII-only local parts would mask the suffix of `é.ada@…` and leave the
-     * full IDN address unmatched after restore.
+     * full IDN address unmatched after restore. A match starts where a run
+     * of local-part characters starts, or one separator after the previous address
+     * (`a@b.org-c@d.org` holds two), and never gives characters back, so a long value
+     * of dotted words is read once instead of once per dot.
      */
-    private const string EMAIL_PATTERN = '/(?<![\p{L}\p{N}])[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.[\p{L}]{2,}(?![\p{L}\p{N}])/iu';
+    private const string EMAIL_PATTERN = '/(?:(?<![\p{L}\p{N}._%+-])|\G[._%+-]\K)[\p{L}\p{N}._%+-]++@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.[\p{L}]{2,}(?![\p{L}\p{N}])/iu';
+
+    /**
+     * One stored JSON string. Each loop keeps what it read, so a string of any
+     * length needs no more stack than a short one: the simpler `(?:\\.|[^"\\])*`
+     * fails on a value of about 10 kB.
+     */
+    private const string JSON_STRING_PATTERN = '"[^"\\\\]*+(?:\\\\.[^"\\\\]*+)*+"';
 
     /** Placeholder host for masking mailboxes during username scrubbing. */
     private const string MAILBOX_MASK_PREFIX = "\x00MB";
@@ -87,7 +98,13 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         return ['ip', 'ip_address', 'user_agent', 'email', 'username', 'name', 'first_name', 'last_name'];
     }
 
-    /** @return list<string> Normalised request-context keys shared by erasure and export. */
+    /**
+     * Normalised request-context keys shared by erasure and export.
+     *
+     * @internal
+     *
+     * @return list<string>
+     */
     public static function requestContextKeys(): array
     {
         return ['ip', 'ipaddress', 'useragent'];
@@ -138,7 +155,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
      * A database failure is thrown as it is, so the caller can retry a
      * deadlock. Its message can contain the person's data: do not log it.
      *
-     * @param  list<string>  $publicIds  the person's user, principal and API key UUIDs
+     * @param  list<string>  $publicIds  the person's user, principal and API key UUIDs, also scrubbed as identifiers
      * @param  int  $afterId  0 for the first batch, then `lastId` of the previous one
      * @param  int  $limit  the entries to read, at most 1,000
      */
@@ -158,6 +175,8 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
 
         self::assertSafeTombstone($subject->tombstone);
         $publicIds = array_map(strtolower(...), $publicIds);
+        // As AuditEraser does: the properties hold the same UUIDs.
+        $subject = new ErasureSubjectData($subject->refs, $subject->tombstone, [...$subject->identifiers, ...$publicIds]);
         $activityModel = Activity::newConfiguredModel();
         $connection = $activityModel->getConnection();
 
@@ -166,7 +185,8 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
             $personalKeys = $this->personalKeys();
             $query = $this->candidateQuery($activityModel, $subject, $publicIds, null);
             // The ids alone decide the cursor, so the size of the entries cannot change it. pluck() alone would still read every selected column.
-            $batchIds = (clone $query)->select('id')->where('id', '>', $afterId)->orderBy('id')->limit($limit)->pluck('id')->all();
+            $batchIds = ActivityPageService::withoutJsonInSort((clone $query)->select('id')->where('id', '>', $afterId))
+                ->orderBy('id')->limit($limit)->pluck('id')->all();
             $anonymisedPublicIds = [];
             $keptIds = [];
 
@@ -237,9 +257,9 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         $subjectIdColumn = Activity::idColumn('subject_id');
         $causerIdColumn = Activity::idColumn('causer_id');
 
-        foreach ($candidateQuery->select('*')->lazyById() as $candidate) {
+        foreach (self::pagedRows($candidateQuery->select('*')) as $candidate) {
             if (self::rowOwnership($candidate, $subject, $publicIds, $subjectIdColumn, $causerIdColumn) !== null) {
-                yield get_object_vars((object) $candidate);
+                yield get_object_vars($candidate);
             }
         }
     }
@@ -335,11 +355,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
      */
     private static function pagedRows(Builder $candidates): Generator
     {
-        foreach (ActivityPageService::idPages($candidates, ['description', 'properties', 'attribute_changes']) as $pageIds) {
-            foreach ((clone $candidates)->whereIn('id', $pageIds)->orderBy('id')->get() as $row) {
-                yield $row;
-            }
-        }
+        return ActivityPageService::rows($candidates, ['description', 'properties', 'attribute_changes'], hasJsonFilter: true);
     }
 
     /**
@@ -766,7 +782,8 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         $encodedTombstone = json_encode($tombstone, JSON_THROW_ON_ERROR);
 
         $patched = preg_replace_callback(
-            '/("(?:\\\\.|[^"\\\\])*")(\s*:\s*)("(?:\\\\.|[^"\\\\])*"|true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/',
+            // (*SKIP): a string that no colon follows is not a key, and no match can start inside it.
+            '/('.self::JSON_STRING_PATTERN.')(*SKIP)(\s*:\s*)('.self::JSON_STRING_PATTERN.'|true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/',
             function (array $match) use ($personalKeys, $encodedTombstone, &$isDirty): string {
                 $key = json_decode($match[1]);
 
@@ -783,10 +800,10 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
                 return $match[1].$match[2].$encodedTombstone;
             },
             $raw,
-        ) ?? $raw;
+        ) ?? throw new RuntimeException('The stored JSON text could not be scrubbed.');
 
         $patched = preg_replace_callback(
-            '/"(?:\\\\.|[^"\\\\])*"/',
+            '/'.self::JSON_STRING_PATTERN.'/',
             function (array $match) use ($identifiers, $tombstone, $shouldScrubPatterns, $encodedTombstone, &$isDirty): string {
                 $decoded = json_decode($match[0]);
 
@@ -807,7 +824,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
                 return json_encode($scrubbed, JSON_THROW_ON_ERROR);
             },
             $patched,
-        ) ?? $patched;
+        ) ?? throw new RuntimeException('The stored JSON text could not be scrubbed.');
 
         return $isDirty ? $patched : null;
     }

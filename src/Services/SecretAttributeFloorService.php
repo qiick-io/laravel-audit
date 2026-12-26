@@ -71,8 +71,9 @@ final class SecretAttributeFloorService
 
     /**
      * Parts of a name that make it secret wherever they appear. Short
-     * abbreviations (`pass`, `pin`) are exact names instead, or they would
-     * match `passport` or `shipping`.
+     * abbreviations (`pass`, `pin`, `salt`) are exact names instead, or they
+     * would match `passport`, `shipping` or `basalt`. A part is never a bare
+     * `code` or `key`: those name too many ordinary fields.
      *
      * @return list<string>
      */
@@ -81,6 +82,11 @@ final class SecretAttributeFloorService
         return [
             'password', 'secret', 'token', 'privatekey', 'apikey', 'twofactor', 'recoverycode', 'remember',
             'passphrase', 'passwd', 'credential', 'authorization', 'cookie', 'session', 'segreto',
+            'passcode', 'totp', 'otpcode', 'verificationcode', 'securitycode', 'backupcode',
+            'encryptionkey', 'accesskey', 'licensekey', 'licencekey', 'sshkey', 'hmackey',
+            'codeverifier', 'clientassertion', 'cardnumber',
+            'mfacode', '2facode', 'smscode', 'onetimecode', 'cardcvc', 'cardcvv', 'cvv2',
+            'decryptionkey', 'webhooksigningkey',
         ];
     }
 
@@ -110,6 +116,27 @@ final class SecretAttributeFloorService
             'iban',
             'signing_key',
             'dsn',
+            'cvc',
+            'salt',
+            // Codes and card data are often numbers, which a name part alone leaves readable.
+            'passcode',
+            'otp_code',
+            'totp_code',
+            'verification_code',
+            'security_code',
+            'backup_code',
+            'backup_codes',
+            'mfa_code',
+            '2fa_code',
+            'login_code',
+            'sms_code',
+            'one_time_code',
+            'card_number',
+            'card_cvc',
+            'card_cvv',
+            'cvv2',
+            'decryption_key',
+            'webhook_signing_key',
         ];
     }
 

@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace Qiick\Audit\Actions;
 
+use Generator;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Carbon;
 use JsonException;
 use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Services\ActivityChainService;
+use Qiick\Audit\Services\ActivityPageService;
 use stdClass;
 
 /**
@@ -35,14 +37,10 @@ final readonly class ClearExpiredContextAction
 
         return $connection->transaction(function () use ($activity, $connection, $expired, $ids): int {
             // Selected again under the lock: a legal hold can have started since.
-            $entries = (clone $expired)->whereIn('id', $ids)->orderBy('id')->lockForUpdate()->get(['id', 'public_id', 'properties']);
+            $entries = $this->entriesWithContext((clone $expired)->lockForUpdate(), $ids);
             $clearedPublicIds = [];
 
             foreach ($entries as $entry) {
-                if (! $this->hasContext($entry)) {
-                    continue;
-                }
-
                 $connection->table($activity->getTable())->where('id', $entry->id)->update([
                     'properties' => $this->withoutContext($entry),
                     'anonymised_at' => $activity->fromDateTime(Carbon::now('UTC')),
@@ -60,9 +58,22 @@ final readonly class ClearExpiredContextAction
         });
     }
 
-    public function hasContext(stdClass $entry): bool
+    /**
+     * The entries that hold a configured key at their top level, in id order
+     * and in pages bounded by size.
+     *
+     * @param  list<int|string>  $ids
+     * @return Generator<int, stdClass>
+     */
+    public function entriesWithContext(Builder $expired, array $ids): Generator
     {
-        return $this->withoutContext($entry) !== $entry->properties;
+        $entries = (clone $expired)->whereIn('id', $ids)->select(['id', 'public_id', 'properties']);
+
+        foreach (ActivityPageService::rows($entries, ['properties'], hasJsonFilter: true) as $entry) {
+            if ($this->withoutContext($entry) !== $entry->properties) {
+                yield $entry;
+            }
+        }
     }
 
     /**

@@ -3,6 +3,117 @@
 This guide covers the pre-release sequence and the transition to the first
 release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
+## From 1.0.0-rc.11 to 1.0.0-rc.12
+
+The package has no new migration and no configuration change. Check these points
+before you upgrade:
+
+- **More names are redacted by default, and no setting turns this off.** Search
+  your logged fields first: see [More names are redacted](#more-names-are-redacted).
+- Erasures by an earlier release can have left personal data in two cases:
+  [people who had an API key](#repeat-batched-erasures-of-people-who-had-an-api-key),
+  when you erase in batches, and
+  [entries that PHP cannot decode](#find-erased-entries-that-php-cannot-decode).
+
+`$activity->increment()` and `decrement()` on a stored entry now throw a
+`LogicException`, and `Audit::recordErasure()` throws an
+`InvalidArgumentException` for a value that is not a UUID. An erasure that cannot
+read a stored JSON column now stops with a `RuntimeException` and is rolled back.
+Before, it recorded the entry as erased and left the column as it was.
+
+**After large entries stopped a run.** `audit:seal` continues by itself with the
+next run. If `audit:prune` reported a fatal memory error on the old release and
+now answers "An audit purge is already running", its lock ends 24 hours after
+that run started.
+
+### Repeat batched erasures of people who had an API key
+
+With `ActivityAnonymiser::anonymiseBatch()` in rc.10 and rc.11, the UUID of the
+person's API key stayed in the `api_key_id` column and property of an entry,
+unless your product passed it among the identifiers too, as `AuditEraser::erase()`
+does. Run the batches again from `$afterId` 0 with the same `$publicIds`: entries
+that still hold a UUID are scrubbed and proved again, the others are left as they
+are. `audit:verify` does not report this. From this release a batch scrubs the
+`$publicIds` itself, so you can remove them from the identifiers.
+
+If your product deleted the key and no longer knows its UUID, read it from the
+entries: the `api_key_id` column of the entries the person caused still holds
+it. Pass only the UUIDs of keys that belonged to this person.
+
+### Find erased entries that PHP cannot decode
+
+This is rare. PHP cannot decode stored JSON with a key that starts with `\u0000`,
+half of a surrogate pair such as `\ud800`, or more than 512 levels. When such a
+column also held a string of about 10 kB or more, an erasure in any earlier
+release left the column as it was and still marked the entry as erased. This
+lists the erased entries with such a column, long strings or not:
+
+```php
+use Illuminate\Support\Facades\DB;
+
+DB::table('activity_log')
+    ->whereNotNull('anonymised_at')
+    ->select(['id', 'properties', 'attribute_changes'])
+    ->lazyById(100)
+    ->filter(function (object $entry): bool {
+        foreach ([$entry->properties, $entry->attribute_changes] as $json) {
+            json_decode($json ?? 'null');
+
+            if (json_last_error() !== JSON_ERROR_NONE) {
+                return true;
+            }
+        }
+
+        return false;
+    })
+    ->each(fn (object $entry) => dump($entry->id));
+```
+
+If it lists an entry of a person you erased, repeat that erasure on this release
+with the same identifiers. The list can also name entries that only lost their
+expired context in `audit:prune`: they need nothing. The erasure scrubs and proves the entry again, and leaves the entries
+that are already clean as they are.
+
+### More names are redacted
+
+Entries already stored do not change: a secret that one of them holds in clear
+text stays until the retention purge deletes the entry, so replace a key that was
+logged.
+
+The floor matches a name after it removes `_`, `-`, `.` and whitespace and
+lowers the case, so `accessKey`, `access-key` and `access_key` are one name.
+
+- **Always redacted, whatever the value or the cast,** when the whole name is
+  one of: `passcode`, `otp_code`, `totp_code`, `verification_code`,
+  `security_code`, `backup_code`, `backup_codes`, `mfa_code`, `2fa_code`,
+  `login_code`, `sms_code`, `one_time_code`, `card_number`, `card_cvc`,
+  `card_cvv`, `cvv2`, `cvc`, `salt`, `decryption_key`, `webhook_signing_key`.
+  `verification_code => 123456` and a `card_number` cast as an integer are
+  stored as `[redacted]`.
+- **Redacted when the name contains one of these parts:** the names above
+  except `cvc`, `salt` and `login_code`, and `totp`, `encryption_key`, `access_key`,
+  `license_key` (or `licence_key`), `ssh_key`, `hmac_key`, `code_verifier`,
+  `client_assertion`. So `email_verification_code` and `stripe_access_key`
+  are redacted too. As for the other built-in parts, a part alone keeps the
+  value when the name ends in `_at` or `_on`, when the model casts it as a
+  date, a boolean or an integer, and for a boolean or a number in
+  `properties`: `totp_enabled`, `backup_codes_count` and
+  `email_verification_code => 123456` stay readable. Give a numeric code one
+  of the exact names above, or add its name to `audit.sensitive_attributes`.
+
+Because separators are removed first, a part also matches across two words.
+`totp` matches `tot_price`, `tot_paid` and `tot_pages`, and `passcode` matches
+`bypass_code` and `compass_code`: a text value under such a name is now
+`[redacted]`. `code`, `key`, `key_id` and `pin_code` are logged as before.
+
+No setting takes a built-in name off the floor. If your product logs one of
+these fields on purpose, for example the public id of an access key as
+`access_key_id` or a total as `tot_price`, log it under a name the floor does
+not match (`key_id`, `total_price`). Search your models that use
+`LogsActivityTrait` and your `withProperties()` calls for these names before
+you upgrade. The floor also applies to the keys of `laravel-settings` changes in
+the log.
+
 ## From 1.0.0-rc.10 to 1.0.0-rc.11
 
 The package has no new migration. Check these points before you upgrade:
@@ -140,8 +251,8 @@ request to record. The `sync` queue driver still runs inside the request.
 **Change your export code before taking this release.**
 
 - `AuditExporter::export()` returns `rows` as a `LazyCollection`, not an array.
-  `json_encode()` still writes every row. Iterate it, or call `->all()` where
-  code needs an array and the whole export fits in memory.
+  Iterate it and write one row at a time. `json_encode()` and `->all()` still
+  work, but they hold the whole export in memory: 50,000 entries can exceed 128 MB.
 - `ownedRowsForExport()` on the anonymiser now returns a generator, not an
   array. `array_column()`, `count()`, an `array` type or an index on its result
   fails: iterate it once, or wrap it in `iterator_to_array($rows, false)`. An

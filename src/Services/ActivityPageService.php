@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace Qiick\Audit\Services;
 
 use Generator;
+use Illuminate\Database\MySqlConnection;
 use Illuminate\Database\Query\Builder;
 use Qiick\Audit\Anonymisation\AuditRowBytesExpression;
+use stdClass;
 
 /**
  * Splits a scan into pages bounded by row count and by stored bytes. Entries
@@ -33,34 +35,106 @@ final class ActivityPageService
     }
 
     /**
-     * The ids of the matching rows in ascending order, one list per page. Only
-     * ids and sizes are read here, unlocked: the caller reads the rows of one
-     * page at a time. A row larger than the byte limit gets a page of its own.
+     * The keys read by one sorted statement. On MySQL that statement reads every
+     * remaining match (see withoutJsonInSort()), so one per page would make a
+     * scan of a long history quadratic.
+     *
+     * @return positive-int
+     */
+    public static function maxKeysPerScan(): int
+    {
+        return 50 * self::maxRows();
+    }
+
+    /**
+     * The matching rows in ascending order of the key, while at most one page
+     * is in memory. A lock on the query also covers the reads of keys and sizes.
      *
      * @param  list<string>  $sizedColumns  the columns that count towards the byte limit
+     * @param  string  $key  a unique column the query selects
+     * @param  bool  $hasJsonFilter  whether a condition of the query reads a JSON column
+     * @return Generator<int, stdClass>
+     */
+    public static function rows(Builder $query, array $sizedColumns, string $key = 'id', bool $hasJsonFilter = false): Generator
+    {
+        foreach (self::idPages($query, $sizedColumns, $key, $hasJsonFilter) as $pageKeys) {
+            // Sorted here, because MySQL cannot sort large JSON: see withoutJsonInSort().
+            foreach ((clone $query)->whereIn($key, $pageKeys)->get()->sortBy($key) as $row) {
+                yield $row;
+            }
+        }
+    }
+
+    /**
+     * The keys of the matching rows in ascending order, one list per page. Only
+     * keys and sizes are read here: the caller reads the rows of one page at a
+     * time. A row larger than the byte limit gets a page of its own.
+     *
+     * @param  list<string>  $sizedColumns  the columns that count towards the byte limit
+     * @param  string  $key  a unique column
+     * @param  bool  $hasJsonFilter  whether a condition of the query reads a JSON column
      * @return Generator<int, non-empty-list<int|string>>
      */
-    public static function idPages(Builder $query, array $sizedColumns): Generator
+    public static function idPages(Builder $query, array $sizedColumns, string $key = 'id', bool $hasJsonFilter = false): Generator
     {
-        $sizes = (clone $query)->select('id')->addSelect(new AuditRowBytesExpression($sizedColumns));
-        $ids = [];
+        $pageKeys = [];
         $pageBytes = 0;
+        $lastKey = null;
 
-        foreach ($sizes->lazyById(self::maxRows()) as $row) {
-            /** @var object{id: int|string, row_bytes: int} $row */
-            if ($ids !== [] && (count($ids) === self::maxRows() || $pageBytes + $row->row_bytes > self::maxBytes())) {
-                yield $ids;
+        do {
+            $remaining = (clone $query)->select($key);
 
-                $ids = [];
-                $pageBytes = 0;
+            if ($lastKey !== null) {
+                $remaining->where($key, '>', $lastKey);
             }
 
-            $ids[] = $row->id;
-            $pageBytes += $row->row_bytes;
+            /** @var list<int|string> $keys */
+            $keys = ($hasJsonFilter ? self::withoutJsonInSort($remaining) : $remaining)
+                ->orderBy($key)->limit(self::maxKeysPerScan())->pluck($key)->all();
+
+            foreach (array_chunk($keys, self::maxRows()) as $sizedKeys) {
+                $sizes = (clone $query)->whereIn($key, $sizedKeys)->select($key)->addSelect(new AuditRowBytesExpression($sizedColumns))->get();
+
+                foreach ($sizes->sortBy($key) as $row) {
+                    /** @var object{row_bytes: int} $row */
+                    if ($pageKeys !== [] && (count($pageKeys) === self::maxRows() || $pageBytes + $row->row_bytes > self::maxBytes())) {
+                        yield $pageKeys;
+
+                        $pageKeys = [];
+                        $pageBytes = 0;
+                    }
+
+                    /** @var int|string $rowKey */
+                    $rowKey = $row->{$key};
+                    $pageKeys[] = $rowKey;
+                    $pageBytes += $row->row_bytes;
+                }
+            }
+
+            $lastKey = end($keys);
+        } while (count($keys) === self::maxKeysPerScan());
+
+        if ($pageKeys !== []) {
+            yield $pageKeys;
+        }
+    }
+
+    /**
+     * The selected columns of a query that filters on a JSON column, ready to
+     * be sorted. A MySQL sort carries every JSON column the query reads, also
+     * in a condition, and fails with "Out of sort memory" when one entry is
+     * larger than the sort buffer (256 KiB by default). A derived table leaves
+     * them out, and its limit keeps MySQL from merging it into the query.
+     */
+    public static function withoutJsonInSort(Builder $query): Builder
+    {
+        if (! $query->getConnection() instanceof MySqlConnection) {
+            return $query;
         }
 
-        if ($ids !== []) {
-            yield $ids;
-        }
+        $sortable = $query->newQuery()->fromSub($query->limit(PHP_INT_MAX), 'entries');
+        $sortable->useWritePdo = $query->useWritePdo;
+
+        return $sortable;
     }
 }

@@ -113,9 +113,10 @@ it('counts each large column of an entry towards the size of a page', function (
         insertSizedActivity(0, ['properties' => null, 'retain_until' => now('UTC')->addDay(), $column => $column === 'description' ? $text : json_encode($text)]);
     }
 
+    // Not the reads of the ids (in order) and of the sizes.
     $pageReads = 0;
     DB::listen(function (QueryExecuted $query) use (&$pageReads): void {
-        $pageReads += str_starts_with($query->sql, 'select') && str_contains($query->sql, 'causer_id') && ! str_contains($query->sql, 'row_bytes') ? 1 : 0;
+        $pageReads += str_starts_with($query->sql, 'select') && str_contains($query->sql, 'causer_id') && ! str_contains($query->sql, 'row_bytes') && ! str_contains($query->sql, 'order by') ? 1 : 0;
     });
 
     expect(eraseMeasured(isDryRun: true)[0]->stores['activity_log']['kept'])->toBe($rowCount)
