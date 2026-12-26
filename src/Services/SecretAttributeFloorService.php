@@ -85,6 +85,8 @@ final class SecretAttributeFloorService
             'passcode', 'totp', 'otpcode', 'verificationcode', 'securitycode', 'backupcode',
             'encryptionkey', 'accesskey', 'licensekey', 'licencekey', 'sshkey', 'hmackey',
             'codeverifier', 'clientassertion', 'cardnumber',
+            'mfacode', '2facode', 'logincode', 'smscode', 'onetimecode', 'cardcvc', 'cardcvv', 'cvv2',
+            'decryptionkey', 'webhooksigningkey',
         ];
     }
 
@@ -116,6 +118,25 @@ final class SecretAttributeFloorService
             'dsn',
             'cvc',
             'salt',
+            // Codes and card data are often numbers, which a name part alone leaves readable.
+            'passcode',
+            'otp_code',
+            'totp_code',
+            'verification_code',
+            'security_code',
+            'backup_code',
+            'backup_codes',
+            'mfa_code',
+            '2fa_code',
+            'login_code',
+            'sms_code',
+            'one_time_code',
+            'card_number',
+            'card_cvc',
+            'card_cvv',
+            'cvv2',
+            'decryption_key',
+            'webhook_signing_key',
         ];
     }
 

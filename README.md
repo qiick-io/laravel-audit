@@ -140,15 +140,23 @@ or when its name contains a secret part: `password`, `secret`, `token`,
 `private_key`, `api_key`, `two_factor`, `recovery_code`, `remember`,
 `passphrase`, `passwd`, `credential`, `authorization`, `cookie`, `session`,
 `segreto`, the one-time codes `passcode`, `totp`, `otp_code`,
-`verification_code`, `security_code` and `backup_code`, the keys
-`encryption_key`, `access_key`, `license_key`, `ssh_key` and `hmac_key`,
-`code_verifier`, `client_assertion` and `card_number`, plus
-`audit.sensitive_parts` (for names in other languages). A
+`verification_code`, `security_code`, `backup_code`, `mfa_code`, `2fa_code`,
+`login_code`, `sms_code` and `one_time_code`, the keys `encryption_key`,
+`decryption_key`, `access_key`, `license_key`, `ssh_key`, `hmac_key` and
+`webhook_signing_key`, `code_verifier`, `client_assertion`, `card_number`,
+`card_cvc`, `card_cvv` and `cvv2`, plus
+`audit.sensitive_parts` (for names in other languages). Separators are removed
+before a part is compared, so `totp` also matches `tot_price`. A
 name with a secret part is not redacted when the name ends in `_at` / `_on`
 or the cast is a date, a boolean or an integer: `two_factor_confirmed_at`
 records who turned two-factor on, and its value is a time. Short
 abbreviations (`pwd`, `pass`, `otp`, `pin`, `cvv`, `cvc`, `salt`, `iban`,
-`dsn`) are exact names only. `code` and `key` alone are never secret. A
+`dsn`) are exact names only. A code or a card number is often a number, so
+the exact names `passcode`, `otp_code`, `totp_code`, `verification_code`,
+`security_code`, `backup_code(s)`, `mfa_code`, `2fa_code`, `login_code`,
+`sms_code`, `one_time_code`, `card_number`, `card_cvc`, `card_cvv` and `cvv2`
+are redacted whatever the value or the cast. `code` and `key` alone are never
+secret. A
 built-in name cannot be taken off the floor: a field that must stay readable
 needs a name the floor does not match.
 

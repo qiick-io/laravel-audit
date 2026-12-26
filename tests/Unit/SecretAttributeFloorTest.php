@@ -122,15 +122,36 @@ it('lists exactly the built-in names and parts', function (): void {
     expect(SecretAttributeFloorService::builtInAttributes())->toBe([
         'password', 'remember_token', 'two_factor_secret', 'two_factor_recovery_codes', 'key_hash',
         'previous_key_hash', 'secret', 'token_hash', 'private_key', 'pwd', 'pass', 'otp', 'pin', 'cvv',
-        'iban', 'signing_key', 'dsn', 'cvc', 'salt',
+        'iban', 'signing_key', 'dsn', 'cvc', 'salt', 'passcode', 'otp_code', 'totp_code', 'verification_code',
+        'security_code', 'backup_code', 'backup_codes', 'mfa_code', '2fa_code', 'login_code', 'sms_code',
+        'one_time_code', 'card_number', 'card_cvc', 'card_cvv', 'cvv2', 'decryption_key', 'webhook_signing_key',
     ])->and(SecretAttributeFloorService::builtInSecretParts())->toBe([
         'password', 'secret', 'token', 'privatekey', 'apikey', 'twofactor', 'recoverycode', 'remember',
         'passphrase', 'passwd', 'credential', 'authorization', 'cookie', 'session', 'segreto',
         'passcode', 'totp', 'otpcode', 'verificationcode', 'securitycode', 'backupcode',
         'encryptionkey', 'accesskey', 'licensekey', 'licencekey', 'sshkey', 'hmackey',
         'codeverifier', 'clientassertion', 'cardnumber',
+        'mfacode', '2facode', 'logincode', 'smscode', 'onetimecode', 'cardcvc', 'cardcvv', 'cvv2',
+        'decryptionkey', 'webhooksigningkey',
     ]);
 });
+
+it('redacts a code or a card number that is a number', function (string $key): void {
+    expect(secretFloor()->redactProperties([$key => 123456, 'nested' => [$key => 123456]]))
+        ->toBe([$key => SecretAttributeFloorService::REDACTED, 'nested' => [$key => SecretAttributeFloorService::REDACTED]]);
+})->with([
+    'passcode', 'otp_code', 'totp_code', 'verification_code', 'verificationCode', 'security_code', 'backup_code', 'backup_codes',
+    'mfa_code', '2fa_code', 'login_code', 'sms_code', 'one_time_code', 'card_number', 'Card-Number', 'card_cvc', 'card_cvv', 'cvv2', 'cvc',
+]);
+
+it('redacts a code or a card number the model casts as an integer, and keeps its flags and counts', function (string $column, bool $isSecret): void {
+    expect(secretFloor()->isSecret(new SecretCastsRecord, $column))->toBe($isSecret);
+})->with([
+    ['verification_code', true],
+    ['card_number', true],
+    ['backup_codes_count', false],
+    ['totp_enabled', false],
+]);
 
 it('treats one-time codes, key material and card data as secret (security review AU-3)', function (string $key): void {
     expect(secretFloor()->namesAFloorKey([$key]))->toBeTrue()
@@ -140,7 +161,8 @@ it('treats one-time codes, key material and card data as secret (security review
     'passcode', 'device_passcode', 'totp_code', 'totp_seed', 'TotpUri', 'otp_code', 'verification_code', 'emailVerificationCode',
     'security_code', 'backup_codes', 'backup-code', 'encryption_key', 'dataEncryptionKey', 'access_key', 'aws_access_key_id',
     'license_key', 'licence_key', 'ssh_key', 'hmac_key', 'code_verifier', 'client_assertion', 'card_number', 'CardNumber',
-    'cvc', 'CVC', 'salt', 'Salt',
+    'cvc', 'CVC', 'salt', 'Salt', 'mfa_code', 'user_mfa_code', '2fa_code', 'login_code', 'email_login_code', 'sms_code',
+    'one_time_code', 'oneTimeCode', 'card_cvc', 'card_cvv', 'cvv2', 'decryption_key', 'webhook_signing_key', 'stripeWebhookSigningKey',
 ]);
 
 it('keeps ordinary names that share a word with the new ones', function (string $key): void {
@@ -150,11 +172,14 @@ it('keeps ordinary names that share a word with the new ones', function (string 
     'code', 'key', 'access', 'license', 'verification', 'verified', 'backup', 'card', 'card_type', 'number', 'country_code',
     'postal_code', 'status_code', 'error_code', 'currency_code', 'key_id', 'sort_key', 'public_key', 'encryption', 'verifier',
     'assertion', 'basalt', 'salted_at', 'personal_salt', 'cvc_checked', 'ssh', 'hmac', 'security', 'pin_code', 'otp_enabled',
+    'mfa', 'login', 'login_count', 'sms', 'sms_number', 'one_time', 'card_brand', 'card_last_four', 'decryption', 'webhook',
+    'webhook_url', 'signing_algorithm', 'time_code', 'region_code',
 ]);
 
 it('keeps the flags and moments of the new names', function (): void {
-    expect(secretFloor()->redactProperties(['totp_enabled' => true, 'backup_codes_generated_at' => '2026-12-26', 'backup_codes_count' => 8]))
-        ->toBe(['totp_enabled' => true, 'backup_codes_generated_at' => '2026-12-26', 'backup_codes_count' => 8]);
+    $metadata = ['totp_enabled' => true, 'backup_codes_generated_at' => '2026-12-26', 'backup_codes_count' => 8, 'sms_code_length' => 6, 'mfa_code_sent' => false];
+
+    expect(secretFloor()->redactProperties($metadata))->toBe($metadata);
 });
 
 it('matches the abbreviations and other names of the review', function (string $key): void {
