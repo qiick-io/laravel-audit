@@ -202,6 +202,28 @@ class Activity extends SpatieActivity
         self::refuseChange();
     }
 
+    /**
+     * Eloquent sends increment() and decrement() straight to the query builder.
+     *
+     * @param  string  $column
+     * @param  float|int  $amount
+     * @param  array<string, mixed>  $extra
+     * @param  string  $method
+     */
+    protected function incrementOrDecrement($column, $amount, $extra, $method): never
+    {
+        self::refuseChange();
+    }
+
+    /**
+     * @param  array<string, float|int>  $columns
+     * @param  array<string, mixed>  $extra
+     */
+    protected function incrementOrDecrementEach(array $columns, array $extra, string $method): never
+    {
+        self::refuseChange();
+    }
+
     private static function refuseChange(): never
     {
         throw new LogicException('Activity rows are written once: only the anonymiser and the retention purge change them.');

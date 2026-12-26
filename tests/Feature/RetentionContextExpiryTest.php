@@ -390,6 +390,12 @@ it('clears one batch when the first reads used up the time budget, then stops', 
 
 const NESTED_CONTEXT = ['old' => ['ip' => '192.0.2.7']];
 
+/** The query that selects a batch, not the ones that then read its entries. */
+function isContextBatch(string $sql): bool
+{
+    return preg_match('/order by .created_at. asc/', $sql) === 1 && str_contains($sql, 'properties');
+}
+
 it('counts entries without clearable context and resumes after them at the next run', function (): void {
     config()->set('audit.prune.max_rows_per_run', 10);
     config()->set('audit.prune.chunk_size', 4);
@@ -421,7 +427,7 @@ it('stops at the deadline between batches without clearable context', function (
     $behind = contextRow('auth', 900);
     $batches = 0;
     Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$batches): void {
-        if (str_contains($query->sql, 'order by') && str_contains($query->sql, 'properties')) {
+        if (isContextBatch($query->sql)) {
             $batches++;
             PurgeClock::advance(seconds: 1);
         }
@@ -458,8 +464,7 @@ it('resumes after skipped entries when a later batch fails, and reads that batch
     $hasFailed = false;
     $batches = 0;
     Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$hasFailed, &$batches): void {
-        // The size scan of the erasure proof is not a purge batch.
-        if (str_contains($query->sql, 'order by') && str_contains($query->sql, 'limit') && str_contains($query->sql, 'properties') && ! str_contains($query->sql, 'row_bytes')) {
+        if (isContextBatch($query->sql)) {
             $batches++;
         }
 

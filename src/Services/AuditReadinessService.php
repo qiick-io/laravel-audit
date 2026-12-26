@@ -32,6 +32,8 @@ final class AuditReadinessService
 {
     private const string BETA_SCHEMA_FIX = 'For a disposable beta database, run php artisan migrate:fresh --seed. See UPGRADING.md#from-010-beta2-to-100-rc1.';
 
+    private const string DESCRIPTION_FIX = 'Run the package migrations. With audit.migrations.load = false, run up() of the package migration 2026_12_23_000000_widen_activity_log_description.php from a migration of your own. See UPGRADING.md#from-100-rc10-to-100-rc11.';
+
     private const LOCK_PROBE_SECONDS = 10;
 
     public function check(ConfigRepository $config, bool $isQuick): AuditReadinessData
@@ -114,10 +116,11 @@ final class AuditReadinessService
         $positionType = $columnsByName['chain_position']['type_name'] ?? null;
         // SQLite's INTEGER is 64-bit, while PostgreSQL names BIGINT int8 in catalogues.
         $hasIntegerPositions = in_array($positionType, ['integer', 'bigint', 'int8'], true);
+        $descriptionProblems = $this->descriptionTypeProblems($activity, $columnsByName['description']['type_name']);
         $problems = [
             ...($hasIntegerPositions ? [] : [[AuditReadinessProblemEnum::InvalidColumn, 'needs a 64-bit integer chain_position']]),
             ...($chainPartition === null ? [[AuditReadinessProblemEnum::InvalidColumn, 'needs a generated chain_partition for unique seal positions']] : []),
-            ...$this->descriptionTypeProblems($activity, $columnsByName['description']['type_name']),
+            ...$descriptionProblems,
             ...$this->columnProblems($columns, $minimumWidths, [$subjectIdColumn, $causerIdColumn]),
             ...$this->missingIndexes($schema->getIndexes($table), $subjectIdColumn, $causerIdColumn),
             ...($isQuick ? [] : $this->unknownHashFormats($activity, $hashes)),
@@ -129,7 +132,9 @@ final class AuditReadinessService
 
         return self::result([
             ...array_map(fn (array $problem): array => [$problem[0], "The {$table} table {$problem[1]}."], $problems),
-            [AuditReadinessProblemEnum::SchemaFixHint, self::BETA_SCHEMA_FIX],
+            ...($descriptionProblems === [] ? [] : [[AuditReadinessProblemEnum::SchemaFixHint, self::DESCRIPTION_FIX]]),
+            // A narrow description alone needs no new database.
+            ...($problems === $descriptionProblems ? [] : [[AuditReadinessProblemEnum::SchemaFixHint, self::BETA_SCHEMA_FIX]]),
         ]);
     }
 

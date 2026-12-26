@@ -50,7 +50,7 @@ class LogActivityAction extends SpatieLogActivityAction
         try {
             return parent::execute($activity, $description);
         } catch (QueryException $exception) {
-            throw AuditWriteException::fromQueryException($exception);
+            throw AuditWriteException::fromDatabaseException($exception);
         }
     }
 

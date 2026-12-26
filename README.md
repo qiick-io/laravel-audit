@@ -39,7 +39,7 @@ before upgrading from `0.1.0-beta.2`.
 - PHP `^8.4`. `spatie/laravel-activitylog` v5, which the design and every
   product build on, requires PHP 8.4, so the package cannot support 8.3.
 - PHP `intl` and `mbstring`, and the Composer 2 runtime API.
-- Illuminate console / contracts / database / http / support `^12.0 || ^13.0`
+- Illuminate console / contracts / http / support `^12.0 || ^13.0`, Illuminate database `^12.10 || ^13.0`
   (never `laravel/framework`)
 - `spatie/laravel-activitylog` `^5.1.3`: earlier 5.x releases write `causer_id`
   by name in the logger (`causedByAnonymous()`, the default causer), which
@@ -163,8 +163,8 @@ with passwords, are redacted even under ordinary keys. Callers must still
 keep arbitrary secrets out of descriptions and other log inputs.
 
 Audit rows are written once: the model refuses to update or delete a stored
-row, with or without model events (`saveQuietly()`, `deleteQuietly()`,
-`Model::withoutEvents()`), and the package columns are not mass-assignable,
+row, also through `increment()` and `decrement()`, with or without model events
+(`saveQuietly()`, `deleteQuietly()`, `Model::withoutEvents()`), and the package columns are not mass-assignable,
 even inside `Model::unguarded()`. This guards against
 mistakes, not against product code: `Activity::query()->update()` and
 `->delete()` go through the query builder, which the anonymiser and the purge
@@ -199,6 +199,15 @@ every `beforeLogging` callback, so a caller can never forge it:
 | `erasure_organisation_id` | the organisation UUID authenticated by a scoped erasure proof |
 
 A caller's value for any of these keys is removed.
+
+An entry with the event `erasure_completed` or `erasure.completed` is the
+exception: it is stored without a causer, IP address, user agent, actor kind,
+principals, credential or request id, however it is written. A person who
+erases their own account would otherwise leave that data behind after the
+erasure. Give the entry that closes an erasure one of these two events, keep
+personal data out of its `properties`, and record who asked for the erasure
+before the erasure runs. Every other entry written during the request still
+carries its attribution, so write none about the person after the audit step.
 
 The causer: when a credential acts, its owner principal replaces any causer
 the caller chose. Otherwise the caller's choice stands: an explicit
@@ -270,7 +279,9 @@ history with `Activity::inLog('settings')` and `properties->setting->key`.
   (`catch (Throwable $exception) { activity('security')->...->log(...); throw $exception; }`).
 - **Buffered logging** (`activitylog.buffer.enabled`), which writes after the
   response, is refused in production by a boot check: buffered security
-  events are lost when the process dies.
+  events are lost when the process dies. Elsewhere, buffered entries follow
+  the transaction they were logged in: a rollback drops them, and a retry
+  writes them once.
 - **Erasure joins the caller's transaction** as a savepoint on the activity
   model's connection. The erasure event is dispatched after the outermost
   commit of that connection. Rolling back the audit transaction undoes the
@@ -323,7 +334,8 @@ binding implements `AuditAnonymiserContract`, which declares `anonymise()`,
 New rows use indexed ownership lookups. Historical rows can require a
 chunked JSON scan within the erasure transaction. A replacement anonymiser
 also triggers a check of held rows in scope. Pages are limited to 1,000 rows
-and 8 MiB; a single larger row is read as a whole. Run large erasures through the
+and 8 MiB; a single larger row is read as a whole. `audit:seal`, `audit:verify`,
+context expiry and the export read in the same pages. Run large erasures through the
 product’s queue. Queue the erasure request’s public ID and resolve the
 identifiers inside the job. For a long history, [erase in batches](#erasing-in-batches).
 
@@ -373,7 +385,7 @@ use Qiick\Audit\Data\MorphReferenceData;
 $subject = new ErasureSubjectData(
     refs: [new MorphReferenceData((new User)->getMorphClass(), $userId), new MorphReferenceData(User::class, $userId)],
     tombstone: Audit::erasureTombstone(),
-    identifiers: [$email, $username, $displayName, $userPublicId, $principalPublicId],
+    identifiers: [$email, $username, $displayName],
 );
 $batch = app(ActivityAnonymiser::class)->anonymiseBatch($subject, [$userPublicId, $principalPublicId, $apiKeyPublicId], $afterId, limit: 500);
 ```
@@ -385,8 +397,8 @@ The package does not drive the batches. Your product does the rest:
 - Keep the earliest `$batch->heldUntil` of the pass. Entries under a legal hold
   were left alone: start again from 0 at that time.
 - Dispatch your own event when the last pass ends. A batch dispatches none.
-- Pass both morph types of the user, as above, and the UUIDs among the
-  identifiers. `AuditEraser` does this for you, a batch does not.
+- Pass both morph types of the user, as above. `AuditEraser` does this for you,
+  a batch does not. The public UUIDs are scrubbed as identifiers in both.
 - Do not log a `QueryException` of a batch: its message can contain the
   person's data. It is thrown as it is, so you can retry a deadlock.
 
@@ -413,7 +425,8 @@ DB::transaction(function () use ($ids, $publicIds): void {
 salts and writes a signed proof of their content. Call it after the change and
 in the same transaction on the audit connection. It throws a `LogicException`,
 which rolls the change back, when there is no transaction or when an entry does
-not exist, is under a legal hold or is itself a proof. It proves whatever the
+not exist, is under a legal hold or is itself a proof. A value that is not a UUID
+is an `InvalidArgumentException`. It proves whatever the
 entries contain at that moment, so call it only for an erasure.
 
 A replacement `AuditAnonymiserContract` needs it in `anonymise()`. In
@@ -567,9 +580,10 @@ types. For custom stores, verify that `lock()` uses the same shared backend
 in every process.
 
 An overlapping live run fails before reading the audit table.
-The purge releases its lock when it finishes or throws. If it is killed
-before cleanup, the lock remains held until its lease expires, 24 hours
-after acquisition.
+The purge releases its lock when it finishes or throws, and when a PHP fatal
+error such as the memory limit ends it. If the process is killed, or runs out of
+memory again while PHP reports that error, the lock remains held until its lease
+expires, 24 hours after acquisition.
 Set `audit.prune.schedule` to `false` when you schedule it yourself. Deletes run
 in chunks on the write connection and recheck the age and hold guards.
 
@@ -777,7 +791,8 @@ trusted. The application's database credentials are trusted with the table.
 - **Completeness of audit evidence.** Independent checkpoints or an external
   log store can establish that a database writer did not delete the tail or
   the entire chain. Products that need protected security logs (ASVS 5.0
-  V16.4) export `audit.security_log_names` to separate storage (#24).
+  V16.4) export `audit.security_log_names` to separate storage: see the
+  [export runbook](./docs/runbooks/security-log-export.md).
 - Free text the anonymiser cannot recognise, rows written after an erasure
   run, application logs, queues, replicas and backups ("Erasure perimeter").
 - Authorization of who may read the log, and escaping when it is rendered.
@@ -804,6 +819,7 @@ This package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) 
 
 - [Dependency register](./docs/dependencies.md)
 - [Security checklist](./docs/security-checklist.md)
+- [Export the security logs to separate storage](./docs/runbooks/security-log-export.md)
 
 ## Security
 

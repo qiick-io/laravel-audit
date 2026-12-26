@@ -8,6 +8,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.11] - 2026-12-25
+
+### Changed
+
+- The package needs `illuminate/database` 12.10 or newer on Laravel 12. That release added the rollback callbacks the activity buffer uses.
+
+### Fixed
+
+- **Activity buffer and rollbacks.** With `activitylog.buffer.enabled`, which production refuses, an entry logged in a transaction that rolled back stayed in the buffer. It was written although the change was undone, and twice when the transaction was tried again. An entry now rolls back with its transaction. An older entry that was flushed in that transaction is written by the next flush.
+- **Deadlock on the activity log.** `DB::transaction()` with `attempts` tries again when the deadlock or lock wait timeout happens on the insert of an activity entry. `AuditWriteException` hid it from Laravel, so the whole change failed. The exception still leaves out SQL, bindings and the driver's message.
+- **Proofs on a NOT NULL organisation.** On a table whose `organisation_id` is NOT NULL, `audit:prune`, a full erasure and `Audit::recordErasure()` write their proof in the chain of the entries' own organisation. Since 1.0.0-rc.8, `audit:prune` failed there once it had expired context to clear.
+- **`audit:check` advice.** For a `description` narrower than `MEDIUMTEXT`, the command names the package migration to run, also for products that load their own table. It suggested recreating the database.
+
+### Security
+
+- **Activity buffer and deadlocks.** A deadlock while the buffer was flushed inside a transaction threw an exception with the SQL and its values. It now throws `AuditWriteException`, which leaves them out.
+- **Erasure entries.** An entry with the event `erasure_completed` or `erasure.completed` is stored without a causer, IP address, user agent, actor kind, principals, credential or request id. In 1.0.0-rc.10, a person who deleted their own account left their IP address and browser in the entry that closes the erasure when the product wrote it with `Activity::create()`; with `activity()->log()` this happened in earlier releases too. See [UPGRADING](UPGRADING.md#from-100-rc10-to-100-rc11).
+
+### Upgrade notes
+
+- On Laravel 12, update to 12.10 or newer first.
+- Products with `audit.migrations.load` false on MySQL or MariaDB: if `audit:check` reports a narrow `description`, widen it with a migration of your own. It copies the table and blocks writes while it runs.
+- Entries that closed an erasure before this release are not cleaned. [UPGRADING](UPGRADING.md#clean-erasure-entries-stored-before-rc11) shows how to remove the IP address and user agent from them.
+
 ## [1.0.0-rc.10] - 2026-12-24
 
 ### Added
@@ -652,7 +676,8 @@ First pre-release. Before `1.0.0` any minor version may break the public API
   `composer.json` `require` entry with constraint rationale, usage,
   maintainer, license, known risk and an in-package exit plan.
 
-[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.10...HEAD
+[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.11...HEAD
+[1.0.0-rc.11]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.10...v1.0.0-rc.11
 [1.0.0-rc.10]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.9...v1.0.0-rc.10
 [1.0.0-rc.9]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.8...v1.0.0-rc.9
 [1.0.0-rc.8]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.7...v1.0.0-rc.8

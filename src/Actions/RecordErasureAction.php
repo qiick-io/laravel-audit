@@ -7,6 +7,8 @@ namespace Qiick\Audit\Actions;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Str;
+use InvalidArgumentException;
 use LogicException;
 use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Services\ActivityChainService;
@@ -34,6 +36,11 @@ final readonly class RecordErasureAction
 
         if ($connection->transactionLevel() === 0) {
             throw new LogicException('Record an erasure in the transaction that changes the entries: neither may be committed alone.');
+        }
+
+        // PostgreSQL would answer with an exception that holds the value, and abort the caller's transaction.
+        if (array_filter($publicIds, fn (mixed $publicId): bool => ! Str::isUuid($publicId)) !== []) {
+            throw new InvalidArgumentException('An erasure is recorded for the public UUIDs of the entries.');
         }
 
         $publicIds = array_unique(array_map(strtolower(...), $publicIds));

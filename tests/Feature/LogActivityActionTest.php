@@ -254,7 +254,7 @@ it('keeps only safe database codes when an audit insert fails', function (bool $
 
         test()->fail('The insert failure was swallowed.');
     } catch (AuditWriteException $exception) {
-        expect($exception->getMessage())->toBe('The audit log could not write its database row.')
+        expect($exception->getMessage())->toStartWith('The audit log could not write its database row')
             ->and($exception->getPrevious())->toBeNull()
             ->and($exception->context())->toBe($expectedContext)
             ->and((string) $exception)->not->toContain('private-subject-key', 'private driver detail', 'insert into');
@@ -276,4 +276,48 @@ it('keeps the normal exception constructor and reports unavailable database code
         ->and($exception->getCode())->toBe(42)
         ->and($exception->getPrevious())->toBe($previous)
         ->and($exception->context())->toBe(['sql_state' => null, 'driver_error_code' => null]);
+});
+
+it('lets the transaction of the caller try again after a deadlock on the audit insert', function (string $driverMessage, bool $isNested): void {
+    config()->set('activitylog.buffer.enabled', false);
+    $failures = 0;
+    DB::connection()->beforeExecuting(function (string $sql, array $bindings) use ($driverMessage, &$failures): void {
+        if ($failures === 0 && str_starts_with(strtolower($sql), 'insert into')) {
+            $failures++;
+
+            throw new QueryException('testing', $sql, $bindings, new PDOException($driverMessage));
+        }
+    });
+    $runs = 0;
+
+    DB::transaction(function () use ($isNested, &$runs): void {
+        $runs++;
+        $isNested ? DB::transaction(fn () => activity()->log('saved once')) : activity()->log('saved once');
+    }, attempts: 2);
+
+    expect($failures)->toBe(1)->and($runs)->toBe(2)
+        ->and(DB::table('activity_log')->pluck('description')->all())->toBe(['saved once']);
+})->with([
+    'MySQL deadlock' => ['SQLSTATE[40001]: Serialization failure: 1213 Deadlock found when trying to get lock; try restarting transaction'],
+    'MySQL lock wait' => ['SQLSTATE[HY000]: General error: 1205 Lock wait timeout exceeded; try restarting transaction'],
+    'PostgreSQL deadlock' => ['SQLSTATE[40P01]: Deadlock detected: 7 ERROR:  deadlock detected'],
+    'SQLite busy' => ['SQLSTATE[HY000]: General error: 5 database is locked'],
+])->with(['one transaction' => false, 'nested transactions' => true]);
+
+it('does not try again after another failure of the audit insert', function (): void {
+    config()->set('activitylog.buffer.enabled', false);
+    $runs = 0;
+    DB::connection()->beforeExecuting(function (string $sql, array $bindings): void {
+        if (str_starts_with(strtolower($sql), 'insert into')) {
+            throw new QueryException('testing', $sql, $bindings, new PDOException('SQLSTATE[22001]: Data too long'));
+        }
+    });
+
+    $change = function () use (&$runs): void {
+        $runs++;
+        activity()->log('never saved');
+    };
+
+    expect(fn () => DB::transaction($change, attempts: 3))->toThrow(AuditWriteException::class, 'The audit log could not write its database row.')
+        ->and($runs)->toBe(1);
 });
