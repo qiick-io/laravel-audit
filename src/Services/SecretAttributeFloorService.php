@@ -121,6 +121,7 @@ final class SecretAttributeFloorService
             // Codes and card data are often numbers, which a name part alone leaves readable.
             'passcode',
             'otp_code',
+            'totp',
             'totp_code',
             'verification_code',
             'security_code',

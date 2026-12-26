@@ -152,7 +152,7 @@ or the cast is a date, a boolean or an integer: `two_factor_confirmed_at`
 records who turned two-factor on, and its value is a time. Short
 abbreviations (`pwd`, `pass`, `otp`, `pin`, `cvv`, `cvc`, `salt`, `iban`,
 `dsn`) are exact names only. A code or a card number is often a number, so
-the exact names `passcode`, `otp_code`, `totp_code`, `verification_code`,
+the exact names `passcode`, `otp_code`, `totp`, `totp_code`, `verification_code`,
 `security_code`, `backup_code(s)`, `mfa_code`, `2fa_code`, `login_code`,
 `sms_code`, `one_time_code`, `card_number`, `card_cvc`, `card_cvv` and `cvv2`
 are redacted whatever the value or the cast. `code` and `key` alone are never
