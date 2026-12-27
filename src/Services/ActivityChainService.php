@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace Qiick\Audit\Services;
 
+use Carbon\Exceptions\InvalidFormatException;
 use Closure;
+use DateTimeInterface;
 use Generator;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
+use Illuminate\Database\Connection;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\DeadlockException;
 use Illuminate\Database\Query\Builder;
@@ -15,7 +18,9 @@ use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use InvalidArgumentException;
 use Qiick\Audit\Models\Activity;
+use RuntimeException;
 use stdClass;
 
 /**
@@ -34,8 +39,8 @@ use stdClass;
  *   row, so the link and retained evidence stay verifiable;
  * - `content_hash` = tagged HMAC-SHA-256 of `previous_hash`, the columns that never
  *   change after the write and identify no person, and the personal digest.
- *   `anonymised_at`, `retain_until` and `updated_at` stay outside: erasure
- *   and legal holds change them legitimately.
+ *   A separate retention signature authenticates the mutable legal-hold
+ *   date and the inputs that determine which rows the retention job can remove.
  *
  * Every value enters a payload length-prefixed, so no two rows can share a
  * payload by moving bytes between columns, whatever the bytes are.
@@ -65,6 +70,22 @@ final class ActivityChainService
 
     private const int CHUNK_SIZE = 500;
 
+    /** Three SQL bindings per digest, within SQLite's portable parameter budget. */
+    private const int LEGACY_BACKFILL_BATCH_SIZE = 250;
+
+    public const string EVIDENCE_TABLE = 'audit_chain_evidence';
+
+    /** Position zero is reserved for the latest seal checkpoint in each partition. */
+    private const int CHECKPOINT_POSITION = 0;
+
+    private const string HISTORICAL_GAP = 'historical-gap';
+
+    private const string HISTORICAL_BREAK = 'historical-break';
+
+    private const string ACKNOWLEDGED_GAP = 'acknowledged-gap';
+
+    private const string ACKNOWLEDGED_BREAK = 'acknowledged-break';
+
     /**
      * Columns that never change after the write and identify no person.
      *
@@ -73,6 +94,266 @@ final class ActivityChainService
     private static function contentColumns(): array
     {
         return ['public_id', 'log_name', 'event', 'subject_type', 'causer_type', 'organisation_id', 'schema_version', 'chain_key', 'chain_position', 'previous_created_at', 'batch_uuid', 'created_at', 'is_erasure_record', 'personal_digest'];
+    }
+
+    /** @return list<string> */
+    private static function retentionColumns(): array
+    {
+        return ['id', 'public_id', 'chain_key', 'chain_position', 'content_hash', 'log_name', 'created_at', 'is_erasure_record', 'retain_until', 'retention_digest'];
+    }
+
+    private static function hasAuthenticRetention(stdClass $row, ActivityHashService $hashes): bool
+    {
+        try {
+            return $hashes->verifies(self::text($row->retention_digest), self::retentionPayload($row));
+        } catch (InvalidFormatException) {
+            return false;
+        }
+    }
+
+    private static function hasAuthenticContent(stdClass $row, ActivityHashService $hashes): bool
+    {
+        try {
+            return $hashes->verifies(self::text($row->content_hash), self::contentPayload($row));
+        } catch (InvalidFormatException) {
+            return false;
+        }
+    }
+
+    /** @return Generator<string> */
+    private static function retentionPayload(stdClass $row): Generator
+    {
+        yield "audit-retention:v1\n";
+        yield from self::payload($row, array_values(array_diff(self::retentionColumns(), ['retention_digest'])));
+    }
+
+    /** Initialise legacy state only as part of creating the evidence schema. */
+    public static function initialiseEvidence(): void
+    {
+        $activity = Activity::newConfiguredModel();
+        $connection = $activity->getConnection();
+        $table = $activity->getTable();
+
+        // Keep the data bootstrap atomic even on engines that committed the schema changes.
+        $connection->transaction(function () use ($connection, $table): void {
+            $rows = $connection->table($table)->useWritePdo();
+            // Serialise competing initialisers before checking for prior signatures.
+            (clone $rows)->orderBy('id')->lockForUpdate()->first(['id']);
+
+            if ((clone $rows)->whereNotNull('retention_digest')->exists() || self::evidence($connection, $table)->exists()) {
+                throw new RuntimeException('Audit chain evidence is already initialised.');
+            }
+
+            $positioned = $rows->whereNotNull('chain_position');
+
+            if (! $positioned->exists()) {
+                return;
+            }
+
+            $hashes = ActivityHashService::fromConfig(app(ConfigRepository::class));
+            $recordedAt = Carbon::now('UTC')->format('Y-m-d H:i:s');
+            $columns = [...self::retentionColumns(), 'previous_hash', 'chain_partition', ...array_diff(self::contentColumns(), self::retentionColumns())];
+
+            foreach ((clone $positioned)->select($columns)->lazyById(self::LEGACY_BACKFILL_BATCH_SIZE)->chunk(self::LEGACY_BACKFILL_BATCH_SIZE) as $batch) {
+                $digests = [];
+
+                foreach ($batch as $row) {
+                    $digest = self::legacyRetentionDigest($row, $hashes);
+
+                    if ($digest === null) {
+                        $break = (object) [
+                            'activity_table' => $table, 'chain_partition' => $row->chain_partition, 'first_position' => $row->chain_position,
+                            'last_position' => $row->chain_position, 'content_hash' => '', 'created_at' => $recordedAt, 'kind' => self::HISTORICAL_BREAK,
+                        ];
+                        $connection->table(self::EVIDENCE_TABLE)->insert([...(array) $break, 'digest' => $hashes->hash(self::evidencePayload($break))]);
+                    } else {
+                        $digests[] = ['id' => self::text($row->id), 'digest' => $digest];
+                    }
+                }
+
+                if ($digests !== []) {
+                    self::writeLegacyDigests($connection, $table, $digests);
+                }
+            }
+
+            foreach ($positioned->select('chain_partition')->distinct()->lazyById(self::CHUNK_SIZE, 'chain_partition') as $chain) {
+                $partition = self::text($chain->chain_partition);
+                $rows = self::positionedChain($connection->table($table)->useWritePdo(), $partition === '' ? null : $partition)
+                    ->whereNotNull('chain_position')->select(['chain_position', 'previous_hash', 'previous_created_at', 'content_hash', 'created_at', 'retention_digest']);
+                $previous = null;
+
+                foreach ($rows->lazyById(self::CHUNK_SIZE, 'chain_position') as $row) {
+                    $firstMissing = (int) self::text($previous?->chain_position) + 1;
+                    $lastMissing = (int) self::text($row->chain_position) - 1;
+
+                    if ($lastMissing >= $firstMissing && $row->retention_digest !== null && is_string($row->previous_hash)) {
+                        $gap = (object) [
+                            'activity_table' => $table, 'chain_partition' => $partition, 'first_position' => $firstMissing,
+                            'last_position' => $lastMissing, 'previous_hash' => $previous?->content_hash, 'content_hash' => $row->previous_hash,
+                            'created_at' => $row->previous_created_at ?? $row->created_at, 'kind' => self::HISTORICAL_GAP,
+                        ];
+                        $connection->table(self::EVIDENCE_TABLE)->insert([...(array) $gap, 'digest' => $hashes->hash(self::evidencePayload($gap))]);
+                    }
+
+                    $previous = $row;
+                }
+
+                if ($previous !== null) {
+                    $hasValidHead = $previous->retention_digest !== null;
+                    self::saveCheckpoint($connection, $table, $partition, (int) self::text($previous->chain_position),
+                        $hasValidHead ? self::text($previous->content_hash) : '', $hasValidHead ? self::text($previous->created_at) : $recordedAt, $hashes);
+                }
+            }
+        });
+    }
+
+    private static function legacyRetentionDigest(stdClass $row, ActivityHashService $hashes): ?string
+    {
+        try {
+            return $hashes->verifies(self::text($row->content_hash), self::contentPayload($row))
+                ? $hashes->hash(self::retentionPayload($row))
+                : null;
+        } catch (InvalidFormatException) {
+            return null;
+        }
+    }
+
+    /** @param non-empty-list<array{id: string, digest: string}> $digests */
+    private static function writeLegacyDigests(Connection $connection, string $table, array $digests): void
+    {
+        $grammar = $connection->getQueryGrammar();
+        $wrappedTable = $grammar->wrapTable($table);
+        $id = $grammar->wrap('id');
+        $retentionDigest = $grammar->wrap('retention_digest');
+        $cases = implode(' ', array_fill(0, count($digests), 'when ? then ?'));
+        $ids = implode(', ', array_fill(0, count($digests), '?'));
+        $bindings = [];
+
+        foreach ($digests as $digest) {
+            $bindings[] = $digest['id'];
+            $bindings[] = $digest['digest'];
+        }
+
+        $updated = $connection->update("update {$wrappedTable} set {$retentionDigest} = case {$id} {$cases} end where {$id} in ({$ids}) and {$retentionDigest} is null",
+            [...$bindings, ...array_column($digests, 'id')]);
+
+        if ($updated !== count($digests)) {
+            throw new RuntimeException('The audit log changed during the evidence backfill.');
+        }
+    }
+
+    /** @param list<string> $publicIds */
+    public static function placeLegalHold(array $publicIds, DateTimeInterface $until): void
+    {
+        $expires = Carbon::instance($until)->utc();
+
+        if ($publicIds === [] || ! $expires->isFuture() || ! collect($publicIds)->every(fn (string $publicId): bool => Str::isUuid($publicId))) {
+            throw new InvalidArgumentException('A legal hold requires activity UUIDs and a future expiration.');
+        }
+
+        $activity = Activity::newConfiguredModel();
+        $connection = $activity->getConnection();
+        $table = $activity->getTable();
+        $hashes = ActivityHashService::fromConfig(app(ConfigRepository::class));
+        $publicIds = array_unique(array_map(strtolower(...), $publicIds));
+
+        $connection->transaction(function () use ($activity, $connection, $table, $hashes, $publicIds, $expires): void {
+            $rows = $connection->table($table)->whereIn('public_id', $publicIds)->orderBy('id')->lockForUpdate()->get(self::retentionColumns());
+            $checkpoints = [];
+
+            if ($rows->count() !== count($publicIds)) {
+                throw new RuntimeException('One or more activity rows are unavailable for a legal hold.');
+            }
+
+            foreach ($rows as $row) {
+                if ($row->chain_position === null || $row->content_hash === null) {
+                    throw new RuntimeException('Every activity row must be sealed before placing a legal hold.');
+                }
+
+                if (! self::hasAuthenticRetention($row, $hashes)) {
+                    throw new RuntimeException('Cannot place a legal hold on an activity row that failed retention verification.');
+                }
+
+                $partition = self::text($row->chain_key);
+
+                if (! isset($checkpoints[$partition])) {
+                    $checkpoints[$partition] = self::requireCheckpoint($connection, $table, $partition, $hashes);
+                }
+
+                $current = $row->retain_until === null ? null : self::utc($row->retain_until);
+                $row->retain_until = $activity->fromDateTime($current === null || $expires->isAfter($current) ? $expires : $current);
+                $connection->table($table)->where('id', $row->id)->update([
+                    'retain_until' => $row->retain_until,
+                    'retention_digest' => $hashes->hash(self::retentionPayload($row)),
+                ]);
+            }
+
+            foreach ($checkpoints as $partition => $checkpoint) {
+                self::refreshCheckpoint($connection, $table, (string) $partition, $checkpoint, $hashes);
+            }
+        });
+    }
+
+    /** Acknowledge only a gap inventoried and signed by the evidence migration. */
+    public static function acknowledgeHistoricalGap(?string $organisationId, int $firstPosition): void
+    {
+        if ($firstPosition <= self::CHECKPOINT_POSITION || ($organisationId !== null && ! Str::isUuid($organisationId))) {
+            throw new InvalidArgumentException('A historical gap requires a chain and a positive seal position.');
+        }
+
+        $activity = Activity::newConfiguredModel();
+        $connection = $activity->getConnection();
+        $hashes = ActivityHashService::fromConfig(app(ConfigRepository::class));
+        $partition = strtolower($organisationId ?? '');
+
+        $connection->transaction(function () use ($activity, $connection, $partition, $firstPosition, $hashes): void {
+            $query = self::evidence($connection, $activity->getTable())->where('chain_partition', $partition)->where('first_position', $firstPosition);
+            $gap = $query->lockForUpdate()->first();
+
+            if ($gap === null || $gap->kind !== self::HISTORICAL_GAP || ! $hashes->verifies(self::text($gap->digest), self::evidencePayload($gap))) {
+                throw new RuntimeException('There is no authenticated historical gap awaiting acknowledgement at that position.');
+            }
+
+            $gap->kind = self::ACKNOWLEDGED_GAP;
+            $query->update(['kind' => $gap->kind, 'digest' => $hashes->hash(self::evidencePayload($gap))]);
+        });
+    }
+
+    /** A historical break remains evidence even when its partition resumes maintenance. */
+    public static function acknowledgeHistoricalBreak(?string $organisationId, int $position): void
+    {
+        if ($position <= self::CHECKPOINT_POSITION || ($organisationId !== null && ! Str::isUuid($organisationId))) {
+            throw new InvalidArgumentException('A historical break requires a chain and a positive seal position.');
+        }
+
+        $activity = Activity::newConfiguredModel();
+        $connection = $activity->getConnection();
+        $table = $activity->getTable();
+        $hashes = ActivityHashService::fromConfig(app(ConfigRepository::class));
+        $partition = strtolower($organisationId ?? '');
+
+        $connection->transaction(function () use ($connection, $table, $position, $partition, $hashes): void {
+            $evidence = self::evidence($connection, $table)->where('chain_partition', $partition);
+            $checkpoint = (clone $evidence)->where('first_position', self::CHECKPOINT_POSITION)->lockForUpdate()->first();
+            $query = (clone $evidence)->where('first_position', $position);
+            $break = $query->lockForUpdate()->first();
+
+            if ($checkpoint === null || ! self::hasAuthenticCheckpoint($evidence, $checkpoint, $hashes)
+                || $break === null || $break->kind !== self::HISTORICAL_BREAK || ! $hashes->verifies(self::text($break->digest), self::evidencePayload($break))) {
+                throw new RuntimeException('There is no authenticated historical break awaiting acknowledgement at that position.');
+            }
+
+            $break->kind = self::ACKNOWLEDGED_BREAK;
+            $digest = $hashes->hash(self::evidencePayload($break));
+            $query->update(['kind' => $break->kind, 'digest' => $digest]);
+
+            if ((int) self::text($checkpoint->last_position) === $position) {
+                // The old tail has no trustworthy content hash. The signed acknowledgement anchors the restart.
+                $checkpoint->content_hash = $digest;
+            }
+
+            self::refreshCheckpoint($connection, $table, $partition, $checkpoint, $hashes);
+        });
     }
 
     /**
@@ -115,8 +396,9 @@ final class ActivityChainService
         $chainKeys = $connection->table($table)->useWritePdo()
             ->whereNull('content_hash')->where('created_at', '<=', $activityModel->fromDateTime($cutoff))
             ->distinct()->pluck('chain_key')->all();
+        $missingKeys = self::withoutCheckpoint($connection, $table)->distinct()->pluck('chain_key')->all();
 
-        foreach ($chainKeys as $chainKey) {
+        foreach (array_unique([...$chainKeys, ...$missingKeys], SORT_REGULAR) as $chainKey) {
             $chainKey = is_string($chainKey) ? $chainKey : null;
             $afterId = null;
 
@@ -159,13 +441,20 @@ final class ActivityChainService
     private function sealChunk(ConnectionInterface $connection, string $table, ?string $chainKey, Carbon $cutoff, ActivityHashService $hashes, ?string $afterId): ?array
     {
         $progress = ['sealed' => 0, 'skipped' => 0, 'after_id' => null];
-        $head = self::positionedChain($connection->table($table), $chainKey)
-            ->whereNotNull('chain_position')->orderByDesc('chain_position')->lockForUpdate()
-            ->first(['content_hash', 'previous_hash', ...self::contentColumns()]);
+        $evidence = self::evidence($connection, $table)->where('chain_partition', $chainKey ?? '');
+        $checkpoint = (clone $evidence)->where('first_position', self::CHECKPOINT_POSITION)->lockForUpdate()->first();
+        $head = self::head($connection, $table, $chainKey);
 
-        if ($head !== null && ! $hashes->verifies(self::text($head->content_hash), self::contentPayload($head))) {
+        if (($checkpoint === null && ($head !== null || $evidence->exists()))
+            || ($checkpoint !== null && ! self::hasValidCheckpoint($evidence, $checkpoint, $head, $hashes))
+            || ($head !== null && ! $hashes->verifies(self::text($head->content_hash), self::contentPayload($head)))) {
             return null;
         }
+
+        $checkpointPosition = (int) self::text($checkpoint?->last_position);
+        $previousHash = $checkpoint?->content_hash;
+        $previousCreatedAt = $checkpoint?->created_at;
+        $chainPosition = $checkpointPosition;
         $unsealed = self::chain($connection->table($table)->useWritePdo(), $chainKey)
             ->whereNull('content_hash')->whereNull('chain_position');
 
@@ -194,14 +483,14 @@ final class ActivityChainService
             return $progress;
         }
 
-        $previousHash = $head?->content_hash;
-        $previousCreatedAt = $head?->created_at;
-        $chainPosition = (int) self::text($head?->chain_position);
-
         // Advance over skipped rows for this run without modifying the evidence.
         $progress['after_id'] = count($ids) === self::CHUNK_SIZE ? self::text(end($ids)) : null;
 
         foreach (ActivityPageService::rows($rows, self::personalColumns()) as $row) {
+            if ($row->retention_digest !== null && ! self::hasAuthenticRetention($row, $hashes)) {
+                throw new RuntimeException('Cannot seal an audit row that failed retention verification.');
+            }
+
             if ($row->is_erasure_record && ! self::hasAuthenticatedErasureProof($row, $hashes)) {
                 $progress['skipped']++;
 
@@ -231,11 +520,16 @@ final class ActivityChainService
                 'previous_created_at' => $row->previous_created_at,
                 'chain_position' => $row->chain_position,
                 'content_hash' => $row->content_hash,
+                'retention_digest' => $hashes->hash(self::retentionPayload($row)),
             ]);
 
             $previousHash = $row->content_hash;
             $previousCreatedAt = $row->created_at;
             $progress['sealed']++;
+        }
+
+        if ($chainPosition > $checkpointPosition) {
+            self::saveCheckpoint($connection, $table, $chainKey ?? '', $chainPosition, self::text($previousHash), self::text($previousCreatedAt), $hashes);
         }
 
         return $progress;
@@ -244,9 +538,8 @@ final class ActivityChainService
     /**
      * Walks every chain end to end. Per chain it reports the first break: a
      * changed row, a personal digest that no longer matches, a salt deleted
-     * without a recorded erasure, or a broken link. A link may skip rows only
-     * where the last missing predecessor is past the shortest retention
-     * floor. A surviving position without a hash fails verification. Unsealed rows
+     * without a recorded erasure, or a broken link. Missing sealed positions
+     * must be covered by authenticated receipts from the retention job. Unsealed rows
      * older than UNSEALED_WARNING_MINUTES are warnings: audit:seal missed them.
      * The proofs and the rows come from one snapshot, so an erasure or a context
      * expiry that commits meanwhile is no break.
@@ -266,22 +559,30 @@ final class ActivityChainService
         $connection = $activityModel->getConnection();
         $table = $activityModel->getTable();
         $now = Carbon::now('UTC');
-        $pruneFloor = $now->copy()->subDays(RetentionPurgeService::fromConfig($config)->retentionDays);
         $hashes = ActivityHashService::fromConfig($config);
         $report = ['verified' => 0, 'gaps' => 0, 'breaks' => [], 'warnings' => []];
         $erasedRowDigests = $this->erasedRowDigests($connection, $table, $hashes, $report['breaks']);
 
-        $chainKeys = $connection->table($table)->useWritePdo()->distinct()->pluck('chain_key')->all();
+        $chainKeys = $connection->table($table)->useWritePdo()->distinct()->pluck('chain_key')->map(self::text(...))->all();
+        $evidence = self::evidence($connection, $table);
+        $checkpointKeys = (clone $evidence)->distinct()->pluck('chain_partition')->map(self::text(...))->all();
 
-        foreach ($chainKeys as $chainKey) {
-            $chainKey = is_string($chainKey) ? $chainKey : null;
+        foreach (array_unique([...$chainKeys, ...$checkpointKeys]) as $chainKey) {
+            $chainKey = $chainKey === '' ? null : $chainKey;
             $chainName = $chainKey ?? 'instance';
             $previous = null;
+            $chainEvidence = (clone $evidence)->where('chain_partition', $chainKey ?? '');
+            $historicalBreak = (clone $chainEvidence)->where('kind', self::HISTORICAL_BREAK)->min('first_position');
+            $acknowledgedBreaks = (clone $chainEvidence)->where('kind', self::ACKNOWLEDGED_BREAK)->lazyById(self::CHUNK_SIZE, 'first_position');
 
-            $positionedChain = self::positionedChain($connection->table($table)->useWritePdo(), $chainKey);
+            $positionedChain = self::withoutHistoricalRows(self::positionedChain($connection->table($table)->useWritePdo(), $chainKey), $table);
 
             foreach (ActivityPageService::rows((clone $positionedChain)->whereNotNull('chain_position'), self::personalColumns(), 'chain_position') as $row) {
-                $break = self::rowBreak($row, $previous, $pruneFloor, $erasedRowDigests, $hashes, $report['gaps']);
+                if ($historicalBreak !== null && $row->chain_position >= $historicalBreak) {
+                    break;
+                }
+
+                $break = self::rowBreak($row, $previous, $chainEvidence, $erasedRowDigests, $hashes, $report['gaps']);
 
                 if ($break !== null) {
                     $report['breaks'][$chainName] ??= 'row '.self::text($row->public_id).': '.$break;
@@ -293,11 +594,31 @@ final class ActivityChainService
                 $previous = $row;
             }
 
+            if ($historicalBreak !== null) {
+                $report['breaks'][$chainName] ??= 'seal position '.self::text($historicalBreak).': historical break recorded during migration';
+            }
+
+            foreach ($acknowledgedBreaks as $acknowledgedBreak) {
+                if ($hashes->verifies(self::text($acknowledgedBreak->digest), self::evidencePayload($acknowledgedBreak))) {
+                    $report['warnings'][] = "chain {$chainName}: acknowledged historical break at seal position ".self::text($acknowledgedBreak->first_position);
+                }
+            }
+
             if (! isset($report['breaks'][$chainName])) {
                 $incomplete = (clone $positionedChain)->whereNotNull('content_hash')->whereNull('chain_position')->value('public_id');
 
                 if ($incomplete !== null) {
                     $report['breaks'][$chainName] = sprintf('row %s: incomplete chain position', self::text($incomplete));
+                } else {
+                    $checkpoint = (clone $chainEvidence)->where('first_position', self::CHECKPOINT_POSITION)->first();
+
+                    if ($checkpoint === null && ($previous !== null || $chainEvidence->exists())) {
+                        $report['breaks'][$chainName] = 'the seal checkpoint is missing';
+                    } elseif ($checkpoint !== null && ! self::hasValidCheckpoint($chainEvidence, $checkpoint, $previous, $hashes)) {
+                        $report['breaks'][$chainName] = 'the end of the chain does not match its seal checkpoint';
+                    } elseif ($checkpoint !== null && (int) self::text($checkpoint->last_position) > (int) self::text($previous?->chain_position)) {
+                        $report['gaps']++;
+                    }
                 }
             }
 
@@ -316,14 +637,13 @@ final class ActivityChainService
     /**
      * @param  array<string, array{digest: string, organisation_id: ?string}>  $erasedRowDigests
      */
-    private static function rowBreak(stdClass $row, ?stdClass $previous, Carbon $pruneFloor, array $erasedRowDigests, ActivityHashService $hashes, int &$gaps): ?string
+    private static function rowBreak(stdClass $row, ?stdClass $previous, Builder $evidence, array $erasedRowDigests, ActivityHashService $hashes, int &$gaps): ?string
     {
         $expectedPosition = (int) self::text($previous?->chain_position) + 1;
+        $position = (int) self::text($row->chain_position);
 
-        if ($row->previous_hash !== $previous?->content_hash || (int) self::text($row->chain_position) !== $expectedPosition) {
-            // Seal order can differ from creation order. The successor records
-            // the creation date of its actual predecessor, even after pruning.
-            if ($row->previous_created_at === null || ! self::utc($row->previous_created_at)->isBefore($pruneFloor)) {
+        if ($row->previous_hash !== $previous?->content_hash || $position !== $expectedPosition) {
+            if ($position <= $expectedPosition || ! self::prunedThrough($evidence, $previous, $position - 1, $row->previous_hash, $hashes)) {
                 return $previous === null ? 'the start of the chain is missing' : 'previous_hash does not link to row '.self::text($previous->public_id);
             }
 
@@ -332,6 +652,10 @@ final class ActivityChainService
 
         if (! $hashes->verifies(self::text($row->content_hash), self::contentPayload($row))) {
             return 'content_hash does not match the row';
+        }
+
+        if (! self::hasAuthenticRetention($row, $hashes)) {
+            return 'retention policy inputs do not match the signed row';
         }
 
         $erasureProof = $erasedRowDigests[self::text($row->public_id)] ?? null;
@@ -355,6 +679,308 @@ final class ActivityChainService
         return $hashes->verifies(self::text($row->personal_digest), self::personalPayload($row))
             ? null
             : 'personal data changed after the row was sealed';
+    }
+
+    /**
+     * Rechecks eligible rows under lock. A failing partition contributes neither deletions nor receipts.
+     *
+     * @param  array<string, true>  $failedPartitions
+     */
+    public static function prune(Builder $eligible, RetentionPurgeService $policy, array &$failedPartitions): int
+    {
+        $connection = $eligible->getConnection();
+        $table = Activity::newConfiguredModel()->getTable();
+
+        return $connection->transaction(function () use ($eligible, $policy, $connection, $table, &$failedPartitions): int {
+            $rows = (clone $eligible)->orderBy('chain_partition')->orderBy('chain_position')->lockForUpdate()
+                ->get(['id', 'content_hash', 'previous_hash', 'retain_until', 'retention_digest', ...self::contentColumns()]);
+
+            if ($rows->isEmpty()) {
+                return 0;
+            }
+
+            $hashes = ActivityHashService::fromConfig(app(ConfigRepository::class));
+            $ranges = [];
+            $checkedPartitions = [];
+            $changedHolds = [];
+            $cutoffs = [];
+            $ids = [];
+
+            foreach ($rows as $row) {
+                $partition = self::text($row->chain_key);
+
+                if (isset($failedPartitions[$partition])) {
+                    continue;
+                }
+
+                if ($row->chain_position === null && $row->content_hash === null) {
+                    if ($row->retention_digest !== null && ! self::hasAuthenticRetention($row, $hashes)) {
+                        $failedPartitions[$partition] = true;
+                    } else {
+                        $ids[$partition][] = self::text($row->id);
+                    }
+
+                    continue;
+                }
+
+                if ($row->chain_position === null || ! self::hasAuthenticContent($row, $hashes)
+                    || ! self::hasAuthenticRetention($row, $hashes)) {
+                    $failedPartitions[$partition] = true;
+
+                    continue;
+                }
+
+                if (! self::canPruneSealedRow($connection, $table, $row, $policy, $hashes, $cutoffs, $failedPartitions)) {
+                    continue;
+                }
+
+                $position = (int) self::text($row->chain_position);
+
+                if (! isset($checkedPartitions[$partition])) {
+                    $checkpoint = self::validatedCheckpoint($connection, $table, $partition, $hashes);
+
+                    if ($checkpoint === null) {
+                        $failedPartitions[$partition] = true;
+
+                        continue;
+                    }
+
+                    $checkedPartitions[$partition] = $checkpoint;
+                }
+
+                $ids[$partition][] = self::text($row->id);
+
+                if ($row->retain_until !== null) {
+                    $changedHolds[$partition] = $checkedPartitions[$partition];
+                }
+
+                $range = end($ranges);
+
+                if ($range !== false && $range->chain_partition === $partition && $range->last_position + 1 === $position && $range->content_hash === $row->previous_hash) {
+                    $range->last_position = $position;
+                    $range->content_hash = $row->content_hash;
+                    $range->created_at = $row->created_at;
+                } else {
+                    $ranges[] = (object) [
+                        'activity_table' => $table,
+                        'chain_partition' => $partition,
+                        'first_position' => $position,
+                        'last_position' => $position,
+                        'previous_hash' => $row->previous_hash,
+                        'content_hash' => $row->content_hash,
+                        'created_at' => $row->created_at,
+                    ];
+                }
+            }
+
+            $deletableIds = array_merge(...array_values(array_diff_key($ids, $failedPartitions)));
+            $removed = $deletableIds === [] ? 0 : (clone $eligible)->whereIn('id', $deletableIds)->delete();
+
+            if ($removed !== count($deletableIds)) {
+                throw new RuntimeException('Audit retention could not account for every selected row.');
+            }
+
+            foreach ($ranges as $range) {
+                if (isset($failedPartitions[$range->chain_partition])) {
+                    continue;
+                }
+
+                $connection->table(self::EVIDENCE_TABLE)->insert([
+                    ...(array) $range,
+                    'digest' => $hashes->hash(self::evidencePayload($range)),
+                ]);
+            }
+
+            foreach (array_diff_key($changedHolds, $failedPartitions) as $partition => $checkpoint) {
+                self::refreshCheckpoint($connection, $table, (string) $partition, $checkpoint, $hashes);
+            }
+
+            return $removed;
+        }, attempts: 3);
+    }
+
+    /**
+     * @param  array<string, ?stdClass>  $cutoffs  Authenticated rank boundaries, per log and transaction
+     * @param  array<string, true>  $failedPartitions
+     */
+    private static function canPruneSealedRow(ConnectionInterface $connection, string $table, stdClass $row, RetentionPurgeService $policy, ActivityHashService $hashes, array &$cutoffs, array $failedPartitions): bool
+    {
+        $logName = is_string($row->log_name) ? $row->log_name : null;
+        $keepLatest = $policy->policyFor($logName)->keepLatest;
+
+        if ($keepLatest === 0) {
+            return true;
+        }
+
+        $logKey = $logName ?? "\0";
+
+        if (! array_key_exists($logKey, $cutoffs)) {
+            $witnesses = self::withoutHistoricalRows($connection->table($table)->useWritePdo(), $table)
+                ->whereNotIn('chain_partition', array_keys($failedPartitions))->where('log_name', $logName)
+                ->whereNotNull('chain_position')->whereNotNull('content_hash')->where('is_erasure_record', false)
+                ->orderByDesc('created_at')->orderByDesc('id')->limit($keepLatest)->lockForUpdate()
+                ->get(self::retentionColumns());
+
+            $cutoffs[$logKey] = $witnesses->count() === $keepLatest
+                && $witnesses->every(fn (stdClass $witness): bool => self::hasAuthenticRetention($witness, $hashes))
+                ? $witnesses->last()
+                : null;
+        }
+
+        $cutoff = $cutoffs[$logKey];
+
+        return $cutoff !== null && ($row->created_at < $cutoff->created_at
+            || ($row->created_at === $cutoff->created_at && $row->id < $cutoff->id));
+    }
+
+    private static function evidence(ConnectionInterface $connection, string $table): Builder
+    {
+        return $connection->table(self::EVIDENCE_TABLE)->useWritePdo()->where('activity_table', $table);
+    }
+
+    /** @return array<string, true> */
+    public static function blockedPartitions(ConnectionInterface $connection, string $table): array
+    {
+        $partitions = self::evidence($connection, $table)->where('kind', self::HISTORICAL_BREAK)
+            ->distinct()->pluck('chain_partition')->map(self::text(...))->all();
+
+        return array_fill_keys($partitions, true);
+    }
+
+    /** Preserve damaged rows, including after their signed acknowledgement. */
+    public static function withoutHistoricalRows(Builder $rows, string $table): Builder
+    {
+        $breaks = self::evidence($rows->getConnection(), $table)->where('kind', self::ACKNOWLEDGED_BREAK)
+            ->whereColumn(self::EVIDENCE_TABLE.'.chain_partition', $table.'.chain_partition')
+            ->whereColumn(self::EVIDENCE_TABLE.'.first_position', $table.'.chain_position');
+
+        return $rows->whereNotExists($breaks);
+    }
+
+    /** Find damaged partitions even when they have nothing new to seal. */
+    private static function withoutCheckpoint(ConnectionInterface $connection, string $table): Builder
+    {
+        $checkpoint = self::evidence($connection, $table)->where('first_position', self::CHECKPOINT_POSITION)
+            ->whereColumn(self::EVIDENCE_TABLE.'.chain_partition', $table.'.chain_partition');
+
+        return $connection->table($table)->useWritePdo()->whereNotNull('chain_position')->whereNotExists($checkpoint);
+    }
+
+    private static function head(ConnectionInterface $connection, string $table, ?string $chainKey): ?stdClass
+    {
+        return self::withoutHistoricalRows(self::positionedChain($connection->table($table), $chainKey), $table)
+            ->whereNotNull('chain_position')->orderByDesc('chain_position')->lockForUpdate()
+            ->first(['content_hash', 'previous_hash', ...self::contentColumns()]);
+    }
+
+    private static function requireCheckpoint(ConnectionInterface $connection, string $table, string $partition, ActivityHashService $hashes): stdClass
+    {
+        return self::validatedCheckpoint($connection, $table, $partition, $hashes)
+            ?? throw new RuntimeException('The audit chain seal checkpoint failed verification. Run audit:verify for findings.');
+    }
+
+    private static function validatedCheckpoint(ConnectionInterface $connection, string $table, string $partition, ActivityHashService $hashes): ?stdClass
+    {
+        $evidence = self::evidence($connection, $table)->where('chain_partition', $partition);
+        $checkpoint = (clone $evidence)->where('first_position', self::CHECKPOINT_POSITION)->lockForUpdate()->first();
+        $head = self::head($connection, $table, $partition === '' ? null : $partition);
+
+        return $checkpoint !== null && self::hasValidCheckpoint($evidence, $checkpoint, $head, $hashes) ? $checkpoint : null;
+    }
+
+    private static function saveCheckpoint(ConnectionInterface $connection, string $table, string $partition, int $position, string $contentHash, string $createdAt, ActivityHashService $hashes): void
+    {
+        $identity = ['activity_table' => $table, 'chain_partition' => $partition, 'first_position' => self::CHECKPOINT_POSITION];
+        $state = ['last_position' => $position, 'previous_hash' => null, 'content_hash' => $contentHash, 'created_at' => $createdAt,
+            'holds_digest' => $hashes->hash(self::checkpointManifest($connection, $table, $partition))];
+
+        $connection->table(self::EVIDENCE_TABLE)->upsert([
+            [...$identity, ...$state, 'digest' => $hashes->hash(self::evidencePayload((object) [...$identity, ...$state]))],
+        ], array_keys($identity), [...array_keys($state), 'digest']);
+    }
+
+    private static function refreshCheckpoint(ConnectionInterface $connection, string $table, string $partition, stdClass $checkpoint, ActivityHashService $hashes): void
+    {
+        self::saveCheckpoint($connection, $table, $partition, (int) self::text($checkpoint->last_position), self::text($checkpoint->content_hash), self::text($checkpoint->created_at), $hashes);
+    }
+
+    /** @return Generator<string> Expired holds stay covered until deletion and historical breaks stay covered after acknowledgement. */
+    private static function checkpointManifest(ConnectionInterface $connection, string $table, string $partition): Generator
+    {
+        yield "audit-holds:v1\n";
+
+        $holds = $connection->table($table)->useWritePdo()->where('chain_partition', $partition)
+            ->whereNotNull('retain_until')->whereNotNull('chain_position')->whereNotNull('retention_digest')
+            ->select(['id', 'public_id', 'retain_until', 'retention_digest']);
+
+        foreach ($holds->lazyById(self::CHUNK_SIZE) as $hold) {
+            yield from self::payload($hold, ['id', 'public_id', 'retain_until', 'retention_digest']);
+            yield "\n";
+        }
+
+        $breaks = self::evidence($connection, $table)->where('chain_partition', $partition)
+            ->whereIn('kind', [self::HISTORICAL_BREAK, self::ACKNOWLEDGED_BREAK]);
+
+        foreach ($breaks->lazyById(self::CHUNK_SIZE, 'first_position') as $break) {
+            yield from self::evidencePayload($break);
+            yield "\n";
+            yield from self::payload($break, ['digest']);
+            yield "\n";
+        }
+    }
+
+    private static function hasAuthenticCheckpoint(Builder $evidence, stdClass $checkpoint, ActivityHashService $hashes): bool
+    {
+        try {
+            return $hashes->verifies(self::text($checkpoint->digest), self::evidencePayload($checkpoint))
+                && $hashes->verifies(self::text($checkpoint->holds_digest), self::checkpointManifest($evidence->getConnection(), self::text($checkpoint->activity_table), self::text($checkpoint->chain_partition)));
+        } catch (InvalidFormatException) {
+            return false;
+        }
+    }
+
+    private static function hasValidCheckpoint(Builder $evidence, stdClass $checkpoint, ?stdClass $head, ActivityHashService $hashes): bool
+    {
+        return ! (clone $evidence)->where('kind', self::HISTORICAL_BREAK)->exists()
+            && self::hasAuthenticCheckpoint($evidence, $checkpoint, $hashes)
+            && self::prunedThrough($evidence, $head, (int) self::text($checkpoint->last_position), $checkpoint->content_hash, $hashes);
+    }
+
+    /** Match every position and both ends of a pruned interval to the chain being verified. */
+    private static function prunedThrough(Builder $evidence, ?stdClass $previous, int $endPosition, mixed $endHash, ActivityHashService $hashes): bool
+    {
+        $position = (int) self::text($previous?->chain_position);
+        $contentHash = $previous?->content_hash;
+        $followsAcknowledgedBreak = false;
+
+        if ($position < $endPosition) {
+            $receipts = (clone $evidence)->whereBetween('first_position', [$position + 1, $endPosition])
+                ->lazyById(self::CHUNK_SIZE, 'first_position');
+
+            foreach ($receipts as $receipt) {
+                $isAcknowledgedBreak = $receipt->kind === self::ACKNOWLEDGED_BREAK;
+
+                if ((int) self::text($receipt->first_position) !== $position + 1
+                    || (! $followsAcknowledgedBreak && ! $isAcknowledgedBreak && $receipt->previous_hash !== $contentHash)
+                    || ! in_array($receipt->kind, [null, self::ACKNOWLEDGED_GAP, self::ACKNOWLEDGED_BREAK], true)
+                    || ! $hashes->verifies(self::text($receipt->digest), self::evidencePayload($receipt))) {
+                    return false;
+                }
+
+                $position = (int) self::text($receipt->last_position);
+                $contentHash = $receipt->content_hash;
+                $followsAcknowledgedBreak = $isAcknowledgedBreak;
+            }
+        }
+
+        return $position === $endPosition && ($followsAcknowledgedBreak || $contentHash === $endHash);
+    }
+
+    /** @return Generator<string> */
+    private static function evidencePayload(stdClass $receipt): Generator
+    {
+        yield "audit-chain-evidence:v1\n";
+        yield from self::payload($receipt, ['activity_table', 'chain_partition', 'first_position', 'last_position', 'previous_hash', 'content_hash', 'created_at', 'kind', 'holds_digest']);
     }
 
     /**
@@ -596,7 +1222,7 @@ final class ActivityChainService
 
             if ($value !== null) {
                 $value = match ($column) {
-                    'created_at', 'previous_created_at' => self::utc($value)->format('Y-m-d H:i:s'),
+                    'created_at', 'previous_created_at', 'retain_until' => self::utc($value)->format('Y-m-d H:i:s'),
                     'is_erasure_record' => $value ? '1' : '0',
                     default => self::text($value),
                 };

@@ -53,6 +53,10 @@ final class PruneActivityLogCommand extends Command
             $this->warn("{$scope} {$status} above its cap by {$warning->excessRows} rows (cap {$warning->maxRows}). Review the run budget, legal holds and keep_latest, or explicitly lower audit.retention_days and the applicable general max_age_days.");
         }
 
-        return self::SUCCESS;
+        foreach ($deletedRows->failedChains as $chain) {
+            $this->error("Skipped audit chain {$chain} because verification failed. Run audit:verify for findings.");
+        }
+
+        return $deletedRows->failedChains === [] ? self::SUCCESS : self::FAILURE;
     }
 }

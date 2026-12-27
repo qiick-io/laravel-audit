@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.14] - 2026-12-27
+
+### Security
+
+- **Audit evidence and redaction.** Strengthen audit verification, retention evidence and credential redaction.
+
+### Upgrade notes
+
+- Apply the audit migration and update legal-hold writes before resuming scheduled maintenance. See [UPGRADING](UPGRADING.md#from-100-rc13-to-100-rc14) for the signed acknowledgement and partial purge workflows.
+
 ## [1.0.0-rc.13] - 2026-12-27
 
 ### Security
@@ -728,7 +738,8 @@ First pre-release. Before `1.0.0` any minor version may break the public API
   `composer.json` `require` entry with constraint rationale, usage,
   maintainer, license, known risk and an in-package exit plan.
 
-[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.13...HEAD
+[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.14...HEAD
+[1.0.0-rc.14]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.13...v1.0.0-rc.14
 [1.0.0-rc.13]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.12...v1.0.0-rc.13
 [1.0.0-rc.12]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.11...v1.0.0-rc.12
 [1.0.0-rc.11]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.10...v1.0.0-rc.11

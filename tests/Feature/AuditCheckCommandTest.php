@@ -187,6 +187,14 @@ it('fails when the activity_log table is missing', function (): void {
         ->assertExitCode(1);
 });
 
+it('requires the chain evidence table before running audit maintenance', function (): void {
+    Schema::drop('audit_chain_evidence');
+
+    $this->artisan('audit:check --quick')
+        ->expectsOutputToContain('The audit_chain_evidence table is missing or incomplete.')
+        ->assertFailed();
+})->group('schema-validation');
+
 it('fails when a configured morph column does not exist', function (): void {
     config()->set('audit.columns.subject_id', 'subject_ref');
 

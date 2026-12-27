@@ -73,9 +73,22 @@ return new class implements ErasureFixture
                 'personal_salt' => 'other',
                 'batch_uuid' => 'other',
                 'retain_until' => 'other',
+                'retention_digest' => 'other',
                 'anonymised_at' => 'other',
                 'created_at' => 'other',
                 'updated_at' => 'other',
+            ],
+            'audit_chain_evidence' => [
+                'activity_table' => 'other',
+                'chain_partition' => 'other',
+                'first_position' => 'other',
+                'last_position' => 'other',
+                'previous_hash' => 'other',
+                'content_hash' => 'other',
+                'created_at' => 'other',
+                'kind' => 'other',
+                'holds_digest' => 'other',
+                'digest' => 'other',
             ],
         ];
     }

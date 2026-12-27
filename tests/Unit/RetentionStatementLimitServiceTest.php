@@ -167,7 +167,7 @@ it('limits only activity statements and restores the session before any other on
     expect(RecordedStatements::$queries)->toBe([$lock, $activity]);
 })->with(['mysql', 'mariadb', 'pgsql']);
 
-it('recognises only statements on the exact activity table', function (string $statement, bool $isActivityStatement): void {
+it('recognises only statements on the exact audit tables', function (string $statement, bool $isActivityStatement): void {
     $connection = recordedConnection('pgsql');
     limitsFor($connection)->run(fn () => $connection->select($statement));
 
@@ -177,6 +177,8 @@ it('recognises only statements on the exact activity table', function (string $s
     ['insert into "activity_log" ("id") values (1)', true],
     ['update "activity_log" set "id" = 1', true],
     ['select 1 from "users" JOIN "activity_log" on true', true],
+    ['insert into "audit_chain_evidence" ("first_position") values (1)', true],
+    ['delete from "audit_chain_evidence_locks"', false],
     ['delete from "activity_log_locks"', false],
     ['delete from "ACTIVITY_LOG"', false],
     ['delete from "activity_log"."locks"', false],
