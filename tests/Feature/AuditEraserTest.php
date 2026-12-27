@@ -60,40 +60,40 @@ it('reports exactly which evidence it touched and which cleartext references it 
         'causer_type' => 'principal',
         'causer_id' => strtoupper($principalId),
         'organisation_id' => $tenantId,
-        'description' => "Ada Lovelace used {$principalId}",
+        'description' => "ada@example.test used {$principalId}",
     ]);
     $current = seedFleetActivity([
         'causer_type' => 'user',
         'causer_id' => $userId,
         'organisation_id' => $tenantId,
-        'description' => 'Ada Lovelace changed settings',
+        'description' => 'ada@example.test changed settings',
     ]);
     $principalOnly = seedFleetActivity([
         'causer_type' => 'principal',
         'causer_id' => strtoupper($principalId),
         'organisation_id' => $tenantId,
-        'description' => 'Ada Lovelace signed in',
+        'description' => 'ada@example.test signed in',
     ]);
     $subjectOnly = seedFleetActivity([
         'subject_type' => 'principal',
         'subject_id' => 'ADADEFAD-CAFE-401a-8cfa-00badca11ded',
         'organisation_id' => $tenantId,
-        'description' => 'Ada Lovelace signed in again',
+        'description' => 'ada@example.test signed in again',
     ]);
     $unscoped = seedFleetActivity([
         'causer_type' => 'user',
         'causer_id' => $userId,
-        'description' => 'Ada Lovelace signed in without an organisation',
+        'description' => 'ada@example.test signed in without an organisation',
     ]);
     $otherType = seedFleetActivity(['causer_type' => 'document', 'causer_id' => $userId, 'organisation_id' => $tenantId]);
     $eraser = app(AuditEraser::class);
 
     Event::fake([SubjectErasedEvent::class, ActivityAnonymisedEvent::class]);
-    $predicted = $eraser->erase($userId, $publicId, AuditEraser::DELETE, [$principalId], ['Ada Lovelace'], $tenantId, dryRun: true);
+    $predicted = $eraser->erase($userId, $publicId, AuditEraser::DELETE, [$principalId], ['ada@example.test'], $tenantId, dryRun: true);
     Event::assertNothingDispatched();
     expect(DB::table('activity_log')->whereNotNull('anonymised_at')->count())->toBe(0);
 
-    $report = $eraser->erase($userId, $publicId, AuditEraser::DELETE, [strtoupper($principalId)], ['Ada Lovelace'], $tenantId);
+    $report = $eraser->erase($userId, $publicId, AuditEraser::DELETE, [strtoupper($principalId)], ['ada@example.test'], $tenantId);
 
     expect($report->changed())->toBe(4)
         ->and($report->stores)->toBe($predicted->stores)
@@ -109,9 +109,9 @@ it('reports exactly which evidence it touched and which cleartext references it 
         ->and(DB::table('activity_log')->whereNotNull('anonymised_at')->orderBy('id')->pluck('id')->all())->toBe([$historical, $current, $principalOnly, $subjectOnly])
         ->and(DB::table('activity_log')->where('id', $historical)->value('description'))->toBe('erased used erased')
         ->and(DB::table('activity_log')->where('id', $historical)->value('causer_id'))->toBe(strtoupper($principalId))
-        ->and(DB::table('activity_log')->where('id', $unscoped)->value('description'))->toBe('Ada Lovelace signed in without an organisation')
+        ->and(DB::table('activity_log')->where('id', $unscoped)->value('description'))->toBe('ada@example.test signed in without an organisation')
         ->and(DB::table('activity_log')->where('id', $otherType)->exists())->toBeTrue()
-        ->and($eraser->erase($userId, $publicId, AuditEraser::DELETE, [$principalId], ['Ada Lovelace'], $tenantId)->changed())->toBe(0);
+        ->and($eraser->erase($userId, $publicId, AuditEraser::DELETE, [$principalId], ['ada@example.test'], $tenantId)->changed())->toBe(0);
 
     Event::assertDispatched(SubjectErasedEvent::class, fn (SubjectErasedEvent $event): bool => $event->report === $report);
     Event::assertNotDispatched(ActivityAnonymisedEvent::class);
@@ -142,24 +142,25 @@ it('unlinks a creator from another person’s activity without redacting the oth
 
     expect($report->changed())->toBe(2)
         ->and(DB::table('activity_log')->where('id', $creatorOnly)->value('description'))
-        ->toBe('someone-else@example.test used a key created by erased')
+        ->toBe('someone-else@example.test used a key created by Ada Lovelace')
         ->and(json_decode(DB::table('activity_log')->where('id', $creatorOnly)->value('properties'), true, flags: JSON_THROW_ON_ERROR))
         ->toMatchArray(['api_key_created_by' => 'erased', 'api_key_prefix' => 'OTHER', 'email' => 'someone-else@example.test'])
         ->and(json_decode(DB::table('activity_log')->where('id', $credentialOnly)->value('properties'), true, flags: JSON_THROW_ON_ERROR))
         ->toBe(['api_key_id' => 'erased', 'api_key_prefix' => 'erased']);
 });
 
-it('erases an identifier that overlaps the shared tombstone', function (string $identifier): void {
+it('preserves a legacy name identifier that overlaps the shared tombstone', function (string $identifier): void {
     $activityId = seedFleetActivity([
         'causer_type' => 'user',
         'causer_id' => '420000',
         'description' => "{$identifier} changed settings for Edmund",
+        'properties' => '{"name":"Edmund"}',
     ]);
     $eraser = app(AuditEraser::class);
     $publicId = (string) Str::uuid();
 
     expect($eraser->erase('420000', $publicId, AuditEraser::ANONYMISE, identifiers: [$identifier])->changed())->toBe(1)
-        ->and(DB::table('activity_log')->where('id', $activityId)->value('description'))->toBe('erased changed settings for Edmund')
+        ->and(DB::table('activity_log')->where('id', $activityId)->value('description'))->toBe("{$identifier} changed settings for Edmund")
         ->and($eraser->erase('420000', $publicId, AuditEraser::ANONYMISE, identifiers: [$identifier])->changed())->toBe(0);
 })->with(['Ed', 'ERASED']);
 
@@ -339,10 +340,10 @@ it('keeps scanning if the first retained row was already scrubbed', function ():
     $remainingRow = seedFleetActivity([
         'causer_type' => 'user',
         'causer_id' => '420000',
-        'description' => 'Ada Lovelace signed in',
+        'description' => 'ada@example.test signed in',
     ]);
 
-    $report = app(AuditEraser::class)->erase('420000', (string) Str::uuid(), AuditEraser::ANONYMISE, identifiers: ['Ada Lovelace']);
+    $report = app(AuditEraser::class)->erase('420000', (string) Str::uuid(), AuditEraser::ANONYMISE, identifiers: ['ada@example.test']);
 
     expect($report->changed())->toBe(1)
         ->and($report->stores['activity_log']['kept'])->toBe(2)
@@ -359,10 +360,10 @@ it('writes the shared tombstone literally in text and JSON', function (): void {
         'properties' => json_encode(['first_name' => 'Ada'], JSON_THROW_ON_ERROR),
     ]);
 
-    app(AuditEraser::class)->erase('420000', (string) Str::uuid(), AuditEraser::DELETE, identifiers: ['Ada Lovelace']);
+    app(AuditEraser::class)->erase('420000', (string) Str::uuid(), AuditEraser::DELETE, identifiers: ['ada@example.test']);
 
     $activity = DB::table('activity_log')->where('id', $activityId)->first();
-    expect($activity->description)->toBe('[erased-$1] used [erased-$1]')
+    expect($activity->description)->toBe('Ada Lovelace used [erased-$1]')
         ->and(json_decode($activity->properties, true, flags: JSON_THROW_ON_ERROR))->toBe(['first_name' => '[erased-$1]']);
 });
 
@@ -449,12 +450,12 @@ it('finds the person\'s rows by the principal columns and reports the principal 
     $agentPrincipal = '0193a3b0-7c1d-7000-8000-00000000a6e7';
     $actedThroughAgent = seedFleetActivity([
         'actor_principal_public_id' => $agentPrincipal,
-        'description' => 'Ada Lovelace asked the agent',
+        'description' => 'ada@example.test asked the agent',
     ]);
     $ownedAgent = seedFleetActivity([
         'actor_principal_public_id' => '0193a3b0-7c1d-7000-8000-0000000000b0',
         'owner_principal_public_id' => strtolower($publicId),
-        'description' => 'Ada Lovelace agent ran',
+        'description' => 'ada@example.test agent ran',
     ]);
     // The same agent, shared, acting for somebody else: never the person's row.
     $sharedAgentForAnotherOwner = seedFleetActivity([
@@ -465,17 +466,17 @@ it('finds the person\'s rows by the principal columns and reports the principal 
     ]);
     $unrelated = seedFleetActivity([
         'actor_principal_public_id' => '0193a3b0-7c1d-7000-8000-0000000000b0',
-        'description' => 'Ada Lovelace is only named',
+        'description' => 'ada@example.test is only named',
     ]);
 
-    $report = app(AuditEraser::class)->erase($userId, strtoupper($publicId), AuditEraser::ANONYMISE, [strtoupper($agentPrincipal)], ['Ada Lovelace']);
+    $report = app(AuditEraser::class)->erase($userId, strtoupper($publicId), AuditEraser::ANONYMISE, [strtoupper($agentPrincipal)], ['ada@example.test']);
 
     expect($report->stores['cleartext:activity_log.actor_principal_public_id'])->toBe(['deleted' => 0, 'anonymised' => 0, 'kept' => 1, 'reason' => 'legal_obligation'])
         ->and($report->stores['cleartext:activity_log.owner_principal_public_id'])->toBe(['deleted' => 0, 'anonymised' => 0, 'kept' => 1, 'reason' => 'legal_obligation'])
         ->and(DB::table('activity_log')->where('id', $actedThroughAgent)->first(['description', 'actor_principal_public_id']))
         ->toEqual((object) ['description' => 'erased asked the agent', 'actor_principal_public_id' => $agentPrincipal])
         ->and(DB::table('activity_log')->where('id', $ownedAgent)->value('description'))->toBe('erased agent ran')
-        ->and(DB::table('activity_log')->where('id', $unrelated)->value('description'))->toBe('Ada Lovelace is only named')
+        ->and(DB::table('activity_log')->where('id', $unrelated)->value('description'))->toBe('ada@example.test is only named')
         ->and(DB::table('activity_log')->where('id', $sharedAgentForAnotherOwner)->first(['description', 'anonymised_at']))
         ->toEqual((object) ['description' => 'Bob asked the agent', 'anonymised_at' => null])
         ->and(json_decode((string) DB::table('activity_log')->where('id', $sharedAgentForAnotherOwner)->value('properties'), true))->toBe(['email' => 'bob@example.com']);

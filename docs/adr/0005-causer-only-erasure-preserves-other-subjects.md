@@ -25,6 +25,12 @@ If the erased person is only the causer and the row has another subject, request
 
 Erasure tests cover causer-only rows. Products can keep meaningful subject history after an actor is erased.
 
+Free text on linked rows uses the person's public UUIDs, verified email
+addresses and recorded IP literals as search keys. Erase names and usernames
+through personal fields under the ownership rules above. The
+[erasure guide](../../README.md#erasure-perimeter-and-caller-duties) describes
+the current contract.
+
 ## Links
 
 - Related: [0006 Standard eraser after conformance pins the shape](0006-standard-eraser-after-conformance-pins-the-shape.md)

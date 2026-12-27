@@ -18,6 +18,10 @@ use Qiick\Audit\Models\Activity;
  * version, never a minor or patch release.
  *
  * Invariants every implementation keeps (docs/reference-schema.md):
+ * - rows are selected by stored links to the person. A null organisation
+ *   includes the person's linked rows across organisations;
+ * - match free text by whole tokens using the person's public UUIDs, verified
+ *   emails and recorded IP literals. Scrub names through personal keys;
  * - a row under legal hold (`retain_until` after now, read from the locked
  *   row) is left exactly as it is; AuditEraser rolls an erasure back when a
  *   held row changed;

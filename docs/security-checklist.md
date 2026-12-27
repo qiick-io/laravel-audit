@@ -18,7 +18,7 @@ The risks of the design (`projects/qiick/packages/laravel-audit-design.md`
 | A11 | PostgreSQL type error on `causer_id` | `tests/Feature/ActivityScopesTest.php` (scopes, bindings, subject relation, eager loading), `tests/Feature/CausesActivityTest.php` (causer relation), on PostgreSQL in CI |
 | A12 | the externa backfill corrupts or skips rows | not in this package: `audit:backfill --verify` and the dual write stay with externa 1.6.0 |
 | A13 | timestamps in the wrong zone | `tests/Feature/LogActivityActionTest.php` (stored and serialised UTC in a non-UTC app), `tests/Feature/ActivityChainTest.php` (caller dates have no effect) |
-| A14 | PII left in a free-text `description` | `tests/Feature/ActivityAnonymiserTest.php` (`scrubs identifiers and contact patterns from the description`, `in any string value`), `tests/Feature/Rc9AggressiveFindingsTest.php` (internationalised email domain) |
+| A14 | Free-text scrubbing preserves evidence and removes the person's permitted search keys from linked rows | `tests/Feature/CauserOnlyErasureTest.php` (`scrubs verified contacts and public IDs only on linked rows`), `tests/Feature/ActivityAnonymiserTest.php` (description, JSON strings and IP token boundaries), `tests/Feature/Rc9AggressiveFindingsTest.php` (internationalised email domain) |
 
 Retention: `tests/Feature/PruneActivityLogCommandTest.php`,
 `tests/Feature/PurgeScheduleConfigTest.php`,

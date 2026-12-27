@@ -94,12 +94,12 @@ it('exports by public_id with RFC 3339 UTC timestamps and never the bigint id (A
 
 it('erases a person after logging, keeping the evidence (A7, A8)', function (): void {
     $person = IntegerKeyedRecord::query()->create(['name' => 'Ada']);
-    activity()->causedBy($person)->withProperties(['email' => 'ada@example.com'])->log('Ada signed in');
+    activity()->causedBy($person)->withProperties(['email' => 'ada@example.com'])->log('ada@example.com signed in');
 
     $rowsBefore = DB::table('activity_log')->count();
 
     $report = DB::transaction(fn () => app(AuditAnonymiserContract::class)->anonymise(
-        new ErasureSubjectData([MorphReferenceData::of($person)], 'erased-1', ['Ada']),
+        new ErasureSubjectData([MorphReferenceData::of($person)], 'erased-1', ['ada@example.com']),
     ));
 
     $row = Activity::query()->whereNotNull('causer_type')->sole();

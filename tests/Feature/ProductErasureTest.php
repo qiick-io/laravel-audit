@@ -44,7 +44,7 @@ function erasableRow(array $attributes = []): int
         'public_id' => (string) Str::uuid7(),
         'log_name' => 'auth',
         'event' => 'updated',
-        'description' => 'Ada Lovelace changed settings',
+        'description' => 'ada@example.test changed settings',
         'properties' => '{"ip":"192.0.2.7","reason":"kept"}',
         'schema_version' => 2,
         'causer_type' => 'user',
@@ -56,13 +56,13 @@ function erasableRow(array $attributes = []): int
 
 function batchSubject(string $tombstone = 'erased'): ErasureSubjectData
 {
-    return new ErasureSubjectData([new MorphReferenceData('user', BATCH_USER_ID)], $tombstone, ['Ada Lovelace']);
+    return new ErasureSubjectData([new MorphReferenceData('user', BATCH_USER_ID)], $tombstone, ['ada@example.test', 'settings']);
 }
 
 /** @return list<int> */
-function idsNamingAda(): array
+function idsWithAdaEmail(): array
 {
-    return DB::table('activity_log')->whereLike('description', '%Ada Lovelace%')->orderBy('id')->pluck('id')
+    return DB::table('activity_log')->whereLike('description', '%ada@example.test%')->orderBy('id')->pluck('id')
         ->map(fn (mixed $id): int => (int) $id)->all();
 }
 
@@ -86,12 +86,13 @@ it('erases in batches exactly what one erasure would, with a proof for each batc
 
     $first = $anonymiser->anonymiseBatch(batchSubject(), [strtoupper(BATCH_PUBLIC_ID)], limit: 2);
     expect($first)->toMatchObject(['lastId' => $mine[1], 'anonymisedRows' => 2, 'heldUntil' => null, 'hasMoreRows' => true])
-        ->and(idsNamingAda())->toBe([$mine[2], $other]);
+        ->and(idsWithAdaEmail())->toBe([$mine[2], $other])
+        ->and(DB::table('activity_log')->where('id', $mine[0])->value('description'))->toBe('erased changed settings');
     $this->artisan('audit:verify')->assertSuccessful();
 
     $second = $anonymiser->anonymiseBatch(batchSubject(), [BATCH_PUBLIC_ID], $first->lastId);
     expect($second)->toMatchObject(['lastId' => $mine[2], 'anonymisedRows' => 1, 'heldUntil' => null, 'hasMoreRows' => false])
-        ->and(idsNamingAda())->toBe([$other])
+        ->and(idsWithAdaEmail())->toBe([$other])
         ->and(DB::table('activity_log')->where('is_erasure_record', true)->count())->toBe(2);
     $this->artisan('audit:verify')->assertSuccessful();
 
@@ -99,9 +100,25 @@ it('erases in batches exactly what one erasure would, with a proof for each batc
     expect($anonymiser->anonymiseBatch(batchSubject(), [BATCH_PUBLIC_ID])->anonymisedRows)->toBe(0)
         ->and($anonymiser->anonymiseBatch(batchSubject(), [BATCH_PUBLIC_ID], 1_000_000))
         ->toMatchObject(['lastId' => 1_000_000, 'anonymisedRows' => 0, 'hasMoreRows' => false])
-        ->and(app(AuditEraser::class)->erase(BATCH_USER_ID, BATCH_PUBLIC_ID, AuditEraser::ANONYMISE, identifiers: ['Ada Lovelace'])->changed())->toBe(0)
+        ->and(app(AuditEraser::class)->erase(BATCH_USER_ID, BATCH_PUBLIC_ID, AuditEraser::ANONYMISE, identifiers: ['ada@example.test'])->changed())->toBe(0)
         ->and(DB::table('activity_log')->where('is_erasure_record', true)->count())->toBe(2);
     Event::assertNotDispatched(ActivityAnonymisedEvent::class);
+});
+
+it('scrubs public UUIDs from both explicit inputs on a linked entry in a batch', function (): void {
+    $principalId = (string) Str::uuid();
+    $id = erasableRow(['description' => "Linked account $principalId and principal ".BATCH_PUBLIC_ID]);
+    $subject = new ErasureSubjectData(
+        [new MorphReferenceData('user', BATCH_USER_ID)],
+        'erased',
+        publicIds: [$principalId],
+    );
+
+    $batch = app(ActivityAnonymiser::class)->anonymiseBatch($subject, [BATCH_PUBLIC_ID]);
+
+    expect($batch->anonymisedRows)->toBe(1)
+        ->and(DB::table('activity_log')->where('id', $id)->value('description'))
+        ->toBe('Linked account erased and principal erased');
 });
 
 it('leaves held entries and says when the first hold ends', function (): void {
@@ -122,7 +139,7 @@ it('leaves held entries and says when the first hold ends', function (): void {
 
     $this->travelTo($batch->heldUntil);
     expect(app(ActivityAnonymiser::class)->anonymiseBatch(batchSubject(), [BATCH_PUBLIC_ID])->anonymisedRows)->toBe(1)
-        ->and(idsNamingAda())->toBe([$held[0]]);
+        ->and(idsWithAdaEmail())->toBe([$held[0]]);
 });
 
 it('reports a hold that starts while the batch runs', function (): void {
@@ -141,7 +158,7 @@ it('reports a hold that starts while the batch runs', function (): void {
     expect($hasHold)->toBeTrue()
         ->and($batch->anonymisedRows)->toBe(0)
         ->and($batch->heldUntil?->toIso8601String())->toBe(now('UTC')->addDay()->toIso8601String())
-        ->and(idsNamingAda())->toBe([$id]);
+        ->and(idsWithAdaEmail())->toBe([$id]);
 });
 
 it('commits the entries and their proof together', function (): void {
@@ -153,14 +170,14 @@ it('commits the entries and their proof together', function (): void {
     });
 
     expect(fn () => app(ActivityAnonymiser::class)->anonymiseBatch(batchSubject(), [BATCH_PUBLIC_ID]))->toThrow(RuntimeException::class, 'The proof failed.')
-        ->and(idsNamingAda())->toBe([$id]);
+        ->and(idsWithAdaEmail())->toBe([$id]);
 });
 
 it('refuses a batch it cannot run safely', function (array $publicIds, int $limit, string $tombstone, string $message): void {
     $id = erasableRow();
 
     expect(fn () => app(ActivityAnonymiser::class)->anonymiseBatch(batchSubject($tombstone), $publicIds, limit: $limit))->toThrow(InvalidArgumentException::class, $message)
-        ->and(idsNamingAda())->toBe([$id]);
+        ->and(idsWithAdaEmail())->toBe([$id]);
 })->with([
     'no public id' => [[], 500, 'erased', 'public UUIDs'],
     'an internal id' => [[BATCH_PUBLIC_ID, '42'], 500, 'erased', 'public UUIDs'],
@@ -254,7 +271,7 @@ it('refuses to prove a change to a protected or missing entry, and rolls it back
         DB::table('activity_log')->whereIn('id', [$id, $free])->update(['description' => 'erased']);
         Audit::recordErasure([publicIdOf($free), $isMissing ? (string) Str::uuid7() : publicIdOf($id)]);
     }))->toThrow(LogicException::class, 'neither under a legal hold nor proofs')
-        ->and(idsNamingAda())->toBe([$id, $free])
+        ->and(idsWithAdaEmail())->toBe([$id, $free])
         ->and(DB::table('activity_log')->count())->toBe(2);
 })->with([
     'legal hold' => [fn (): array => ['retain_until' => now('UTC')->addSecond()], false],

@@ -195,6 +195,19 @@ owner matches its acting principal. The person's own delegated rows count
 as acting through a credential they hold (`basis: provided`). Like the morph ids, the UUIDs stay in cleartext as evidence
 and the erasure report counts them (`legal_obligation`).
 
+### Erasure adapters
+
+Select rows by stored morph, principal or credential links and apply the
+requested organisation scope. A null organisation covers the person's linked
+rows across organisations. The [adapter example](../README.md#recording-an-erasure-of-your-own)
+checks ownership on the locked row before it changes the row.
+
+For free-text searches, use whole-token, case-insensitive matches of the
+person's verified email addresses, recorded IP literals and public UUIDs.
+Names and usernames are erased through structured fields such as the built-in
+personal keys and `audit.personal_keys`. Products verify the provenance of
+the search keys before they pass them to the package.
+
 ### Legal hold
 
 `retain_until` (UTC) holds a row: `audit:prune` and Spatie's clean action

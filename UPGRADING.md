@@ -3,12 +3,97 @@
 This guide covers the pre-release sequence and the transition to the first
 release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
+## From 1.0.0-rc.12 to 1.0.0-rc.13
+
+The package has no new migration and no configuration change. What a product
+passes to an erasure changes, so check these points before you upgrade:
+
+- **Your erasure orchestrator** passes only verified email addresses and IP
+  addresses the system recorded: see
+  [Pass only verified identifiers](#pass-only-verified-identifiers).
+- **An adapter copied from the erasure reference, or written after it,** must
+  change too, because the upgrade does not reach your own code: see
+  [Updating a copied audit erasure adapter](#updating-a-copied-audit-erasure-adapter).
+- **More code names are redacted, also as numbers:** see
+  [More code names are redacted](#more-code-names-are-redacted).
+
+### Pass only verified identifiers
+
+The signature of `AuditEraser::erase()` is unchanged. In `identifiers`, pass:
+
+- the email addresses of the account that your product has verified, not an
+  address that is still waiting for confirmation;
+- the IP addresses your system recorded for the person, one plain IPv4 or IPv6
+  address per entry, without a port or a network prefix.
+
+Collect both before you delete the account data, and leave out what you do not
+have: an empty list is valid. The package checks only the format. Your product
+checks where the values come from.
+
+Remove names, usernames and phone numbers from the list. The package ignores any
+other non-empty string without an error, so an orchestrator that still passes
+them keeps running, but they are no longer replaced in free text. Names and
+usernames are erased where they stand under a personal key. If your product logs
+them under a key of its own, add that key to `audit.personal_keys`. State on your
+privacy page that a name written in free text can remain, and update tests that
+expect it to disappear from a description.
+
+If you bind your own `AuditAnonymiserContract`, follow the same rules: select
+rows by their stored links to the person, and match free text by whole tokens.
+
+### Updating a copied audit erasure adapter
+
+Update any product adapter copied from the previous erasure reference.
+Delete text-based row selectors and free-text replacements for names,
+usernames, phone numbers and other values outside the supported identifiers.
+Select rows by their stored links to the person within the requested
+organisation scope. A null organisation covers the person's linked rows
+across organisations.
+
+Pass only verified email addresses and recorded IP literals in `identifiers`.
+Pass the person's public UUIDs through the existing public ID arguments.
+For `ErasureSubjectData` passed directly to `anonymise()`, move public UUIDs
+from `identifiers` to its optional `publicIds` argument: a UUID in `identifiers`
+is ignored, and a value in `publicIds` that is not a UUID throws an
+`InvalidArgumentException`. Keep structured name and username scrubbing in
+built-in personal fields and `audit.personal_keys`. The
+[current reference examples](./README.md#erasure-gdpr) show the updated
+integration.
+
+### More code names are redacted
+
+New audit entries redact `totp`, `two_factor_code`, `recovery_code` and
+`recovery_codes` as exact names, including numeric values and attributes cast
+as integers. A flag named exactly `totp` is also redacted. Name it `totp_enabled`
+to keep it readable. Boolean `two_factor_enabled` and numeric
+`recovery_codes_count` values stay readable. This applies to newly written entries.
+
 ## From 1.0.0-rc.11 to 1.0.0-rc.12
 
-The package has no new migration and no configuration change.
+The package has no new migration and no configuration change. Check these points
+before you upgrade:
 
-**Repeat the batched erasures of people who had an API key.** With
-`ActivityAnonymiser::anonymiseBatch()` in rc.10 and rc.11, the UUID of the
+- **More names are redacted by default, and no setting turns this off.** Search
+  your logged fields first: see [More names are redacted](#more-names-are-redacted).
+- Erasures by an earlier release can have left personal data in two cases:
+  [people who had an API key](#repeat-batched-erasures-of-people-who-had-an-api-key),
+  when you erase in batches, and
+  [entries that PHP cannot decode](#find-erased-entries-that-php-cannot-decode).
+
+`$activity->increment()` and `decrement()` on a stored entry now throw a
+`LogicException`, and `Audit::recordErasure()` throws an
+`InvalidArgumentException` for a value that is not a UUID. An erasure that cannot
+read a stored JSON column now stops with a `RuntimeException` and is rolled back.
+Before, it recorded the entry as erased and left the column as it was.
+
+**After large entries stopped a run.** `audit:seal` continues by itself with the
+next run. If `audit:prune` reported a fatal memory error on the old release and
+now answers "An audit purge is already running", its lock ends 24 hours after
+that run started.
+
+### Repeat batched erasures of people who had an API key
+
+With `ActivityAnonymiser::anonymiseBatch()` in rc.10 and rc.11, the UUID of the
 person's API key stayed in the `api_key_id` column and property of an entry,
 unless your product passed it among the identifiers too, as `AuditEraser::erase()`
 does. Run the batches again from `$afterId` 0 with the same `$publicIds`: entries
@@ -16,14 +101,83 @@ that still hold a UUID are scrubbed and proved again, the others are left as the
 are. `audit:verify` does not report this. From this release a batch scrubs the
 `$publicIds` itself, so you can remove them from the identifiers.
 
-**After large entries stopped a run.** `audit:seal` continues by itself with the
-next run. If `audit:prune` reported a fatal memory error on the old release and
-now answers "An audit purge is already running", its lock ends 24 hours after
-that run started.
+If your product deleted the key and no longer knows its UUID, read it from the
+entries: the `api_key_id` column of the entries the person caused still holds
+it. Pass only the UUIDs of keys that belonged to this person.
 
-`$activity->increment()` and `decrement()` on a stored entry now throw a
-`LogicException`, and `Audit::recordErasure()` throws an
-`InvalidArgumentException` for a value that is not a UUID.
+### Find erased entries that PHP cannot decode
+
+This is rare. PHP cannot decode stored JSON with a key that starts with `\u0000`,
+half of a surrogate pair such as `\ud800`, or more than 512 levels. When such a
+column also held a string of about 10 kB or more, an erasure in any earlier
+release left the column as it was and still marked the entry as erased. This
+lists the erased entries with such a column, long strings or not:
+
+```php
+use Illuminate\Support\Facades\DB;
+
+DB::table('activity_log')
+    ->whereNotNull('anonymised_at')
+    ->select(['id', 'properties', 'attribute_changes'])
+    ->lazyById(100)
+    ->filter(function (object $entry): bool {
+        foreach ([$entry->properties, $entry->attribute_changes] as $json) {
+            json_decode($json ?? 'null');
+
+            if (json_last_error() !== JSON_ERROR_NONE) {
+                return true;
+            }
+        }
+
+        return false;
+    })
+    ->each(fn (object $entry) => dump($entry->id));
+```
+
+If it lists an entry of a person you erased, repeat that erasure on this release
+with the same identifiers. The list can also name entries that only lost their
+expired context in `audit:prune`: they need nothing. The erasure scrubs and proves the entry again, and leaves the entries
+that are already clean as they are.
+
+### More names are redacted
+
+Entries already stored do not change: a secret that one of them holds in clear
+text stays until the retention purge deletes the entry, so replace a key that was
+logged.
+
+The floor matches a name after it removes `_`, `-`, `.` and whitespace and
+lowers the case, so `accessKey`, `access-key` and `access_key` are one name.
+
+- **Always redacted, whatever the value or the cast,** when the whole name is
+  one of: `passcode`, `otp_code`, `totp_code`, `verification_code`,
+  `security_code`, `backup_code`, `backup_codes`, `mfa_code`, `2fa_code`,
+  `login_code`, `sms_code`, `one_time_code`, `card_number`, `card_cvc`,
+  `card_cvv`, `cvv2`, `cvc`, `salt`, `decryption_key`, `webhook_signing_key`.
+  `verification_code => 123456` and a `card_number` cast as an integer are
+  stored as `[redacted]`.
+- **Redacted when the name contains one of these parts:** the names above
+  except `cvc`, `salt` and `login_code`, and `totp`, `encryption_key`, `access_key`,
+  `license_key` (or `licence_key`), `ssh_key`, `hmac_key`, `code_verifier`,
+  `client_assertion`. So `email_verification_code` and `stripe_access_key`
+  are redacted too. As for the other built-in parts, a part alone keeps the
+  value when the name ends in `_at` or `_on`, when the model casts it as a
+  date, a boolean or an integer, and for a boolean or a number in
+  `properties`: `totp_enabled`, `backup_codes_count` and
+  `email_verification_code => 123456` stay readable. Give a numeric code one
+  of the exact names above, or add its name to `audit.sensitive_attributes`.
+
+Because separators are removed first, a part also matches across two words.
+`totp` matches `tot_price`, `tot_paid` and `tot_pages`, and `passcode` matches
+`bypass_code` and `compass_code`: a text value under such a name is now
+`[redacted]`. `code`, `key`, `key_id` and `pin_code` are logged as before.
+
+No setting takes a built-in name off the floor. If your product logs one of
+these fields on purpose, for example the public id of an access key as
+`access_key_id` or a total as `tot_price`, log it under a name the floor does
+not match (`key_id`, `total_price`). Search your models that use
+`LogsActivityTrait` and your `withProperties()` calls for these names before
+you upgrade. The floor also applies to the keys of `laravel-settings` changes in
+the log.
 
 ## From 1.0.0-rc.10 to 1.0.0-rc.11
 

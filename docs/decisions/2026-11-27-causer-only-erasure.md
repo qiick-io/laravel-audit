@@ -26,3 +26,10 @@ still has another subject is treated like causer-only: the subject's
 `attribute_changes` stay; `properties` still lose every personal key.
 
 **Tests.** `tests/Feature/CauserOnlyErasureTest.php`.
+
+## Amendment on 2026-12-26
+
+Rows qualify through stored links to the person. Free-text matches use the
+person's verified email addresses, recorded IP literals and public UUIDs.
+Names and usernames are scrubbed through personal keys. The rules for
+attributing request context and another subject's attributes still apply.

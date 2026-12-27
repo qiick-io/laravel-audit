@@ -43,3 +43,23 @@ it('sorts the keys of a page through the derived table only when a condition rea
     'JSON condition' => [[true], '(select `id` from `activity_log`'],
     'default' => [[], '`activity_log`'],
 ]);
+
+it('reads the keys of many pages with one sorted statement and goes on after the last key', function (int $entries, int $expectedSorts): void {
+    // On MySQL each sorted statement reads every remaining match, so one per page made a long scan quadratic.
+    $pdo = new PDO('sqlite::memory:');
+    $pdo->exec('create table activity_log (id integer primary key, properties text)');
+    $pdo->exec("with recursive entries(id) as (select 1 union all select id + 1 from entries where id < {$entries}) insert into activity_log select id, '{}' from entries");
+    $connection = new MySqlConnection($pdo);
+    $connection->enableQueryLog();
+
+    $pages = iterator_to_array(ActivityPageService::idPages($connection->table('activity_log')->whereNotNull('properties'), ['properties'], 'id', true), false);
+    $sorts = array_filter(array_column($connection->getQueryLog(), 'query'), fn (string $sql): bool => str_contains($sql, 'order by'));
+
+    expect(array_merge(...$pages))->toBe(range(1, $entries))
+        ->and(max(array_map(count(...), $pages)))->toBe(ActivityPageService::maxRows())
+        ->and($sorts)->toHaveCount($expectedSorts)
+        ->and(ActivityPageService::maxKeysPerScan())->toBe(50000);
+})->with([
+    'a long history' => [2500, 1],
+    'more keys than one statement reads' => [50001, 2],
+]);

@@ -15,6 +15,12 @@ busiest hours: the open snapshot delays the cleanup of old row versions on
 MySQL, MariaDB and PostgreSQL, and can make writers wait on SQLite without WAL.
 Inside a transaction of the caller, that transaction's isolation level applies.
 
+The run keeps the proof of every erased entry in memory, about 1 kB each. That
+counts every entry an erasure anonymised or the purge cleared of its expired
+context, for as long as its proof exists. About 130,000 of them fit in a PHP
+memory limit of 128 MB: beyond that, run it with a higher limit, for example
+`php -d memory_limit=1G artisan audit:verify --json`.
+
 ## Overdue unsealed rows
 
 Check whether `audit:seal` ran successfully in the last hour. Confirm the
