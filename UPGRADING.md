@@ -3,13 +3,21 @@
 This guide covers the pre-release sequence and the transition to the first
 release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
-## From 1.0.0-rc.14 to the next release candidate
+## From 1.0.0-rc.14 to 1.0.0-rc.15
 
 The package has no new migration and no configuration change. Entries can now
 be logged before `2026_12_27_000000_create_audit_chain_evidence_table.php` has
 run, so a fresh install no longer fails when a product migration dated between
 `2026_11_24` and `2026_12_27` writes activity. Products that renamed or
 reordered the package migration to work around this can keep that change.
+
+The evidence migration can now be run again after its backfill has committed,
+for example when the insert into the migrations table failed. If the evidence
+already exists, every partition has a checkpoint and each checkpoint verifies
+against its chain, the migration completes without changes. Otherwise it
+stops with “Audit chain evidence is already initialised but does not verify
+against the activity rows”. In that case, run `php artisan audit:verify --json`
+and investigate before you migrate again.
 Run every package migration and `php artisan audit:check --quick` before
 serving requests, as before: sealing, holds and verification need the column
 and the evidence table.
