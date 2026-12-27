@@ -118,7 +118,7 @@ final class SecretAttributeFloorService
             'dsn',
             'cvc',
             'salt',
-            // Codes and card data are often numbers, which a name part alone leaves readable.
+            // Exact names take precedence over the exceptions for metadata.
             'passcode',
             'otp_code',
             'totp',
@@ -364,14 +364,39 @@ final class SecretAttributeFloorService
         return false;
     }
 
-    /** Preserve numeric and flag metadata while protecting exact keys and structured credentials. */
+    /** Only recognised metadata names let a scalar bypass the name-part floor. */
     private function isPropertySecret(string $key, mixed $value, bool $shouldKeepScalarMetadata): bool
     {
-        $shouldMatchNameParts = $shouldKeepScalarMetadata
-            ? $value !== null && (! is_scalar($value) || is_string($value))
-            : ! is_bool($value);
+        $path = str_replace('->', '.', $key);
+        $keys = explode('.', $path);
 
-        return $this->namesAFloorKey([$key, ...explode('.', str_replace('->', '.', $key))], $shouldMatchNameParts);
+        if ($shouldKeepScalarMetadata && self::isScalarMetadata(self::lastSegment($path), $value)) {
+            // Metadata at the last segment cannot make a secret parent safe.
+            $leaf = array_pop($keys);
+
+            return $this->namesAFloorKey([implode('.', $keys), ...$keys])
+                || $this->namesAFloorKey([$key, $leaf], shouldMatchNameParts: false);
+        }
+
+        return $this->namesAFloorKey([$key, ...$keys], $shouldKeepScalarMetadata || ! is_bool($value));
+    }
+
+    private static function isScalarMetadata(string $key, mixed $value): bool
+    {
+        $name = self::withNameBoundaries($key);
+
+        return match (true) {
+            is_int($value), is_float($value) => preg_match('/[\s_-](?:count|total|length|size|ttl|seconds|minutes|duration|attempts|version|expires[_-]in|id)\z/i', $name) === 1,
+            is_bool($value) => $key === 'is_secret' || preg_match('/[\s_-](?:enabled|confirmed|revoked|present|sent|checked)\z/i', $name) === 1,
+            $value === null => preg_match('/[\s_-]id\z/i', $name) === 1,
+            default => false,
+        };
+    }
+
+    /** Preserve explicit separators and recognise a boundary in a camelCase name. */
+    private static function withNameBoundaries(string $name): string
+    {
+        return preg_replace('/(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/', '_', $name) ?? $name;
     }
 
     /**
@@ -432,6 +457,10 @@ final class SecretAttributeFloorService
 
         if (! $shouldMatchNameParts || self::holdsNoSecret($name, $castType)) {
             return false;
+        }
+
+        if (preg_match('/\A(?:pin|otp|cvv|cvc|iban)(?:[\s_.-]|[0-9]+\z)|[\s_.-](?:pin|otp|cvv|cvc|iban)\z|\Apins\z/i', self::withNameBoundaries($name)) === 1) {
+            return true;
         }
 
         foreach ($this->secretParts as $secretPart) {

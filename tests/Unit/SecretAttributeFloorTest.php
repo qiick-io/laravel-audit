@@ -178,7 +178,7 @@ it('keeps ordinary names that share a word with the new ones', function (string 
 })->with([
     'code', 'key', 'access', 'license', 'verification', 'verified', 'backup', 'card', 'card_type', 'number', 'country_code',
     'postal_code', 'status_code', 'error_code', 'currency_code', 'key_id', 'sort_key', 'public_key', 'encryption', 'verifier',
-    'assertion', 'basalt', 'salted_at', 'personal_salt', 'cvc_checked', 'ssh', 'hmac', 'security', 'pin_code', 'otp_enabled',
+    'assertion', 'basalt', 'salted_at', 'personal_salt', 'ssh', 'hmac', 'security',
     'mfa', 'login', 'login_count', 'sms', 'sms_number', 'one_time', 'card_brand', 'card_last_four', 'decryption', 'webhook',
     'webhook_url', 'signing_algorithm', 'time_code', 'region_code', 'email_login_code',
 ]);
@@ -186,6 +186,8 @@ it('keeps ordinary names that share a word with the new ones', function (string 
 it('keeps the flags and moments of the new names', function (): void {
     $metadata = [
         'totp_enabled' => true,
+        'otp_enabled' => true,
+        'cvc_checked' => true,
         'backup_codes_generated_at' => '2026-12-26',
         'backup_codes_count' => 8,
         'sms_code_length' => 6,
@@ -196,6 +198,15 @@ it('keeps the flags and moments of the new names', function (): void {
 
     expect(secretFloor()->redactProperties([...$metadata, 'totp' => true]))
         ->toBe([...$metadata, 'totp' => SecretAttributeFloorService::REDACTED]);
+});
+
+it('keeps the settings classification flag only when it is a boolean', function (): void {
+    expect(secretFloor()->redactProperties(['setting' => ['is_secret' => true]]))
+        ->toBe(['setting' => ['is_secret' => true]])
+        ->and(secretFloor()->redactProperties(['setting' => ['is_secret' => 123456]]))
+        ->toBe(['setting' => ['is_secret' => SecretAttributeFloorService::REDACTED]])
+        ->and(secretFloor()->redactProperties(['setting' => ['is_secret' => 'value']]))
+        ->toBe(['setting' => ['is_secret' => SecretAttributeFloorService::REDACTED]]);
 });
 
 it('matches the abbreviations and other names of the review', function (string $key): void {

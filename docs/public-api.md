@@ -97,7 +97,28 @@ the removed or previewed counts. `hasRemainingWork` signals an incomplete
 pass due to the run budget. `unmetCaps` contains the cap reports measured
 in the run. `clearedContextRows` counts the retained entries that lost their
 expired context. Callers can run another purge to reevaluate remaining rows.
+`failedChains` lists partitions skipped after a verification failure. The
+commands report those partitions and return exit code 1 after finishing work
+on the other partitions.
+Live pruning also authenticates the retention state and ranking of sealed
+entries before deletion. A preview uses the current candidate selection.
 A database error, including a reached session limit, is thrown as is.
+
+`Audit::placeLegalHold(array $publicIds, DateTimeInterface $until): void` places
+or extends a signed legal hold on sealed rows in one transaction. The calling
+product supplies authorised activity UUIDs and a future expiration. If a row
+awaits sealing, the product can retry the batch after the seal succeeds.
+
+`Audit::acknowledgeHistoricalGap(?string $organisationId, int $firstPosition): void`
+signs the review of one gap inventoried by the evidence migration. Call it from
+trusted maintenance code after checking the range against protected evidence.
+
+`Audit::acknowledgeHistoricalBreak(?string $organisationId, int $position): void`
+signs the review of one damaged position recorded by the evidence migration.
+The original row stays in place. Once all recorded breaks in the partition are
+acknowledged, sealing can continue. At a damaged tail the signed acknowledgement
+provides the new checkpoint anchor. Verification reports the acknowledged break
+and continues checking the surrounding history and new entries.
 
 `Audit::withStatementLimits(Closure $work): mixed` runs a product's own purge
 step with the lock and statement timeouts of `audit.prune` and returns its result.

@@ -13,7 +13,7 @@ use Qiick\Audit\Exceptions\RetentionDeadlineException;
 use Throwable;
 
 /**
- * Bounds every statement one purge runs on the activity table: once the first
+ * Bounds every statement one purge runs on the audit tables. Once the first
  * batch is done, none starts past the deadline, and the database session gives each one short lock and
  * statement timeouts. Other statements keep the normal session, because the
  * cache can share this connection: a limit that failed the release of the
@@ -45,11 +45,13 @@ final class RetentionStatementLimitService
         private readonly ?int $lockTimeoutSeconds,
         private readonly ?int $statementTimeoutSeconds,
     ) {
-        // The exact quoted name: a lock table may be named activity_log_locks,
+        // The exact quoted names: a lock table may be named activity_log_locks,
         // sit in a schema named activity_log or, on PostgreSQL, differ only in
         // case. So only the keywords ignore case.
-        $quotedTable = preg_quote($connection->getQueryGrammar()->wrapTable($table), '/');
-        $this->activityTarget = "/\\b(?i:from|into|update|join) {$quotedTable}(?!\\.)/";
+        $grammar = $connection->getQueryGrammar();
+        $quotedTable = preg_quote($grammar->wrapTable($table), '/');
+        $quotedEvidenceTable = preg_quote($grammar->wrapTable(ActivityChainService::EVIDENCE_TABLE), '/');
+        $this->activityTarget = "/\\b(?i:from|into|update|join) (?:{$quotedTable}|{$quotedEvidenceTable})(?!\\.)/";
     }
 
     /**

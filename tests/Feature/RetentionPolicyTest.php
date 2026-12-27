@@ -565,7 +565,7 @@ it('lets a cap listener write to the activity log after the time budget', functi
         ->and(DB::table('activity_log')->where('description', 'Over the cap')->exists())->toBeTrue();
 });
 
-it('defers recounting a cap when a guarded delete uses the remaining time', function (): void {
+it('defers recounting a cap when checking deletion eligibility uses the remaining time', function (): void {
     config()->set('audit.prune.max_seconds_per_run', 1);
     config()->set('audit.prune.chunk_size', 1);
     config()->set('audit.retention', ['keep_latest' => 0, 'max_age_days' => 600, 'max_rows' => 1]);
@@ -585,7 +585,7 @@ it('defers recounting a cap when a guarded delete uses the remaining time', func
             DB::table('activity_log')->where('id', $held)->update(['retain_until' => now('UTC')->addDay()]);
         }
 
-        if (! $hasDelayed && str_contains($query->sql, 'delete from')) {
+        if (! $hasDelayed && str_contains($query->sql, 'chain_position') && str_contains($query->sql, 'retain_until')) {
             $hasDelayed = true;
             PurgeClock::advance(seconds: 1);
         }

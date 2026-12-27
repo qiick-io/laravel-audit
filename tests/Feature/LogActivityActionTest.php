@@ -100,6 +100,42 @@ it('A1: redacts property secrets by key and value before saving or buffering', f
         ]);
 })->with(['stored directly' => false, 'buffered' => true]);
 
+it('A1: redacts credential properties independently of their JSON type', function (): void {
+    config()->set('activitylog.buffer.enabled', false);
+
+    $secrets = [
+        'new_password' => 12345678,
+        'mfa_token' => 123456,
+        'reset_token' => 'example',
+        'api_token' => 99.5,
+        'verification_pin' => '4321',
+        'pin_code' => 4321,
+        'recovery_token' => true,
+        'pending_token' => null,
+        'resetPin' => 4321,
+        'pinCode' => 4321,
+        'PINCode' => 4321,
+        'pin1' => 4321,
+        'pins' => [4321],
+        'otp_value' => 4321,
+        'cvv_code' => 123,
+        'cvc_value' => 123,
+        'iban_number' => 12345678,
+        'api_token.value_count' => 3,
+        'p.a.s.s.w.o.r.d.value_count' => 3,
+    ];
+
+    activity()->withProperties([...$secrets, 'nested' => $secrets, 'token_count' => 3, 'shipping' => 'standard'])->log('Account credentials updated');
+
+    $properties = Activity::query()->sole()->properties;
+    $redacted = collect(array_fill_keys(array_keys($secrets), '[redacted]'))->sortKeys()->all();
+
+    expect($properties->only(array_keys($secrets))->sortKeys()->all())->toBe($redacted)
+        ->and(collect($properties->get('nested'))->sortKeys()->all())->toBe($redacted)
+        ->and($properties->get('token_count'))->toBe(3)
+        ->and($properties->get('shipping'))->toBe('standard');
+});
+
 it('A1: keeps numeric, boolean and null property metadata under credential-related keys', function (): void {
     config()->set('activitylog.buffer.enabled', false);
 

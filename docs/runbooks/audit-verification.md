@@ -2,8 +2,8 @@
 
 Run `php artisan audit:verify --json` from monitoring against the audit
 write connection after the hourly seal. It emits one JSON object. `verified`
-is the number of verified rows, `gaps` is the number of gaps consistent with
-retention, `breaks` maps each affected organisation UUID or `instance` to
+is the number of verified rows, `gaps` is the number of gaps covered by
+retention receipts, `breaks` maps each affected organisation UUID or `instance` to
 its first verification problem, and `warnings` lists overdue unsealed rows.
 An empty `breaks` object yields exit 0. A chain break yields exit 1. Alert
 on non-empty warnings independently of the exit code. Treat an absent or
@@ -54,7 +54,7 @@ in-database chain can verify and where independent evidence is required.
 
 ## Key rotation
 
-The active key signs new links and erasure proofs. Verification uses the
+The active key signs new links, erasure proofs, seal checkpoints and retention receipts. Verification uses the
 key ID in each stored tag to select the active or a previous key.
 
 1. Provision the next key in the application’s secret store. Add it to the
@@ -68,7 +68,7 @@ key ID in each stored tag to select the active or a previous key.
 3. Run `php artisan audit:check` and `php artisan audit:verify --json`.
    Resolve missing verification keys before running the next seal.
 4. Keep each previous key while its tags remain in retained links, personal
-   digests, or erasure proofs. Erasure records are excluded from pruning.
+   digests, erasure proofs, checkpoints or retention receipts. Erasure records are excluded from pruning.
    Treat old signing keys as sensitive for the lifetime of those records.
 
 Switching from APP_KEY derivation to a dedicated key changes the key source.

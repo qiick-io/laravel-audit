@@ -3,6 +3,55 @@
 This guide covers the pre-release sequence and the transition to the first
 release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
+## From 1.0.0-rc.13 to 1.0.0-rc.14
+
+### Audit maintenance
+
+Pause seal, prune and legal-hold writes during deployment. Apply the package
+migrations on the audit connection before serving requests with the new code.
+Products that manage their own audit schema should invoke the package’s
+`2026_12_27_000000_create_audit_chain_evidence_table.php` migration from a
+product migration. It adds `retention_digest` to the activity table and
+creates `audit_chain_evidence` on the same connection. Give the maintenance
+roles access to that table and include it in audit backups and restores. Keep
+the signing keys used by retained entries available during the migration.
+
+The migration records checkpoints and retention signatures for existing sealed
+rows while preserving their content hashes. Replace query-builder writes to
+`retain_until` with `Audit::placeLegalHold($publicIds, $until)`. Pass activity
+`public_id` values of sealed rows and a future date. The new method records
+the date and its signature in the same transaction. Retry holds on newly
+logged rows after they have been sealed.
+
+Run `php artisan audit:check --quick`, `php artisan audit:seal` and then
+`php artisan audit:verify --json`. The migration inventories gaps in existing
+chains. Compare each historical gap with protected backup or export evidence.
+After confirming the range, a trusted maintenance process can record the review
+with `Audit::acknowledgeHistoricalGap($organisationId, $firstPosition)`. Use
+`null` for the instance chain and the first missing seal position from the
+inventoried range. Verification treats a signed acknowledgement as one gap and
+continues checking the remaining entries. Rows that fail the migration’s seal
+check stay in place as historical breaks for investigation. The retention job
+reports those partitions and continues with healthy ones. After preserving and
+reviewing the damaged evidence, trusted maintenance code can call
+`Audit::acknowledgeHistoricalBreak($organisationId, $position)` for each recorded
+break. This lets sealing resume. At a damaged tail, the acknowledgement supplies
+a fresh checkpoint anchor. Verification reports each signed acknowledgement
+and skips the damaged row itself. The retention job leaves that row in the audit
+table for investigation, even after its normal retention period ends.
+
+`Audit::prune()` reports skipped partitions in `RetentionPurgeResultData::$failedChains`.
+`audit:prune` and `activitylog:clean` print those partitions and return exit code
+`1` after processing healthy partitions. Use the reported deletion and context
+counts when handling a partial result. Audit statement limits also cover the
+evidence table.
+
+### Credential redaction
+
+The audit log redacts more credential property names across JSON value types.
+Callers that log statistics next to credentials should use explicit metadata
+names such as `token_count` for numbers and `token_present` for flags.
+
 ## From 1.0.0-rc.12 to 1.0.0-rc.13
 
 The package has no new migration and no configuration change. What a product

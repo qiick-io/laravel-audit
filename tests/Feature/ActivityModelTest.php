@@ -133,6 +133,27 @@ it('honours an explicit chain key exclusion when replicating organisation activi
         ->and(array_key_exists('chain_key', $replica->getAttributes()))->toBeFalse();
 });
 
+it('keeps retention evidence out of activity representations and replicas', function (): void {
+    $organisationId = '0193a3b0-7c1d-7000-8000-00000000beef';
+    $activity = (new Activity)->setRawAttributes([
+        'description' => 'sealed activity',
+        'organisation_id' => $organisationId,
+        'retention_digest' => 'retention evidence',
+    ], sync: true);
+
+    $replica = $activity->replicate();
+    $visible = $activity->makeVisible('retention_digest')->toArray();
+    $restored = unserialize(serialize($activity));
+
+    expect($activity->isFillable('retention_digest'))->toBeFalse()
+        ->and($visible)->not->toHaveKey('retention_digest')
+        ->and($restored->getAttributes())->not->toHaveKey('retention_digest')
+        ->and($restored->getRawOriginal())->not->toHaveKey('retention_digest')
+        ->and($restored->description)->toBe('sealed activity')
+        ->and($replica->getAttributes())->not->toHaveKey('retention_digest')
+        ->and($replica->chain_key)->toBe($organisationId);
+});
+
 it('refuses an activity model that does not extend the package model', function (mixed $modelClass): void {
     config()->set('activitylog.activity_model', $modelClass);
 

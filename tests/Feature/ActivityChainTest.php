@@ -26,6 +26,7 @@ use Qiick\Audit\Services\ActivityChainService;
 use Qiick\Audit\Services\RetentionPurgeService;
 use Qiick\Audit\Tests\Support\CreatesKeyedRecordTables;
 use Qiick\Audit\Tests\Support\Models\AuthenticatableRecord;
+use Qiick\Audit\Tests\Support\PurgeClock;
 
 /*
  * The hash chain (issue #34, decision 2026-12-01-schema-headroom): audit:seal
@@ -38,6 +39,7 @@ uses(DatabaseMigrations::class);
 
 const ORGANISATION_A = '0193a3b0-7c1d-7000-8000-0000000000aa';
 const ORGANISATION_B = '0193a3b0-7c1d-7000-8000-0000000000bb';
+const CHAIN_EVIDENCE_PAYLOAD_FIELDS = ['activity_table', 'chain_partition', 'first_position', 'last_position', 'previous_hash', 'content_hash', 'created_at', 'kind', 'holds_digest'];
 
 beforeEach(function (): void {
     $this->travelTo(now('UTC')->setDate(2026, 12, 1)->setTime(12, 0));
@@ -293,19 +295,17 @@ it('reports a deleted or unlinked row that the prune could not have deleted', fu
 })->with(['deleted', 'hash removed']);
 
 it('accepts the gaps the retention prune leaves, at the start and inside a chain', function (): void {
-    $prunedFirst = chainRow(ORGANISATION_A, minutesAgo: 60 * 24 * 400);
-    $heldOld = chainRow(ORGANISATION_A, minutesAgo: 60 * 24 * 399, attributes: ['retain_until' => '2027-01-01 00:00:00']);
-    $prunedMiddle = chainRow(ORGANISATION_A, minutesAgo: 60 * 24 * 398);
+    $prunedFirst = chainRow(ORGANISATION_A, minutesAgo: 60 * 24 * 400, attributes: ['log_name' => 'general']);
+    $heldOld = chainRow(ORGANISATION_A, minutesAgo: 60 * 24 * 399, attributes: ['log_name' => 'general', 'retain_until' => '2027-01-01 00:00:00']);
+    $prunedMiddle = chainRow(ORGANISATION_A, minutesAgo: 60 * 24 * 398, attributes: ['log_name' => 'general']);
     chainRow(ORGANISATION_A, minutesAgo: 60 * 24 * 10);
     sealChains();
 
     $purge = RetentionPurgeService::fromConfig(config())->purge(365);
 
-    expect($purge->generalRows)->toBe(0)
-        ->and(DB::table('activity_log')->whereIn('id', [$prunedFirst, $prunedMiddle])->exists())->toBeTrue();
+    expect($purge->generalRows)->toBe(2)
+        ->and(DB::table('activity_log')->whereIn('id', [$prunedFirst, $prunedMiddle])->exists())->toBeFalse();
 
-    // The rows are general-log rows past the floor once moved out of `auth`.
-    DB::table('activity_log')->whereIn('id', [$prunedFirst, $prunedMiddle])->delete();
     $result = verifyChains();
 
     expect($result['exit'])->toBe(0)
@@ -323,6 +323,683 @@ it('reports a hash removed inside an old stretch the prune could have deleted', 
 
     expect(verifyChains())->toMatchArray(['exit' => 1])
         ->and(verifyChains()['output'])->toContain("row {$publicId}: content_hash does not match the row");
+});
+
+it('requires every sealed row still covered by retention policy', function (int $age, string $logName, array $attributes, int $keepLatest): void {
+    config()->set('audit.retention.keep_latest', $keepLatest);
+    $minutesPerDay = 60 * 24;
+    chainRow(ORGANISATION_A, minutesAgo: ($age + 1) * $minutesPerDay, attributes: ['log_name' => $logName]);
+    $required = chainRow(ORGANISATION_A, minutesAgo: $age * $minutesPerDay, attributes: ['log_name' => $logName, ...$attributes]);
+    chainRow(ORGANISATION_A, minutesAgo: ($age - 1) * $minutesPerDay, attributes: ['log_name' => $logName]);
+    sealChains();
+    RetentionPurgeService::fromConfig(config())->purge(365);
+
+    expect(verifyChains()['exit'])->toBe(0)
+        ->and(DB::table('activity_log')->where('id', $required)->delete())->toBe(1)
+        ->and(verifyChains()['exit'])->toBe(1);
+})->with([
+    'legal hold beyond both floors' => [800, 'auth', ['retain_until' => '2030-01-01 00:00:00'], 0],
+    'security floor' => [399, 'auth', [], 0],
+    'keep_latest beyond both floors' => [800, 'default', [], 2],
+]);
+
+it('requires the sealed end of the chain even when no activity survives', function (bool $shouldKeepPrefix): void {
+    chainRow(ORGANISATION_A, minutesAgo: 20);
+    $tail = chainRow(ORGANISATION_A);
+    sealChains();
+
+    $rows = DB::table('activity_log');
+
+    if ($shouldKeepPrefix) {
+        $rows->where('id', $tail);
+    }
+
+    $rows->delete();
+
+    expect(verifyChains()['exit'])->toBe(1);
+})->with(['missing tail' => true, 'missing chain' => false]);
+
+it('fails verification and sealing when a sealed partition lacks its checkpoint', function (): void {
+    chainRow(ORGANISATION_A, minutesAgo: 20);
+    $tail = chainRow(ORGANISATION_A);
+    sealChains();
+    DB::table('audit_chain_evidence')->where('first_position', 0)->delete();
+    DB::table('activity_log')->where('id', $tail)->delete();
+    $candidate = chainRow(ORGANISATION_A);
+
+    expect(verifyChains()['exit'])->toBe(1)
+        ->and(app(ActivityChainService::class)->seal())->toBe(['sealed' => 0, 'failed_chains' => [ORGANISATION_A]])
+        ->and(DB::table('activity_log')->where('id', $candidate)->value('content_hash'))->toBeNull()
+        ->and(DB::table('audit_chain_evidence')->count())->toBe(0);
+});
+
+it('requires authenticated hold state before pruning a sealed row', function (): void {
+    $held = chainRow(null, minutesAgo: 60 * 24 * 800, attributes: ['retain_until' => '2030-01-01 00:00:00']);
+    sealChains();
+    DB::table('activity_log')->where('id', $held)->update(['retain_until' => null]);
+
+    expect(RetentionPurgeService::fromConfig(config())->purge(0)->failedChains)->toBe(['instance'])
+        ->and(DB::table('activity_log')->where('id', $held)->exists())->toBeTrue()
+        ->and(verifyChains()['exit'])->toBe(1);
+});
+
+it('cannot prune a sealed row after its checkpoint was removed', function (): void {
+    $expired = chainRow(null, minutesAgo: 60 * 24 * 800);
+    sealChains();
+    DB::table('audit_chain_evidence')->delete();
+
+    expect(RetentionPurgeService::fromConfig(config())->purge(0)->failedChains)->toBe(['instance'])
+        ->and(DB::table('activity_log')->where('id', $expired)->exists())->toBeTrue();
+});
+
+it('keeps processing the next partition when a prune candidate has invalid evidence', function (string $invalidState): void {
+    $expired = 60 * 24 * 800;
+    $damaged = chainRow(ORGANISATION_A, minutesAgo: $expired);
+    $healthy = chainRow(ORGANISATION_B, minutesAgo: $expired);
+    sealChains();
+    $rows = DB::table('activity_log');
+    $evidence = DB::table('audit_chain_evidence');
+
+    match ($invalidState) {
+        'checkpoint' => (clone $evidence)->where('chain_partition', ORGANISATION_A)->delete(),
+        'incomplete seal' => (clone $rows)->where('id', $damaged)->update(['content_hash' => null, 'retention_digest' => null]),
+        'unsigned row' => (clone $rows)->where('id', $damaged)->update(['chain_position' => null, 'content_hash' => null]),
+    };
+
+    $failed = [];
+    $pruned = ActivityChainService::prune((clone $rows)->whereIn('id', [$damaged, $healthy]), RetentionPurgeService::fromConfig(config()), $failed);
+
+    expect($pruned)->toBe(1)
+        ->and($failed)->toBe([ORGANISATION_A => true])
+        ->and($rows->pluck('id')->map(fn (mixed $id): int => (int) $id)->all())->toBe([$damaged]);
+})->with(['checkpoint', 'incomplete seal', 'unsigned row']);
+
+it('reports a missing seal checkpoint even when the partition has no new rows', function (): void {
+    chainRow(ORGANISATION_A);
+    sealChains();
+    DB::table('audit_chain_evidence')->where('chain_partition', ORGANISATION_A)->delete();
+
+    expect(app(ActivityChainService::class)->seal())->toBe(['sealed' => 0, 'failed_chains' => [ORGANISATION_A]]);
+});
+
+it('requires authenticated newer rows before pruning a sealed entry under keep_latest', function (bool $isWitnessSealed): void {
+    config()->set('audit.retention.keep_latest', 1);
+    $kept = chainRow(null, minutesAgo: 60 * 24 * 800);
+    $newer = chainRow(null, minutesAgo: 60 * 24 * 801);
+    sealChains();
+
+    if ($isWitnessSealed) {
+        DB::table('activity_log')->where('id', $newer)->update(['created_at' => now('UTC')]);
+    } else {
+        chainRow(null, minutesAgo: 1);
+    }
+
+    $result = RetentionPurgeService::fromConfig(config())->purge(0);
+
+    expect($result->securityRows)->toBe($isWitnessSealed ? 0 : 1)
+        ->and(DB::table('activity_log')->where('id', $kept)->exists())->toBeTrue();
+})->with(['modified witness' => true, 'unsealed witness' => false]);
+
+it('preserves chain continuity across pruning and sealing when every old row expires', function (): void {
+    $first = chainRow(null, minutesAgo: 60 * 24 * 800);
+    $second = chainRow(null, minutesAgo: 60 * 24 * 799);
+    expect(sealChains())->toBe(2);
+    $lastHash = DB::table('activity_log')->where('id', $second)->value('content_hash');
+
+    expect(RetentionPurgeService::fromConfig(config())->purge(0)->securityRows)->toBe(2)
+        ->and(DB::table('activity_log')->whereIn('id', [$first, $second])->exists())->toBeFalse()
+        ->and(verifyChains()['output'])->toContain('Verified 0 rows; 1 gaps');
+
+    $receipt = DB::table('audit_chain_evidence')->where('first_position', '>', 0)->sole();
+    expect((int) $receipt->first_position)->toBe(1)
+        ->and((int) $receipt->last_position)->toBe(2)
+        ->and($receipt->content_hash)->toBe($lastHash);
+
+    $next = chainRow(null);
+    expect(sealChains())->toBe(1)
+        ->and((int) DB::table('activity_log')->where('id', $next)->value('chain_position'))->toBe(3)
+        ->and(DB::table('activity_log')->where('id', $next)->value('previous_hash'))->toBe($lastHash)
+        ->and(verifyChains()['output'])->toContain('Verified 1 rows; 1 gaps');
+});
+
+it('requires valid continuity evidence even when the remaining rows are intact', function (int $position, string $change): void {
+    chainRow(null, minutesAgo: 60 * 24 * 800);
+    chainRow(null);
+    sealChains();
+    RetentionPurgeService::fromConfig(config())->purge(0);
+
+    DB::table('audit_chain_evidence')->where('first_position', $position)->update(['digest' => $change]);
+
+    expect(verifyChains()['exit'])->toBe(1);
+})->with(['prune receipt' => [1, 'invalid'], 'seal checkpoint' => [0, 'invalid']]);
+
+it('reports a row retention failure before checking the chain checkpoint', function (): void {
+    $id = chainRow(null);
+    sealChains();
+    DB::table('activity_log')->where('id', $id)->update(['retention_digest' => null]);
+
+    expect(verifyChains()['output'])->toContain('retention policy inputs do not match the signed row');
+});
+
+it('reports a malformed stored hold date as an unauthenticated retention state', function (): void {
+    $id = chainRow(null);
+    sealChains();
+    $write = fn () => DB::table('activity_log')->where('id', $id)->update(['retain_until' => 'invalid date']);
+
+    if (DB::getDriverName() !== 'sqlite') {
+        expect($write)->toThrow(QueryException::class);
+
+        return;
+    }
+
+    $write();
+    expect(verifyChains()['output'])->toContain('retention policy inputs do not match the signed row');
+});
+
+it('retains a prune candidate when a stored seal timestamp cannot be read', function (string $table, string $column): void {
+    $id = chainRow(null, minutesAgo: 60 * 24 * 800);
+    sealChains();
+    $write = fn () => DB::table($table)->update([$column => 'invalid date']);
+
+    if (DB::getDriverName() !== 'sqlite') {
+        expect($write)->toThrow(QueryException::class);
+
+        return;
+    }
+
+    $write();
+    expect(Audit::prune()->failedChains)->toBe(['instance'])
+        ->and(DB::table('activity_log')->where('id', $id)->exists())->toBeTrue();
+})->with([
+    'seal predecessor' => ['activity_log', 'previous_created_at'],
+    'checkpoint' => ['audit_chain_evidence', 'created_at'],
+]);
+
+it('verifies an intact head without scanning retention receipts', function (): void {
+    chainRow(null);
+    sealChains();
+    $receiptQueries = 0;
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$receiptQueries): void {
+        if (str_contains($query->sql, 'audit_chain_evidence') && str_contains($query->sql, ' between ')) {
+            $receiptQueries++;
+        }
+    });
+
+    expect(verifyChains()['exit'])->toBe(0)->and($receiptQueries)->toBe(0);
+});
+
+it('refuses to reseal a retention state it cannot authenticate', function (): void {
+    $id = chainRow(null, attributes: ['retention_digest' => 'invalid']);
+
+    expect(fn () => sealChains())->toThrow(RuntimeException::class, 'failed retention verification')
+        ->and(DB::table('activity_log')->where('id', $id)->value('chain_position'))->toBeNull()
+        ->and(DB::table('audit_chain_evidence')->count())->toBe(0);
+});
+
+it('prunes an expired instance row while retaining its chain head', function (): void {
+    $old = chainRow(null, minutesAgo: 60 * 24 * 800);
+    $head = chainRow(null);
+    sealChains();
+
+    expect(Audit::prune()->securityRows)->toBe(1)
+        ->and(DB::table('activity_log')->where('id', $old)->exists())->toBeFalse()
+        ->and(DB::table('activity_log')->where('id', $head)->exists())->toBeTrue()
+        ->and(verifyChains()['exit'])->toBe(0);
+});
+
+it('bounds retries for receipt writes and does not commit a partial deletion', function (int $conflicts): void {
+    $id = chainRow(null, minutesAgo: 60 * 24 * 800);
+    sealChains();
+    $attempts = 0;
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use ($conflicts, &$attempts): void {
+        if ($attempts < $conflicts && str_starts_with($query->sql, 'insert into') && str_contains($query->sql, 'audit_chain_evidence')) {
+            $attempts++;
+
+            throw new RuntimeException('database is locked');
+        }
+    });
+
+    if ($conflicts === 2) {
+        expect(Audit::prune()->securityRows)->toBe(1);
+    } else {
+        expect(fn () => Audit::prune())->toThrow(RuntimeException::class, 'database is locked');
+    }
+
+    expect($attempts)->toBe($conflicts)
+        ->and(DB::table('activity_log')->where('id', $id)->exists())->toBe($conflicts === 3)
+        ->and(verifyChains()['exit'])->toBe(0);
+})->with([2, 3]);
+
+it('rolls back a retention deletion when its receipt cannot commit', function (): void {
+    $expired = chainRow(null, minutesAgo: 60 * 24 * 800);
+    sealChains();
+    $hasFailed = false;
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$hasFailed): void {
+        if (! $hasFailed && str_starts_with($query->sql, 'insert into') && str_contains($query->sql, 'audit_chain_evidence')) {
+            $hasFailed = true;
+
+            throw new RuntimeException('Simulated retention receipt failure.');
+        }
+    });
+    $purger = RetentionPurgeService::fromConfig(config());
+
+    expect(fn () => $purger->purge(0))->toThrow(RuntimeException::class, 'Simulated retention receipt failure.')
+        ->and(DB::table('activity_log')->where('id', $expired)->exists())->toBeTrue()
+        ->and(DB::table('audit_chain_evidence')->count())->toBe(1)
+        ->and($purger->purge(0)->securityRows)->toBe(1)
+        ->and(verifyChains()['exit'])->toBe(0);
+});
+
+it('applies the purge deadline to receipts and rolls back an unfinished batch', function (): void {
+    config()->set('audit.prune.chunk_size', 1);
+    config()->set('audit.prune.max_seconds_per_run', 1);
+    $first = chainRow(null, minutesAgo: 60 * 24 * 800);
+    $second = chainRow(null, minutesAgo: 60 * 24 * 799);
+    sealChains();
+    $deletions = 0;
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$deletions): void {
+        if (str_starts_with($query->sql, 'delete from') && str_contains($query->sql, 'activity_log') && ++$deletions === 2) {
+            PurgeClock::advance(seconds: 1);
+        }
+    });
+
+    $result = RetentionPurgeService::fromConfig(config())->purge(0);
+
+    expect($result->securityRows)->toBe(1)
+        ->and($result->hasRemainingWork)->toBeTrue()
+        ->and(DB::table('activity_log')->where('id', $first)->exists())->toBeFalse()
+        ->and(DB::table('activity_log')->where('id', $second)->exists())->toBeTrue()
+        ->and(verifyChains()['exit'])->toBe(0);
+});
+
+it('initialises a checkpoint and retention state for pre-upgrade sealed rows in the migration', function (): void {
+    $old = chainRow(null, minutesAgo: 60 * 24 * 800);
+    sealChains();
+    $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
+    $migration->down();
+    $lockedFirstRow = false;
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$lockedFirstRow): void {
+        if (preg_match('/^select ["`]id["`] from ["`]activity_log["`] order by ["`]id["`] asc limit 1\b/', $query->sql) === 1) {
+            $lockedFirstRow = true;
+        }
+    });
+    $migration->up();
+
+    expect($lockedFirstRow)->toBeTrue()
+        ->and(DB::table('audit_chain_evidence')->where('first_position', 0)->exists())->toBeTrue()
+        ->and(verifyChains()['exit'])->toBe(0)
+        ->and(RetentionPurgeService::fromConfig(config())->purge(0)->securityRows)->toBe(1)
+        ->and(DB::table('activity_log')->where('id', $old)->exists())->toBeFalse();
+});
+
+it('records damaged pre-upgrade rows as historical breaks and checkpoints healthy partitions', function (): void {
+    $damaged = chainRow(ORGANISATION_A, minutesAgo: 20);
+    $healthy = chainRow(ORGANISATION_B);
+    sealChains();
+    $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
+    $migration->down();
+    DB::table('activity_log')->where('id', $damaged)->update(['event' => 'changed']);
+    $migration->up();
+    $evidence = DB::table('audit_chain_evidence')->where('chain_partition', ORGANISATION_A);
+    $checkpoint = (clone $evidence)->where('first_position', 0)->sole();
+    $break = (clone $evidence)->where('kind', 'historical-break')->sole();
+
+    expect(DB::table('activity_log')->where('id', $damaged)->value('retention_digest'))->toBeNull()
+        ->and(DB::table('activity_log')->where('id', $healthy)->value('retention_digest'))->toBeString()
+        ->and($checkpoint->content_hash)->toBe('')
+        ->and($checkpoint->created_at)->toBe(now('UTC')->format('Y-m-d H:i:s'))
+        ->and($break->content_hash)->toBe('')
+        ->and(ActivityChainService::blockedPartitions(DB::connection(), 'activity_log'))->toBe([ORGANISATION_A => true])
+        ->and(fn () => Audit::acknowledgeHistoricalGap(ORGANISATION_A, 1))->toThrow(RuntimeException::class)
+        ->and(verifyChains()['output'])->toContain('seal position 1: historical break recorded during migration');
+
+    DB::table('activity_log')->where('id', $damaged)->delete();
+    expect(verifyChains()['output'])->toContain('seal position 1: historical break recorded during migration');
+});
+
+it('reports a failed partition and prunes healthy partitions in the same run', function (bool $isHistorical): void {
+    $neighbour = chainRow(ORGANISATION_A, minutesAgo: 60 * 24 * 810, attributes: ['retain_until' => now('UTC')->subDay()]);
+    $damaged = chainRow(ORGANISATION_A, minutesAgo: 60 * 24 * 805);
+    $healthy = chainRow(ORGANISATION_B, minutesAgo: 60 * 24 * 800);
+    sealChains();
+    $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
+
+    if ($isHistorical) {
+        $migration->down();
+    }
+
+    DB::table('activity_log')->where('id', $damaged)->update(['event' => 'changed']);
+
+    if ($isHistorical) {
+        $migration->up();
+    }
+
+    $evidence = DB::table('audit_chain_evidence')->where('chain_partition', ORGANISATION_A);
+    $before = (clone $evidence)->orderBy('first_position')->get()->all();
+    $writesToFailedChain = 0;
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$writesToFailedChain): void {
+        if (str_starts_with($query->sql, 'insert into') && str_contains($query->sql, 'audit_chain_evidence')
+            && in_array(ORGANISATION_A, $query->bindings, true)) {
+            $writesToFailedChain++;
+        }
+    });
+
+    $this->artisan('audit:prune')
+        ->expectsOutput('Purged 0 general rows and 1 security rows.')
+        ->expectsOutputToContain(ORGANISATION_A)
+        ->assertFailed();
+
+    expect(DB::table('activity_log')->whereIn('id', [$damaged, $neighbour])->count())->toBe(2)
+        ->and(DB::table('activity_log')->where('id', $healthy)->exists())->toBeFalse()
+        ->and(DB::table('audit_chain_evidence')->where('chain_partition', ORGANISATION_B)->where('first_position', 1)->exists())->toBeTrue()
+        ->and($writesToFailedChain)->toBe(0)
+        ->and($evidence->orderBy('first_position')->get()->all())->toEqual($before);
+})->with(['recorded at migration' => true, 'found during purge' => false]);
+
+it('reports a skipped partition through the activitylog clean command', function (): void {
+    $damaged = chainRow(ORGANISATION_A, minutesAgo: 60 * 24 * 810);
+    $healthy = chainRow(ORGANISATION_B, minutesAgo: 60 * 24 * 800);
+    sealChains();
+    DB::table('activity_log')->where('id', $damaged)->update(['event' => 'changed']);
+
+    $this->artisan('activitylog:clean', ['log' => 'auth'])
+        ->expectsOutput('Deleted 1 record(s) from the activity log.')
+        ->expectsOutputToContain(ORGANISATION_A)
+        ->assertFailed();
+
+    expect(DB::table('activity_log')->where('id', $damaged)->exists())->toBeTrue()
+        ->and(DB::table('activity_log')->where('id', $healthy)->exists())->toBeFalse();
+});
+
+it('uses healthy retention witnesses when a different partition is blocked', function (): void {
+    config()->set('audit.retention.keep_latest', 1);
+    $expired = chainRow(ORGANISATION_B, minutesAgo: 60 * 24 * 810);
+    $kept = chainRow(ORGANISATION_B, minutesAgo: 60 * 24 * 805);
+    $damaged = chainRow(ORGANISATION_A, minutesAgo: 60 * 24 * 800);
+    sealChains();
+    $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
+    $migration->down();
+    DB::table('activity_log')->where('id', $damaged)->update(['event' => 'changed']);
+    $migration->up();
+
+    $result = RetentionPurgeService::fromConfig(config())->purge(0);
+
+    expect($result->failedChains)->toBe([ORGANISATION_A])
+        ->and($result->securityRows)->toBe(1)
+        ->and(DB::table('activity_log')->where('id', $expired)->exists())->toBeFalse()
+        ->and(DB::table('activity_log')->whereIn('id', [$kept, $damaged])->count())->toBe(2);
+});
+
+it('keeps retention ranks separate for logs that share an expiry timestamp', function (): void {
+    config()->set('audit.retention.keep_latest', 1);
+    $age = 60 * 24 * 800;
+    $oldAuth = chainRow(null, minutesAgo: $age);
+    $newAuth = chainRow(null, minutesAgo: $age);
+    $oldAccess = chainRow(null, minutesAgo: $age, attributes: ['log_name' => 'access']);
+    $newAccess = chainRow(null, minutesAgo: $age, attributes: ['log_name' => 'access']);
+    sealChains();
+
+    $rows = DB::table('activity_log');
+    $failed = [];
+    $pruned = ActivityChainService::prune((clone $rows)->whereIn('id', [$oldAuth, $oldAccess]), RetentionPurgeService::fromConfig(config()), $failed);
+
+    expect($pruned)->toBe(2)
+        ->and($failed)->toBe([])
+        ->and($rows->orderBy('id')->pluck('id')->map(fn (mixed $id): int => (int) $id)->all())->toBe([$newAuth, $newAccess])
+        ->and(verifyChains()['exit'])->toBe(0);
+});
+
+it('acknowledges a historical break and seals new rows while preserving the original evidence', function (bool $isTail): void {
+    $first = chainRow(ORGANISATION_A, minutesAgo: 20);
+    $damaged = chainRow(ORGANISATION_A, minutesAgo: 15);
+    if (! $isTail) {
+        chainRow(ORGANISATION_A);
+    }
+
+    sealChains();
+    $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
+    $migration->down();
+    DB::table('activity_log')->where('id', $damaged)->update(['event' => 'changed']);
+    $migration->up();
+    chainRow(ORGANISATION_A);
+
+    expect(app(ActivityChainService::class)->seal()['failed_chains'])->toBe([ORGANISATION_A]);
+    expect(fn () => Audit::acknowledgeHistoricalBreak(ORGANISATION_A, 1))->toThrow(RuntimeException::class);
+    $break = DB::table('audit_chain_evidence')->where('chain_partition', ORGANISATION_A)->where('first_position', 2);
+    $break->update(['kind' => 'acknowledged-break']);
+    expect(app(ActivityChainService::class)->seal()['failed_chains'])->toBe([ORGANISATION_A])
+        ->and(verifyChains()['exit'])->toBe(1);
+    $break->update(['kind' => 'historical-break']);
+    $checkpoint = DB::table('audit_chain_evidence')->where('chain_partition', ORGANISATION_A)->where('first_position', 0);
+    $digest = (clone $checkpoint)->value('digest');
+    $checkpoint->update(['digest' => 'invalid']);
+    expect(fn () => Audit::acknowledgeHistoricalBreak(ORGANISATION_A, 2))->toThrow(RuntimeException::class);
+    $checkpoint->update(['digest' => $digest]);
+    Audit::acknowledgeHistoricalBreak(strtoupper(ORGANISATION_A), 2);
+
+    if ($isTail) {
+        expect((clone $checkpoint)->value('content_hash'))->toBe($break->value('digest'));
+    }
+
+    expect(sealChains())->toBe(1)
+        ->and(verifyChains()['exit'])->toBe(0)
+        ->and(verifyChains()['output'])->toContain('acknowledged historical break')
+        ->and(DB::table('activity_log')->where('id', $damaged)->value('retention_digest'))->toBeNull()
+        ->and(DB::table('activity_log')->where('id', $first)->exists())->toBeTrue();
+
+    $this->travel(800)->days();
+    $result = RetentionPurgeService::fromConfig(config())->purge(0);
+    expect($result->failedChains)->toBe([])
+        ->and($result->securityRows)->toBe($isTail ? 2 : 3)
+        ->and(DB::table('activity_log')->where('id', $damaged)->exists())->toBeTrue()
+        ->and(verifyChains()['exit'])->toBe(0);
+
+    $new = chainRow(ORGANISATION_A);
+    expect(sealChains())->toBe(1)->and(verifyChains()['exit'])->toBe(0);
+    DB::table('activity_log')->where('id', $new)->delete();
+    expect(verifyChains()['exit'])->toBe(1);
+})->with(['damaged tail' => true, 'damaged interior' => false]);
+
+it('waits for acknowledgements of every adjacent historical break', function (): void {
+    config()->set('audit.chain.keyed', false);
+    $damaged = [chainRow(null, minutesAgo: 20), chainRow(null)];
+    sealChains();
+    $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
+    $migration->down();
+    DB::table('activity_log')->whereIn('id', $damaged)->update(['event' => 'changed']);
+    $migration->up();
+    chainRow(null);
+
+    Audit::acknowledgeHistoricalBreak(null, 2);
+    expect(app(ActivityChainService::class)->seal()['failed_chains'])->toBe(['instance']);
+
+    $checkpoint = DB::table('audit_chain_evidence')->where('first_position', 0)->sole();
+    $manifest = "audit-holds:v1\n";
+    foreach (DB::table('audit_chain_evidence')->where('first_position', '>', 0)->orderBy('first_position')->get() as $break) {
+        $manifest .= "audit-chain-evidence:v1\n".expectedEvidencePayload($break, CHAIN_EVIDENCE_PAYLOAD_FIELDS)."\n"
+            .expectedPayloadLine('digest', $break->digest)."\n";
+    }
+    expect($checkpoint->holds_digest)->toBe('sha256:v1:'.hash('sha256', $manifest));
+
+    Audit::acknowledgeHistoricalBreak(null, 1);
+    expect(sealChains())->toBe(1)
+        ->and(Artisan::call('audit:verify', ['--json' => true]))->toBe(0)
+        ->and(json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR))->toMatchArray([
+            'warnings' => [
+                'chain instance: acknowledged historical break at seal position 1',
+                'chain instance: acknowledged historical break at seal position 2',
+            ],
+        ]);
+});
+
+it('reports a verified-prefix failure ahead of a recorded historical break', function (): void {
+    $first = chainRow(null, minutesAgo: 20);
+    $second = chainRow(null);
+    sealChains();
+    $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
+    $migration->down();
+    DB::table('activity_log')->where('id', $second)->update(['event' => 'changed']);
+    $migration->up();
+    DB::table('activity_log')->where('id', $first)->update(['event' => 'changed']);
+
+    expect(verifyChains()['output'])->toContain('content_hash does not match the row');
+});
+
+it('retries the evidence migration when the schema exists and the backfill rolled back', function (): void {
+    $sealed = chainRow(null);
+    sealChains();
+    $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
+    $migration->down();
+    $hasFailed = false;
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$hasFailed): void {
+        if (! $hasFailed && str_starts_with($query->sql, 'update') && str_contains($query->sql, 'retention_digest')) {
+            $hasFailed = true;
+
+            throw new RuntimeException('Simulated backfill failure.');
+        }
+    });
+
+    expect(fn () => $migration->up())->toThrow(RuntimeException::class, 'Simulated backfill failure.')
+        ->and(DB::table('activity_log')->where('id', $sealed)->value('retention_digest'))->toBeNull();
+
+    $migration->up();
+
+    expect(DB::table('activity_log')->where('id', $sealed)->value('retention_digest'))->toBeString()
+        ->and(verifyChains()['exit'])->toBe(0);
+});
+
+it('refuses to initialise evidence on activity rows that already carry retention state', function (): void {
+    chainRow(null);
+    sealChains();
+    DB::table('audit_chain_evidence')->delete();
+
+    expect(fn () => ActivityChainService::initialiseEvidence())->toThrow(RuntimeException::class, 'already initialised');
+});
+
+it('backfills retention signatures in bounded writes when history spans multiple pages', function (): void {
+    foreach (range(1, 501) as $entry) {
+        chainRow(null);
+    }
+
+    expect(sealChains())->toBe(501);
+    $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
+    $migration->down();
+    $updates = 0;
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$updates): void {
+        if (str_starts_with($query->sql, 'update') && str_contains($query->sql, 'retention_digest')) {
+            $updates++;
+        }
+    });
+
+    $migration->up();
+
+    expect($updates)->toBe(3)
+        ->and(DB::table('activity_log')->whereNotNull('retention_digest')->count())->toBe(501)
+        ->and(verifyChains()['output'])->toContain('Verified 501 rows');
+});
+
+it('accepts only authenticated historical gap acknowledgements and still checks later rows', function (?string $organisationId): void {
+    $prior = chainRow($organisationId, minutesAgo: 60 * 24 * 801);
+    $first = chainRow($organisationId, minutesAgo: 60 * 24 * 800);
+    $second = chainRow($organisationId, minutesAgo: 60 * 24 * 799);
+    $third = chainRow($organisationId);
+    sealChains();
+    $priorHash = DB::table('activity_log')->where('id', $prior)->value('content_hash');
+    $missingDate = DB::table('activity_log')->where('id', $first)->value('created_at');
+    $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
+    $migration->down();
+    DB::table('activity_log')->where('id', $first)->delete();
+    $migration->up();
+
+    $gap = DB::table('audit_chain_evidence')->where('kind', 'historical-gap')->sole();
+    expect(verifyChains()['exit'])->toBe(1)
+        ->and($gap->previous_hash)->toBe($priorHash)
+        ->and($gap->created_at)->toBe($missingDate)
+        ->and(fn () => Audit::acknowledgeHistoricalGap($organisationId, 3))->toThrow(RuntimeException::class);
+
+    Audit::acknowledgeHistoricalGap($organisationId === null ? null : strtoupper($organisationId), 2);
+
+    expect(verifyChains()['output'])->toContain('Verified 3 rows; 1 gaps');
+    DB::table('activity_log')->where('id', $third)->update(['description' => 'Changed']);
+    expect(verifyChains()['output'])->toContain('personal data changed after the row was sealed');
+    DB::table('activity_log')->where('id', $second)->delete();
+    expect(verifyChains()['exit'])->toBe(1);
+})->with(['instance' => null, 'organisation' => ORGANISATION_A]);
+
+it('validates acknowledgement scope and excludes the reserved checkpoint position', function (?string $organisationId, int $position): void {
+    expect(fn () => Audit::acknowledgeHistoricalGap($organisationId, $position))->toThrow(InvalidArgumentException::class)
+        ->and(fn () => Audit::acknowledgeHistoricalBreak($organisationId, $position))->toThrow(InvalidArgumentException::class);
+})->with([
+    'reserved position' => [ORGANISATION_A, 0],
+    'invalid organisation' => ['invalid', 1],
+]);
+
+it('authenticates legal holds placed after sealing and permits pruning after expiration', function (): void {
+    $held = chainRow(null, minutesAgo: 60 * 24 * 800);
+    $publicId = (string) DB::table('activity_log')->where('id', $held)->value('public_id');
+    sealChains();
+
+    Audit::placeLegalHold([$publicId], now('UTC')->addDays(2));
+    Audit::placeLegalHold([$publicId], now('UTC')->addDay());
+
+    $purger = RetentionPurgeService::fromConfig(config());
+    $this->travel(1)->days();
+    expect($purger->purge(0)->securityRows)->toBe(0)
+        ->and(verifyChains()['exit'])->toBe(0);
+
+    $this->travel(2)->days();
+    expect($purger->purge(0)->securityRows)->toBe(1)
+        ->and(verifyChains()['exit'])->toBe(0);
+});
+
+it('binds a post-seal legal hold to the chain checkpoint', function (): void {
+    $id = chainRow(null, minutesAgo: 60 * 24 * 800);
+    sealChains();
+    $row = DB::table('activity_log')->where('id', $id);
+    $original = $row->first(['public_id', 'retain_until', 'retention_digest']);
+    Audit::placeLegalHold([(string) $original->public_id], now('UTC')->addDays(2));
+    $row->update(['retain_until' => $original->retain_until, 'retention_digest' => $original->retention_digest]);
+
+    expect(verifyChains()['exit'])->toBe(1)
+        ->and(RetentionPurgeService::fromConfig(config())->purge(0)->failedChains)->toBe(['instance'])
+        ->and($row->exists())->toBeTrue();
+});
+
+it('validates hold inputs and keeps a batch atomic when a target is missing', function (): void {
+    $id = chainRow(null);
+    $publicId = (string) DB::table('activity_log')->where('id', $id)->value('public_id');
+    $until = now('UTC')->addDay();
+
+    expect(fn () => Audit::placeLegalHold([], $until))->toThrow(InvalidArgumentException::class)
+        ->and(fn () => Audit::placeLegalHold(['bad'], $until))->toThrow(InvalidArgumentException::class)
+        ->and(fn () => Audit::placeLegalHold([$publicId], now('UTC')->subDay()))->toThrow(InvalidArgumentException::class)
+        ->and(fn () => Audit::placeLegalHold([$publicId, (string) Str::uuid7()], $until))->toThrow(RuntimeException::class)
+        ->and(DB::table('activity_log')->where('id', $id)->value('retain_until'))->toBeNull();
+
+    expect(sealChains())->toBe(1);
+    Audit::placeLegalHold([strtoupper($publicId), $publicId], $until);
+    expect(verifyChains()['exit'])->toBe(0);
+});
+
+it('requires sealed rows before placing any hold in a batch', function (): void {
+    $sealed = chainRow(null);
+    sealChains();
+    $unsealed = chainRow(null, minutesAgo: 1);
+    $rows = DB::table('activity_log')->whereIn('id', [$sealed, $unsealed])->orderBy('id');
+    $publicIds = (clone $rows)->pluck('public_id')->all();
+
+    expect(fn () => Audit::placeLegalHold($publicIds, now('UTC')->addDay()))->toThrow(RuntimeException::class, 'sealed before placing a legal hold')
+        ->and((clone $rows)->whereNotNull('retain_until')->exists())->toBeFalse();
+});
+
+it('rejects a legal hold when a seal has a position and no content hash', function (): void {
+    $id = chainRow(null);
+    sealChains();
+    $row = DB::table('activity_log')->where('id', $id);
+    $row->update(['content_hash' => null]);
+
+    expect(fn () => Audit::placeLegalHold([$row->value('public_id')], now('UTC')->addDay()))
+        ->toThrow(RuntimeException::class, 'sealed before placing a legal hold');
 });
 
 it('keeps every link verifiable after erasure, and records the erasure in the instance chain', function (): void {
@@ -514,6 +1191,50 @@ function expectedPayloadLine(string $column, ?string $value): string
 {
     return $column.'='.($value === null ? 'N' : 'S'.strlen($value).':'.$value);
 }
+
+/** @param list<string> $columns */
+function expectedEvidencePayload(stdClass $row, array $columns): string
+{
+    return implode("\n", array_map(fn (string $column): string => expectedPayloadLine(
+        $column,
+        $column === 'is_erasure_record' ? ((bool) $row->{$column} ? '1' : '0') : ($row->{$column} === null ? null : (string) $row->{$column}),
+    ), $columns));
+}
+
+it('signs the retention and checkpoint fields in the canonical order', function (): void {
+    config()->set('audit.chain.keyed', false);
+    $id = chainRow(ORGANISATION_A);
+    sealChains();
+    $row = DB::table('activity_log')->where('id', $id);
+    Audit::placeLegalHold([$row->value('public_id')], now('UTC')->addDay());
+
+    $held = $row->sole();
+    $checkpoint = DB::table('audit_chain_evidence')->where('chain_partition', ORGANISATION_A)->sole();
+    $retention = expectedEvidencePayload($held, ['id', 'public_id', 'chain_key', 'chain_position', 'content_hash', 'log_name', 'created_at', 'is_erasure_record', 'retain_until']);
+    $hold = expectedEvidencePayload($held, ['id', 'public_id', 'retain_until', 'retention_digest']);
+    $evidence = expectedEvidencePayload($checkpoint, CHAIN_EVIDENCE_PAYLOAD_FIELDS);
+
+    expect($held->retention_digest)->toBe('sha256:v1:'.hash('sha256', "audit-retention:v1\n{$retention}"))
+        ->and($checkpoint->holds_digest)->toBe('sha256:v1:'.hash('sha256', "audit-holds:v1\n{$hold}\n"))
+        ->and($checkpoint->digest)->toBe('sha256:v1:'.hash('sha256', "audit-chain-evidence:v1\n{$evidence}"));
+});
+
+it('requires a retention receipt to start at the expected predecessor', function (): void {
+    config()->set('audit.chain.keyed', false);
+    chainRow(null, minutesAgo: 60 * 24 * 700);
+    chainRow(null, minutesAgo: 60 * 24 * 800);
+    chainRow(null);
+    sealChains();
+    expect(Audit::prune()->securityRows)->toBe(1);
+
+    $receiptQuery = DB::table('audit_chain_evidence')->where('first_position', 2);
+    $receipt = (clone $receiptQuery)->sole();
+    $receipt->previous_hash = 'unexpected predecessor';
+    $payload = expectedEvidencePayload($receipt, CHAIN_EVIDENCE_PAYLOAD_FIELDS);
+    $receiptQuery->update(['previous_hash' => $receipt->previous_hash, 'digest' => 'sha256:v1:'.hash('sha256', "audit-chain-evidence:v1\n{$payload}")]);
+
+    expect(verifyChains()['output'])->toContain('previous_hash does not link to row');
+});
 
 it('hashes the documented payload, so another release or tool can recompute every link', function (): void {
     config()->set('audit.chain.keyed', false);
@@ -783,7 +1504,7 @@ it('keeps erasure evidence for a surviving row after its original retention wind
     $erased = chainRow(ORGANISATION_A, attributes: ['causer_type' => $person->getMorphClass(), 'causer_id' => (string) $person->getKey()]);
     expect(sealChains())->toBe(1);
     app(AuditEraser::class)->erase((string) $person->getKey(), (string) Str::uuid7(), AuditEraser::ANONYMISE);
-    DB::table('activity_log')->where('id', $erased)->update(['retain_until' => now('UTC')->addDays(900)]);
+    Audit::placeLegalHold([(string) DB::table('activity_log')->where('id', $erased)->value('public_id')], now('UTC')->addDays(900));
     $this->travel(740)->days();
 
     expect(RetentionPurgeService::fromConfig(config())->purge(0, isDryRun: true))->toEqual(new RetentionPurgeResultData(0, 0, false, []))
