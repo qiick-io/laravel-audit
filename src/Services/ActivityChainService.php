@@ -212,7 +212,7 @@ final class ActivityChainService
         });
     }
 
-    /** Every positioned partition has a checkpoint, and each checkpoint verifies against its chain. */
+    /** Every positioned partition has a checkpoint, and its checkpoint, receipts and retention signatures verify. */
     private static function hasVerifiedEvidence(Connection $connection, string $table): bool
     {
         $checkpoints = self::evidence($connection, $table)->where('first_position', self::CHECKPOINT_POSITION);
@@ -231,12 +231,80 @@ final class ActivityChainService
                 ? self::hasAuthenticCheckpoint(self::evidence($connection, $table)->where('chain_partition', $partition), $checkpoint, $hashes)
                 : self::validatedCheckpoint($connection, $table, $partition, $hashes) !== null;
 
-            if (! $isVerified) {
+            if (! $isVerified || ! self::hasVerifiedHistory($connection, $table, $partition, $hashes)) {
                 return false;
             }
         }
 
         return true;
+    }
+
+    /**
+     * Every receipt is signed, and every positioned row carries a valid retention
+     * signature or a signed historical break, so damaged rows found earlier stay
+     * accepted findings. Every missing range is covered by consecutive receipts.
+     */
+    private static function hasVerifiedHistory(Connection $connection, string $table, string $partition, ActivityHashService $hashes): bool
+    {
+        $evidence = self::evidence($connection, $table)->where('chain_partition', $partition);
+        $brokenPositions = [];
+
+        foreach ((clone $evidence)->where('first_position', '>', self::CHECKPOINT_POSITION)->lazyById(self::CHUNK_SIZE, 'first_position') as $receipt) {
+            if (! in_array($receipt->kind, [null, self::HISTORICAL_GAP, self::HISTORICAL_BREAK, self::ACKNOWLEDGED_GAP, self::ACKNOWLEDGED_BREAK], true)
+                || ! self::hasAuthenticReceipt($receipt, $hashes)) {
+                return false;
+            }
+
+            if (in_array($receipt->kind, [self::HISTORICAL_BREAK, self::ACKNOWLEDGED_BREAK], true)) {
+                $brokenPositions[(int) self::text($receipt->first_position)] = true;
+            }
+        }
+
+        $rows = self::positionedChain($connection->table($table)->useWritePdo(), $partition === '' ? null : $partition)
+            ->whereNotNull('chain_position')->select(self::retentionColumns());
+        $nextPosition = self::CHECKPOINT_POSITION + 1;
+
+        foreach ($rows->lazyById(self::CHUNK_SIZE, 'chain_position') as $row) {
+            $position = (int) self::text($row->chain_position);
+            $isBroken = isset($brokenPositions[$position]);
+
+            if (! $isBroken && (! self::hasAuthenticRetention($row, $hashes) || ! self::hasReceiptsThrough($evidence, $nextPosition, $position - 1))) {
+                return false;
+            }
+
+            $nextPosition = $position + 1;
+        }
+
+        return true;
+    }
+
+    private static function hasAuthenticReceipt(stdClass $receipt, ActivityHashService $hashes): bool
+    {
+        try {
+            return $hashes->verifies(self::text($receipt->digest), self::evidencePayload($receipt));
+        } catch (InvalidFormatException) {
+            return false;
+        }
+    }
+
+    /** Consecutive receipts other than breaks cover every position from first to last. */
+    private static function hasReceiptsThrough(Builder $evidence, int $firstPosition, int $lastPosition): bool
+    {
+        $position = $firstPosition - 1;
+
+        if ($lastPosition < $firstPosition) {
+            return true;
+        }
+
+        foreach ((clone $evidence)->whereBetween('first_position', [$firstPosition, $lastPosition])->lazyById(self::CHUNK_SIZE, 'first_position') as $receipt) {
+            if ((int) self::text($receipt->first_position) !== $position + 1 || $receipt->kind === self::HISTORICAL_BREAK) {
+                return false;
+            }
+
+            $position = (int) self::text($receipt->last_position);
+        }
+
+        return $position === $lastPosition;
     }
 
     private static function legacyRetentionDigest(stdClass $row, ActivityHashService $hashes): ?string

@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Fresh installs.** Logging no longer fails when a product migration dated before `2026_12_27_000000_create_audit_chain_evidence_table.php` writes activity. New entries leave the reserved and chain columns out of the INSERT, and the database stores them as null (#159).
-- **Evidence migration.** `2026_12_27_000000_create_audit_chain_evidence_table.php` can run again after its backfill has committed. It completes when the recorded checkpoints verify against the activity rows and otherwise stops with a message pointing to `audit:verify` (#159).
+- **Evidence migration.** `2026_12_27_000000_create_audit_chain_evidence_table.php` can run again after its backfill has committed. It completes when the recorded checkpoints, historical receipts and retention signatures verify against the activity rows and otherwise stops with a message pointing to `audit:verify` (#159).
 
 ### Upgrade notes
 
