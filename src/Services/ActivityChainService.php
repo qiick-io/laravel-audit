@@ -135,18 +135,23 @@ final class ActivityChainService
         $table = $activity->getTable();
 
         // Keep the data bootstrap atomic even on engines that committed the schema changes.
-        $connection->transaction(function () use ($connection, $table): void {
+        $connection->transaction(function () use ($activity, $connection, $table): void {
             $rows = $connection->table($table)->useWritePdo();
             // Serialise competing initialisers before checking for prior signatures.
             (clone $rows)->orderBy('id')->lockForUpdate()->first(['id']);
 
             if ((clone $rows)->whereNotNull('retention_digest')->exists() || self::evidence($connection, $table)->exists()) {
-                // A migration re-run after the backfill committed, e.g. when the migration-history insert failed.
-                if (self::hasVerifiedEvidence($connection, $table)) {
+                // A migration re-run after the backfill committed, e.g. when the migration-history insert failed:
+                // accept it only when the full verification passes, with the migration's own findings allowed.
+                $breaks = (new self)->verifySnapshot($activity, app(ConfigRepository::class), allowsHistoricalFindings: true)['breaks'];
+
+                if ($breaks === []) {
                     return;
                 }
 
-                throw new RuntimeException('Audit chain evidence is already initialised but does not verify against the activity rows. Run audit:verify for findings.');
+                $findings = implode('; ', array_map(fn (string $chain, string $break): string => "chain {$chain}: {$break}", array_keys($breaks), $breaks));
+
+                throw new RuntimeException("Audit chain evidence is already initialised but does not verify against the activity rows: {$findings}.");
             }
 
             $positioned = $rows->whereNotNull('chain_position');
@@ -212,72 +217,6 @@ final class ActivityChainService
         });
     }
 
-    /** Every positioned partition has a checkpoint, and its checkpoint, receipts and retention signatures verify. */
-    private static function hasVerifiedEvidence(Connection $connection, string $table): bool
-    {
-        $checkpoints = self::evidence($connection, $table)->where('first_position', self::CHECKPOINT_POSITION);
-
-        if (self::withoutCheckpoint($connection, $table)->exists() || ! (clone $checkpoints)->exists()) {
-            return false;
-        }
-
-        $hashes = ActivityHashService::fromConfig(app(ConfigRepository::class));
-        $blocked = self::blockedPartitions($connection, $table);
-
-        foreach ($checkpoints->lazyById(self::CHUNK_SIZE, 'chain_partition') as $checkpoint) {
-            $partition = self::text($checkpoint->chain_partition);
-            // A partition with a recorded historical break has no valid head until it is acknowledged.
-            $isVerified = isset($blocked[$partition])
-                ? self::hasAuthenticCheckpoint(self::evidence($connection, $table)->where('chain_partition', $partition), $checkpoint, $hashes)
-                : self::validatedCheckpoint($connection, $table, $partition, $hashes) !== null;
-
-            if (! $isVerified || ! self::hasVerifiedHistory($connection, $table, $partition, $hashes)) {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    /**
-     * Every receipt is signed, and every positioned row carries a valid retention
-     * signature or a signed historical break, so damaged rows found earlier stay
-     * accepted findings. Every missing range is covered by consecutive receipts.
-     */
-    private static function hasVerifiedHistory(Connection $connection, string $table, string $partition, ActivityHashService $hashes): bool
-    {
-        $evidence = self::evidence($connection, $table)->where('chain_partition', $partition);
-        $brokenPositions = [];
-
-        foreach ((clone $evidence)->where('first_position', '>', self::CHECKPOINT_POSITION)->lazyById(self::CHUNK_SIZE, 'first_position') as $receipt) {
-            if (! in_array($receipt->kind, [null, self::HISTORICAL_GAP, self::HISTORICAL_BREAK, self::ACKNOWLEDGED_GAP, self::ACKNOWLEDGED_BREAK], true)
-                || ! self::hasAuthenticReceipt($receipt, $hashes)) {
-                return false;
-            }
-
-            if (in_array($receipt->kind, [self::HISTORICAL_BREAK, self::ACKNOWLEDGED_BREAK], true)) {
-                $brokenPositions[(int) self::text($receipt->first_position)] = true;
-            }
-        }
-
-        $rows = self::positionedChain($connection->table($table)->useWritePdo(), $partition === '' ? null : $partition)
-            ->whereNotNull('chain_position')->select(self::retentionColumns());
-        $nextPosition = self::CHECKPOINT_POSITION + 1;
-
-        foreach ($rows->lazyById(self::CHUNK_SIZE, 'chain_position') as $row) {
-            $position = (int) self::text($row->chain_position);
-            $isBroken = isset($brokenPositions[$position]);
-
-            if (! $isBroken && (! self::hasAuthenticRetention($row, $hashes) || ! self::hasReceiptsThrough($evidence, $nextPosition, $position - 1))) {
-                return false;
-            }
-
-            $nextPosition = $position + 1;
-        }
-
-        return true;
-    }
-
     private static function hasAuthenticReceipt(stdClass $receipt, ActivityHashService $hashes): bool
     {
         try {
@@ -285,26 +224,6 @@ final class ActivityChainService
         } catch (InvalidFormatException) {
             return false;
         }
-    }
-
-    /** Consecutive receipts other than breaks cover every position from first to last. */
-    private static function hasReceiptsThrough(Builder $evidence, int $firstPosition, int $lastPosition): bool
-    {
-        $position = $firstPosition - 1;
-
-        if ($lastPosition < $firstPosition) {
-            return true;
-        }
-
-        foreach ((clone $evidence)->whereBetween('first_position', [$firstPosition, $lastPosition])->lazyById(self::CHUNK_SIZE, 'first_position') as $receipt) {
-            if ((int) self::text($receipt->first_position) !== $position + 1 || $receipt->kind === self::HISTORICAL_BREAK) {
-                return false;
-            }
-
-            $position = (int) self::text($receipt->last_position);
-        }
-
-        return $position === $lastPosition;
     }
 
     private static function legacyRetentionDigest(stdClass $row, ActivityHashService $hashes): ?string
@@ -654,7 +573,7 @@ final class ActivityChainService
     }
 
     /** @return array{verified: int, gaps: int, breaks: array<string, string>, warnings: list<string>} */
-    private function verifySnapshot(Activity $activityModel, ConfigRepository $config): array
+    private function verifySnapshot(Activity $activityModel, ConfigRepository $config, bool $allowsHistoricalFindings = false): array
     {
         $connection = $activityModel->getConnection();
         $table = $activityModel->getTable();
@@ -674,6 +593,20 @@ final class ActivityChainService
             $chainEvidence = (clone $evidence)->where('chain_partition', $chainKey ?? '');
             $historicalBreak = (clone $chainEvidence)->where('kind', self::HISTORICAL_BREAK)->min('first_position');
             $acknowledgedBreaks = (clone $chainEvidence)->where('kind', self::ACKNOWLEDGED_BREAK)->lazyById(self::CHUNK_SIZE, 'first_position');
+            $historicalRows = [];
+
+            if ($allowsHistoricalFindings) {
+                // Rows the migration recorded as damaged still have to link into the chain, which keeps going past them.
+                foreach ((clone $chainEvidence)->where('kind', self::HISTORICAL_BREAK)->lazyById(self::CHUNK_SIZE, 'first_position') as $finding) {
+                    if (! self::hasAuthenticReceipt($finding, $hashes)) {
+                        $report['breaks'][$chainName] ??= 'seal position '.self::text($finding->first_position).': the historical break record does not verify';
+                    }
+
+                    $historicalRows[(int) self::text($finding->first_position)] = true;
+                }
+
+                $historicalBreak = null;
+            }
 
             $positionedChain = self::withoutHistoricalRows(self::positionedChain($connection->table($table)->useWritePdo(), $chainKey), $table);
 
@@ -682,7 +615,8 @@ final class ActivityChainService
                     break;
                 }
 
-                $break = self::rowBreak($row, $previous, $chainEvidence, $erasedRowDigests, $hashes, $report['gaps']);
+                $isHistorical = isset($historicalRows[(int) self::text($row->chain_position)]);
+                $break = self::rowBreak($row, $previous, $chainEvidence, $erasedRowDigests, $hashes, $report['gaps'], $allowsHistoricalFindings, $isHistorical);
 
                 if ($break !== null) {
                     $report['breaks'][$chainName] ??= 'row '.self::text($row->public_id).': '.$break;
@@ -714,7 +648,7 @@ final class ActivityChainService
 
                     if ($checkpoint === null && ($previous !== null || $chainEvidence->exists())) {
                         $report['breaks'][$chainName] = 'the seal checkpoint is missing';
-                    } elseif ($checkpoint !== null && ! self::hasValidCheckpoint($chainEvidence, $checkpoint, $previous, $hashes)) {
+                    } elseif ($checkpoint !== null && ! self::hasValidCheckpoint($chainEvidence, $checkpoint, $previous, $hashes, $allowsHistoricalFindings)) {
                         $report['breaks'][$chainName] = 'the end of the chain does not match its seal checkpoint';
                     } elseif ($checkpoint !== null && (int) self::text($checkpoint->last_position) > (int) self::text($previous?->chain_position)) {
                         $report['gaps']++;
@@ -737,17 +671,21 @@ final class ActivityChainService
     /**
      * @param  array<string, array{digest: string, organisation_id: ?string}>  $erasedRowDigests
      */
-    private static function rowBreak(stdClass $row, ?stdClass $previous, Builder $evidence, array $erasedRowDigests, ActivityHashService $hashes, int &$gaps): ?string
+    private static function rowBreak(stdClass $row, ?stdClass $previous, Builder $evidence, array $erasedRowDigests, ActivityHashService $hashes, int &$gaps, bool $allowsHistoricalFindings = false, bool $isHistorical = false): ?string
     {
         $expectedPosition = (int) self::text($previous?->chain_position) + 1;
         $position = (int) self::text($row->chain_position);
 
         if ($row->previous_hash !== $previous?->content_hash || $position !== $expectedPosition) {
-            if ($position <= $expectedPosition || ! self::prunedThrough($evidence, $previous, $position - 1, $row->previous_hash, $hashes)) {
+            if ($position <= $expectedPosition || ! self::prunedThrough($evidence, $previous, $position - 1, $row->previous_hash, $hashes, $allowsHistoricalFindings)) {
                 return $previous === null ? 'the start of the chain is missing' : 'previous_hash does not link to row '.self::text($previous->public_id);
             }
 
             $gaps++;
+        }
+
+        if ($isHistorical) {
+            return null;
         }
 
         if (! $hashes->verifies(self::text($row->content_hash), self::contentPayload($row))) {
@@ -1039,15 +977,25 @@ final class ActivityChainService
         }
     }
 
-    private static function hasValidCheckpoint(Builder $evidence, stdClass $checkpoint, ?stdClass $head, ActivityHashService $hashes): bool
+    private static function hasValidCheckpoint(Builder $evidence, stdClass $checkpoint, ?stdClass $head, ActivityHashService $hashes, bool $allowsHistoricalFindings = false): bool
     {
+        if ($allowsHistoricalFindings) {
+            $lastPosition = (int) self::text($checkpoint->last_position);
+            // The migration anchors a damaged head with an empty content hash.
+            $hasHistoricalHead = $checkpoint->content_hash === '' && (int) self::text($head?->chain_position) === $lastPosition
+                && (clone $evidence)->where('kind', self::HISTORICAL_BREAK)->where('first_position', $lastPosition)->exists();
+
+            return self::hasAuthenticCheckpoint($evidence, $checkpoint, $hashes)
+                && ($hasHistoricalHead || self::prunedThrough($evidence, $head, $lastPosition, $checkpoint->content_hash, $hashes, true));
+        }
+
         return ! (clone $evidence)->where('kind', self::HISTORICAL_BREAK)->exists()
             && self::hasAuthenticCheckpoint($evidence, $checkpoint, $hashes)
             && self::prunedThrough($evidence, $head, (int) self::text($checkpoint->last_position), $checkpoint->content_hash, $hashes);
     }
 
     /** Match every position and both ends of a pruned interval to the chain being verified. */
-    private static function prunedThrough(Builder $evidence, ?stdClass $previous, int $endPosition, mixed $endHash, ActivityHashService $hashes): bool
+    private static function prunedThrough(Builder $evidence, ?stdClass $previous, int $endPosition, mixed $endHash, ActivityHashService $hashes, bool $allowsHistoricalGaps = false): bool
     {
         $position = (int) self::text($previous?->chain_position);
         $contentHash = $previous?->content_hash;
@@ -1062,7 +1010,7 @@ final class ActivityChainService
 
                 if ((int) self::text($receipt->first_position) !== $position + 1
                     || (! $followsAcknowledgedBreak && ! $isAcknowledgedBreak && $receipt->previous_hash !== $contentHash)
-                    || ! in_array($receipt->kind, [null, self::ACKNOWLEDGED_GAP, self::ACKNOWLEDGED_BREAK], true)
+                    || ! in_array($receipt->kind, $allowsHistoricalGaps ? [null, self::HISTORICAL_GAP, self::ACKNOWLEDGED_GAP, self::ACKNOWLEDGED_BREAK] : [null, self::ACKNOWLEDGED_GAP, self::ACKNOWLEDGED_BREAK], true)
                     || ! $hashes->verifies(self::text($receipt->digest), self::evidencePayload($receipt))) {
                     return false;
                 }

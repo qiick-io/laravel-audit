@@ -923,6 +923,41 @@ it('resumes the evidence migration only while its historical receipts and retent
     'altered retention signature' => [fn (int $last) => DB::table('activity_log')->where('id', $last)->update(['retain_until' => '2099-01-01 00:00:00'])],
 ]);
 
+it('refuses to resume the evidence migration when a partition holds receipts without a checkpoint', function (): void {
+    chainRow(null);
+    $rows = [chainRow(ORGANISATION_A, minutesAgo: 30), chainRow(ORGANISATION_A, minutesAgo: 20), chainRow(ORGANISATION_A)];
+    sealChains();
+    $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
+    $migration->down();
+    DB::table('activity_log')->where('id', $rows[1])->delete();
+    $migration->up();
+    DB::table('activity_log')->whereIn('id', $rows)->delete();
+    DB::table('audit_chain_evidence')->where('chain_partition', ORGANISATION_A)->where('first_position', 0)->delete();
+
+    expect(DB::table('audit_chain_evidence')->where('chain_partition', ORGANISATION_A)->count())->toBe(1)
+        ->and(fn () => $migration->up())->toThrow(RuntimeException::class, 'chain '.ORGANISATION_A.': the seal checkpoint is missing');
+});
+
+it('resumes the evidence migration over a blocked partition only while it is covered before the break and through the checkpoint', function (?string $damage): void {
+    $rows = [chainRow(null, minutesAgo: 40), chainRow(null, minutesAgo: 30), chainRow(null, minutesAgo: 20), chainRow(null)];
+    sealChains();
+    $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
+    $migration->down();
+    DB::table('activity_log')->where('id', $rows[2])->update(['event' => 'changed']);
+    $migration->up();
+    expect(DB::table('audit_chain_evidence')->where('kind', 'historical-break')->value('first_position'))->toBe(3);
+
+    if ($damage === null) {
+        expect(fn () => $migration->up())->not->toThrow(RuntimeException::class);
+
+        return;
+    }
+
+    DB::table('activity_log')->where('id', $damage === 'before the break' ? $rows[1] : $rows[3])->delete();
+
+    expect(fn () => $migration->up())->toThrow(RuntimeException::class, 'does not verify against the activity rows: chain instance: ');
+})->with(['intact' => [null], 'row missing before the break' => ['before the break'], 'head missing after the break' => ['after the break']]);
+
 it('refuses to resume the evidence migration when a checkpoint does not verify', function (): void {
     chainRow(null);
     sealChains();

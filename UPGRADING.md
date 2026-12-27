@@ -13,12 +13,12 @@ reordered the package migration to work around this can keep that change.
 
 The evidence migration can now be run again after its backfill has committed,
 for example when the insert into the migrations table failed. If the evidence
-already exists, every partition has a checkpoint that verifies against its
-chain, every receipt is signed, every missing range is covered by receipts and
-every row has a valid retention signature or a recorded historical break, the
-migration completes without changes. Otherwise it
-stops with “Audit chain evidence is already initialised but does not verify
-against the activity rows”. In that case, run `php artisan audit:verify --json`
+already exists, the migration runs the same verification as `audit:verify`
+over every partition with activity or evidence. The signed historical gaps and
+breaks recorded by the migration are allowed. If the verification passes, the
+migration completes without changes. Otherwise it stops with “Audit chain
+evidence is already initialised but does not verify against the activity
+rows” followed by the findings. In that case, run `php artisan audit:verify --json`
 and investigate before you migrate again.
 Run every package migration and `php artisan audit:check --quick` before
 serving requests, as before: sealing, holds and verification need the column
