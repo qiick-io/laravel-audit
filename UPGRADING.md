@@ -3,6 +3,14 @@
 This guide covers the pre-release sequence and the transition to the first
 release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
+## From 1.0.0-rc.12 to 1.0.0-rc.13
+
+New audit entries redact `totp`, `two_factor_code`, `recovery_code` and
+`recovery_codes` as exact names, including numeric values and attributes cast
+as integers. A flag named exactly `totp` is also redacted. Name it `totp_enabled`
+to keep it readable. Boolean `two_factor_enabled` and numeric
+`recovery_codes_count` values stay readable. This applies to newly written entries.
+
 ## From 1.0.0-rc.11 to 1.0.0-rc.12
 
 The package has no new migration and no configuration change. Check these points
