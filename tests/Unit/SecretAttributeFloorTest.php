@@ -200,6 +200,15 @@ it('keeps the flags and moments of the new names', function (): void {
         ->toBe([...$metadata, 'totp' => SecretAttributeFloorService::REDACTED]);
 });
 
+it('keeps the settings classification flag only when it is a boolean', function (): void {
+    expect(secretFloor()->redactProperties(['setting' => ['is_secret' => true]]))
+        ->toBe(['setting' => ['is_secret' => true]])
+        ->and(secretFloor()->redactProperties(['setting' => ['is_secret' => 123456]]))
+        ->toBe(['setting' => ['is_secret' => SecretAttributeFloorService::REDACTED]])
+        ->and(secretFloor()->redactProperties(['setting' => ['is_secret' => 'value']]))
+        ->toBe(['setting' => ['is_secret' => SecretAttributeFloorService::REDACTED]]);
+});
+
 it('matches the abbreviations and other names of the review', function (string $key): void {
     expect(secretFloor()->namesAFloorKey([$key]))->toBeTrue();
 })->with(['pwd', 'PASS', 'otp', 'pin', 'cvv', 'iban', 'signingKey', 'DSN', 'passphrase', 'myPasswd', 'credentials', 'Authorization', 'cookie', 'session_id', 'parola_segreto']);

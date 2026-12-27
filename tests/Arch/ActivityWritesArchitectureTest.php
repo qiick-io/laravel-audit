@@ -5,17 +5,14 @@ declare(strict_types=1);
 /*
  * Analysis AU-i: the model refuses to update or delete an audit row, but
  * the query builder is outside the model. Inside the package, only the
- * anonymiser, the retention purge (which also clears the expired context of
- * the rows it keeps) and the chain seal (which fills only the
- * empty chain columns), and the eraser (which deletes the personal salt a
- * product anonymiser left on the rows it scrubbed) and the erasure record (which does
- * the same for rows a product scrubbed itself) write to activity_log that way; this
- * test fails when any other source file calls update() or delete() on a
- * query. (Products get the same rule from the README: the strong guarantee
- * is a database role without UPDATE / DELETE for the application.)
+ * anonymiser, expired context action, erasure paths and chain service write
+ * to activity_log that way. The chain service owns sealing, legal holds and
+ * retention deletes so their evidence is written with the row changes. This
+ * test fails when any other source file calls update() or delete() on a query.
+ * The application database role can enforce the same restriction with grants.
  */
 
-it('writes to activity_log through the query builder only in the anonymiser and the purge', function (): void {
+it('allows query builder writes to activity_log only in the maintenance paths', function (): void {
     $sourceRoot = dirname(__DIR__, 2).'/src';
     $writingFiles = [];
 
@@ -50,6 +47,5 @@ it('writes to activity_log through the query builder only in the anonymiser and 
         'Anonymisation/ActivityAnonymiser.php',
         'Erasure/AuditEraser.php',
         'Services/ActivityChainService.php',
-        'Services/RetentionPurgeService.php',
     ]);
 });

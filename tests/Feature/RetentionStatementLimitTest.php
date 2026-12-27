@@ -92,7 +92,8 @@ it('bounds a blocked purge, restores the session, releases the lock and rotates'
     $startedAt = hrtime(true);
 
     try {
-        expect(fn () => Audit::prune())->toThrow(QueryException::class, 'delete from');
+        // Prune now locks the eligible rows to verify the evidence before deleting them.
+        expect(fn () => Audit::prune())->toThrow(QueryException::class, 'for update');
     } finally {
         $blocking->rollBack();
         DB::purge('blocking_session');

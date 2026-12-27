@@ -387,7 +387,7 @@ final class SecretAttributeFloorService
 
         return match (true) {
             is_int($value), is_float($value) => preg_match('/[\s_-](?:count|total|length|size|ttl|seconds|minutes|duration|attempts|version|expires[_-]in|id)\z/i', $name) === 1,
-            is_bool($value) => preg_match('/[\s_-](?:enabled|confirmed|revoked|present|sent|checked)\z/i', $name) === 1,
+            is_bool($value) => $key === 'is_secret' || preg_match('/[\s_-](?:enabled|confirmed|revoked|present|sent|checked)\z/i', $name) === 1,
             $value === null => preg_match('/[\s_-]id\z/i', $name) === 1,
             default => false,
         };
