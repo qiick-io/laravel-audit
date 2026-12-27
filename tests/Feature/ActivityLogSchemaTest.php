@@ -9,6 +9,7 @@ use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use Spatie\Activitylog\Support\ActivityBuffer;
 
 /*
  * The activity_log table, final for 1.0, on every engine the fleet
@@ -357,3 +358,14 @@ it('enforces unique seal positions for organisation and instance chains', functi
     expect(fn () => DB::table('activity_log')->insert([...$position, 'public_id' => (string) Str::uuid7()]))
         ->toThrow(QueryException::class);
 })->with(['instance' => [null], 'organisation' => ['0193a3b0-7c1d-7000-8000-000000000001']]);
+
+it('logs before the retention digest migration has run', function (bool $isBuffered): void {
+    // A product migration dated between the package's create and column migrations logs on a fresh install.
+    config()->set('activitylog.buffer.enabled', $isBuffered);
+    Schema::table('activity_log', fn (Blueprint $table) => $table->dropColumn('retention_digest'));
+
+    activity()->log('written before the column exists');
+    app(ActivityBuffer::class)->flush();
+
+    expect(DB::table('activity_log')->pluck('description')->all())->toBe(['written before the column exists']);
+})->with(['direct' => false, 'buffered' => true]);

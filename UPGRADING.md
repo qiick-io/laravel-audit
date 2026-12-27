@@ -3,6 +3,17 @@
 This guide covers the pre-release sequence and the transition to the first
 release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
+## From 1.0.0-rc.14 to the next release candidate
+
+The package has no new migration and no configuration change. Entries can now
+be logged before `2026_12_27_000000_create_audit_chain_evidence_table.php` has
+run, so a fresh install no longer fails when a product migration dated between
+`2026_11_24` and `2026_12_27` writes activity. Products that renamed or
+reordered the package migration to work around this can keep that change.
+Run every package migration and `php artisan audit:check --quick` before
+serving requests, as before: sealing, holds and verification need the column
+and the evidence table.
+
 ## From 1.0.0-rc.13 to 1.0.0-rc.14
 
 ### Audit maintenance
