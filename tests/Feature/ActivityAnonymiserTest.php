@@ -48,7 +48,7 @@ function personToErase(): AuthenticatableRecord
 
 function erasureOf(AuthenticatableRecord $person): ErasureSubjectData
 {
-    return new ErasureSubjectData([MorphReferenceData::of($person)], TOMBSTONE, ['ada@example.com', 'ada.l', 'Ada Lovelace']);
+    return new ErasureSubjectData([MorphReferenceData::of($person)], TOMBSTONE, ['ada@example.com', '192.0.2.7', 'ada.l', 'Ada Lovelace']);
 }
 
 function anonymise(AuthenticatableRecord $person): int
@@ -196,7 +196,7 @@ it('never deletes a row or changes its event, log, timestamps or morphs (A8)', f
     }
 });
 
-it('scrubs identifiers and contact patterns from the description (A14)', function (): void {
+it('scrubs contacts and keeps names in the description (A14)', function (): void {
     $person = personToErase();
     $activity = logAbout($person, null, "User ADA@example.com (ada.l, ada lovelace) wrote to bob@other.example and +39 333 123 4567 / 0612345678.\r\n<script>");
 
@@ -204,7 +204,7 @@ it('scrubs identifiers and contact patterns from the description (A14)', functio
 
     $description = Activity::query()->findOrFail($activity->getKey())->description;
 
-    expect($description)->toBe('User '.TOMBSTONE.' ('.TOMBSTONE.', '.TOMBSTONE.') wrote to '.TOMBSTONE.' and '.TOMBSTONE.' / '.TOMBSTONE.".\r\n<script>");
+    expect($description)->toBe('User '.TOMBSTONE.' (ada.l, ada lovelace) wrote to '.TOMBSTONE.' and '.TOMBSTONE.' / '.TOMBSTONE.".\r\n<script>");
 });
 
 it('scrubs identifiers and contact patterns in any string value (A14)', function (): void {
@@ -217,8 +217,8 @@ it('scrubs identifiers and contact patterns in any string value (A14)', function
     anonymise($person);
 
     expect(Activity::query()->findOrFail($activity->getKey())->properties?->toArray())->toMatchArray([
-        'note' => 'Called '.TOMBSTONE.' on '.TOMBSTONE.', cc '.TOMBSTONE,
-        'list' => [TOMBSTONE, 42, null, true],
+        'note' => 'Called Ada Lovelace on '.TOMBSTONE.', cc '.TOMBSTONE,
+        'list' => ['ada.l', 42, null, true],
     ]);
 });
 
@@ -273,18 +273,18 @@ it('marks a matching row without personal data as anonymised once', function ():
 it('scrubs a row already anonymised for someone else', function (): void {
     $person = personToErase();
     $otherPerson = AuthenticatableRecord::query()->create(['name' => 'Grace Hopper']);
-    $activity = logAbout($otherPerson, $person, 'Grace Hopper reset the password of Ada Lovelace');
-    app(AuditAnonymiserContract::class)->anonymise(new ErasureSubjectData([MorphReferenceData::of($otherPerson)], 'erased-user-grace', ['Grace Hopper']));
+    $activity = logAbout($otherPerson, $person, '2001:DB8::7 reset the password of 192.0.2.7');
+    app(AuditAnonymiserContract::class)->anonymise(new ErasureSubjectData([MorphReferenceData::of($otherPerson)], 'erased-user-grace', ['2001:db8::7']));
 
     expect(anonymise($person))->toBe(1)
         ->and(Activity::query()->findOrFail($activity->getKey())->description)->toBe('erased-user-grace reset the password of '.TOMBSTONE);
 });
 
-it('replaces the longest identifier first', function (): void {
+it('replaces complete UUID and email tokens together', function (): void {
     $person = personToErase();
-    $activity = logAbout($person, null, 'Ada Lovelace and Ada');
+    $activity = logAbout($person, null, '801254e4-d031-45fd-b7ad-f53caf353fc2 and ada@example.com');
 
-    app(AuditAnonymiserContract::class)->anonymise(new ErasureSubjectData([MorphReferenceData::of($person)], TOMBSTONE, ['Ada', 'Ada Lovelace']));
+    app(AuditAnonymiserContract::class)->anonymise(new ErasureSubjectData([MorphReferenceData::of($person)], TOMBSTONE, ['ada@example.com'], ['801254e4-d031-45fd-b7ad-f53caf353fc2']));
 
     expect(Activity::query()->findOrFail($activity->getKey())->description)->toBe(TOMBSTONE.' and '.TOMBSTONE);
 });
@@ -396,30 +396,36 @@ it('scrubs personal keys in any spelling (review AU-j)', function (): void {
     ]);
 });
 
-it('replaces an identifier only as a whole word (review)', function (): void {
+it('scrubs recorded IP addresses as whole tokens and preserves punctuation', function (): void {
     $person = personToErase();
-    $activity = logAbout($person, null, 'Al and Al Bundy: Called Alessandro about the Alarm (Al)', [
-        'note' => 'Called Alessandro about Alarm; Al said so',
-        'display_name_label' => 'Al B',
-    ]);
+    $activity = logAbout($person, null,
+        'Peers 192.0.2.7. [2001:DB8::7]:443; other peers 192.0.2.70, 192.0.2.7.8, 1.192.0.2.7 and 2001:db8::7:8',
+    );
 
-    app(AuditAnonymiserContract::class)->anonymise(new ErasureSubjectData([MorphReferenceData::of($person)], TOMBSTONE, ['Al Bundy', 'Al']));
-
-    $anonymised = Activity::query()->findOrFail($activity->getKey());
-
-    expect($anonymised->description)->toBe(TOMBSTONE.' and '.TOMBSTONE.': Called Alessandro about the Alarm ('.TOMBSTONE.')')
-        ->and($anonymised->getProperty('note'))->toBe('Called Alessandro about Alarm; '.TOMBSTONE.' said so')
-        ->and($anonymised->getProperty('display_name_label'))->toBe(TOMBSTONE.' B');
-});
-
-it('replaces identifiers that start or end with a non-letter at their own edges', function (): void {
-    $person = personToErase();
-    $activity = logAbout($person, null, 'mail ada@example.com, handle @ada.l!, ada.lovelace stays');
-
-    app(AuditAnonymiserContract::class)->anonymise(new ErasureSubjectData([MorphReferenceData::of($person)], TOMBSTONE, ['@ada.l', 'ADA@example.com']));
+    app(AuditAnonymiserContract::class)->anonymise(new ErasureSubjectData(
+        [MorphReferenceData::of($person)],
+        TOMBSTONE,
+        ['192.0.2.7', '2001:db8::7'],
+    ));
 
     expect(Activity::query()->findOrFail($activity->getKey())->description)
-        ->toBe('mail '.TOMBSTONE.', handle '.TOMBSTONE.'!, ada.lovelace stays');
+        ->toBe('Peers '.TOMBSTONE.'. ['.TOMBSTONE.']:443; other peers 192.0.2.70, 192.0.2.7.8, 1.192.0.2.7 and 2001:db8::7:8');
+});
+
+it('scrubs IPv4 beside colons and preserves larger IP literals', function (): void {
+    $person = personToErase();
+    $activity = logAbout($person, null, implode('; ', [
+        'from 192.0.2.7: failed',
+        'port 192.0.2.7:80',
+        'ip:192.0.2.7',
+        'mapped ::FFFF:192.0.2.7',
+        'network 192.0.2.7/24',
+    ]));
+
+    anonymise($person);
+
+    expect(Activity::query()->findOrFail($activity->getKey())->description)
+        ->toBe('from '.TOMBSTONE.': failed; port '.TOMBSTONE.':80; ip:'.TOMBSTONE.'; mapped ::FFFF:192.0.2.7; network 192.0.2.7/24');
 });
 
 it('scrubs ip_address by default (review)', function (): void {

@@ -32,3 +32,11 @@ opened another.
    `é.ada@…` is scrubbed when that exact address is an identifier).
 
 **Tests.** `tests/Feature/CauserOnlyErasureTest.php`.
+
+## Amendment on 2026-12-26
+
+The caller supplies verified email addresses and recorded IP literals in
+`identifiers`. The eraser uses those values and the person's public UUIDs
+for whole-token matches within structurally linked rows. Any other non-empty
+string in `identifiers` is ignored. Product fields that hold a person's name
+or username are scrubbed through their personal keys.

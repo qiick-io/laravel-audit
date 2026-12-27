@@ -122,16 +122,16 @@ it('lets erasure scrub a user’s setting values, because the row is about them'
         'scopeId' => (string) $user->getKey(),
         'key' => 'signature',
         'oldValue' => null,
-        'newValue' => 'Regards, Ada Lovelace',
+        'newValue' => 'Reply to ada@example.test',
         'operation' => SettingChangeData::CREATED,
     ]));
 
-    app(AuditAnonymiserContract::class)->anonymise(new ErasureSubjectData([MorphReferenceData::of($user)], 'erased', ['Ada Lovelace']));
+    app(AuditAnonymiserContract::class)->anonymise(new ErasureSubjectData([MorphReferenceData::of($user)], 'erased', ['ada@example.test']));
 
     // Erasure also records itself in the chain, so read the settings row by its log.
     $settingsActivity = Activity::query()->where('log_name', SettingsChangeLogService::LOG_NAME)->sole();
 
-    expect(json_encode($settingsActivity->attribute_changes, JSON_THROW_ON_ERROR))->not->toContain('Ada');
+    expect(json_encode($settingsActivity->attribute_changes, JSON_THROW_ON_ERROR))->toContain('Reply to erased')->not->toContain('ada@example.test');
 });
 
 it('gives no subject when the guard returns a user that is not a model, or has no user provider', function (Closure $configureGuard): void {

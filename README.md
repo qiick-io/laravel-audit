@@ -152,7 +152,7 @@ or the cast is a date, a boolean or an integer: `two_factor_confirmed_at`
 records who turned two-factor on, and its value is a time. Short
 abbreviations (`pwd`, `pass`, `otp`, `pin`, `cvv`, `cvc`, `salt`, `iban`,
 `dsn`) are exact names only. A code or a card number is often a number, so
-the exact names `passcode`, `otp_code`, `totp_code`, `verification_code`,
+the exact names `passcode`, `otp_code`, `totp`, `totp_code`, `verification_code`,
 `security_code`, `backup_code(s)`, `mfa_code`, `2fa_code`, `login_code`,
 `sms_code`, `one_time_code`, `card_number`, `card_cvc`, `card_cvv` and `cvv2`
 are redacted whatever the value or the cast. `code` and `key` alone are never
@@ -314,7 +314,9 @@ history with `Activity::inLog('settings')` and `properties->setting->key`.
 
 The product orchestrator calls `AuditEraser` after account deletion on a full
 erasure, or after deactivating the principal on an organisation erasure. It
-passes the identifiers collected before the product removes the account data:
+collects the account's verified email addresses and the IP addresses the system
+recorded before removing the account data. Supply those values as
+`identifiers` and omit values the product does not have.
 
 ```php
 use Qiick\Audit\Erasure\AuditEraser;
@@ -324,7 +326,7 @@ $report = app(AuditEraser::class)->erase(
     userPublicId: $userPublicId,
     mode: AuditEraser::DELETE,
     publicIds: [$principalPublicId, $apiKeyPublicId],
-    identifiers: [$email, $username, $displayName],
+    identifiers: $verifiedEmailsAndRecordedIps,
     organisationId: $organisationId, // null for a full erasure
 );
 ```
@@ -401,7 +403,7 @@ use Qiick\Audit\Data\MorphReferenceData;
 $subject = new ErasureSubjectData(
     refs: [new MorphReferenceData((new User)->getMorphClass(), $userId), new MorphReferenceData(User::class, $userId)],
     tombstone: Audit::erasureTombstone(),
-    identifiers: [$email, $username, $displayName],
+    identifiers: $verifiedEmailsAndRecordedIps,
 );
 $batch = app(ActivityAnonymiser::class)->anonymiseBatch($subject, [$userPublicId, $principalPublicId, $apiKeyPublicId], $afterId, limit: 500);
 ```
@@ -426,14 +428,43 @@ to hide the entries it has not reached. Pass a row with all its columns.
 
 ### Recording an erasure of your own
 
-If your product removes personal data from entries itself, for example an email
-in an entry that is not linked to the person, record it. Otherwise `audit:verify`
-reports the entries as tampered with:
+If your product removes personal data from audit entries itself, select
+candidates by their stored link to the person and apply the organisation scope.
+Apply the package's audit attribution rules with
+`ActivityAnonymiser::concernsPerson()` on the locked row. Construct `$subject`
+with the verified emails and recorded IPs in `identifiers` and the person's
+UUIDs in `publicIds`. The product's `$scrubProperties` callback receives the
+locked row and its validated search keys. It respects the personal-key ownership
+rules and returns updated JSON or `null` when the properties need no change.
+Record each change so `audit:verify` can verify it.
 
 ```php
-DB::transaction(function () use ($ids, $publicIds): void {
-    DB::table('activity_log')->whereIn('id', $ids)->update(['properties' => $scrubbed]);
-    Audit::recordErasure($publicIds);
+use Qiick\Audit\Anonymisation\ActivityAnonymiser;
+use Qiick\Audit\Audit;
+use Qiick\Audit\Models\Activity;
+
+$activity = Activity::newConfiguredModel();
+$connection = $activity->getConnection();
+$connection->transaction(function () use ($connection, $activity, $candidateId, $organisationId, $subject, $publicIds, $scrubProperties): void {
+    $query = $connection->table($activity->getTable())->where('id', $candidateId);
+    if ($organisationId !== null) {
+        $query->where('organisation_id', $organisationId);
+    }
+
+    $row = $query->where('is_erasure_record', false)
+        ->where(function ($query): void {
+            $query->whereNull('retain_until')->orWhere('retain_until', '<=', now('UTC'));
+        })
+        ->lockForUpdate()->first();
+    if ($row === null || ! ActivityAnonymiser::concernsPerson($row, $subject, $publicIds)) {
+        return;
+    }
+
+    $properties = $scrubProperties($row, $subject->identifiers);
+    if ($properties !== null) {
+        $query->update(['properties' => $properties]);
+        Audit::recordErasure([$row->public_id]);
+    }
 });
 ```
 
@@ -463,14 +494,16 @@ Audit erasure is one step of the product's Art. 17 erasure.
   `auth.providers.users.model` for the user, and matches principal and key
   morphs by their supplied UUIDs. It honours `audit.columns` and confines a
   scoped run to the given `organisation_id`, excluding rows with no organisation.
+  A null organisation covers rows linked to the person across organisations.
 - In those rows: the personal keys at any depth of `properties`, and of
   `attribute_changes` unless the person only caused a row about another
   subject (that subject's attributes stay; decision
   `docs/decisions/2026-11-27-causer-only-erasure.md`), in any spelling (`ip`, `ip_address`, `user_agent`,
   `email`, `username`, `name`, `first_name`, `last_name`, plus
-  `audit.personal_keys`); every `identifiers` value as a whole word; every
-  email address and phone-like sequence (8–15 digits) in any string and in
-  `description`.
+  `audit.personal_keys`). The eraser matches the person's public UUIDs,
+  verified emails and recorded IP literals as whole tokens, ignoring case.
+  The existing email and phone-pattern rules also apply to descriptions and
+  fields attributable to the person.
 - Top-level `ip`, `ip_address` and `user_agent` describe the causer or the
   holder of the credential. Erasure preserves them on rows caused by
   somebody else. If there is no causer, erasure scrubs them on rows about the
@@ -485,8 +518,10 @@ Audit erasure is one step of the product's Art. 17 erasure.
 - **Free text without attribution.** A row solely linked to another person can
   still mention this person in `description` or a property.
 - **Free text the patterns do not recognise.** A postal address, a date of
-  birth, a nickname not in `identifiers`, or a phone number stored as a JSON
-  number survives unless its key is a personal key.
+  birth, a name, a username, or a phone number stored as a JSON number survives
+  unless its key is a personal key. Verified-email matching covers named URL
+  query values. An email in a URL path segment can remain when the field is
+  outside the generic email scrub.
 - **Unlisted property keys.** A personal value under a key that is not a
   personal key and is not email- or phone-shaped stays.
 - **Rows written after the run** (the anonymiser is one pass over the rows it
@@ -498,9 +533,10 @@ Audit erasure is one step of the product's Art. 17 erasure.
 
 1. Keep personal data out of `description`: put it in properties under keys
    the anonymiser knows, or add the product's keys to `audit.personal_keys`.
-2. Pass every principal and API key UUID and every free-text identifier the
-   person is known by. Use a shared tombstone that cannot expand when one
-   of its words is replaced with the full tombstone.
+2. Pass every principal and API key UUID. Supply verified email addresses and
+   recorded IP literals as `identifiers`. The package checks their format and
+   ignores other non-empty strings. Your product checks their provenance and
+   documents the limits of free-text erasure on its privacy page.
 3. Deactivate the account first, then anonymise, so no new row about the
    person is written during the erasure.
 4. Erase or anonymise the product's own tables, logs and backups.

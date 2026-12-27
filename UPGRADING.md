@@ -3,6 +3,71 @@
 This guide covers the pre-release sequence and the transition to the first
 release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
+## From 1.0.0-rc.12 to 1.0.0-rc.13
+
+The package has no new migration and no configuration change. What a product
+passes to an erasure changes, so check these points before you upgrade:
+
+- **Your erasure orchestrator** passes only verified email addresses and IP
+  addresses the system recorded: see
+  [Pass only verified identifiers](#pass-only-verified-identifiers).
+- **An adapter copied from the erasure reference, or written after it,** must
+  change too, because the upgrade does not reach your own code: see
+  [Updating a copied audit erasure adapter](#updating-a-copied-audit-erasure-adapter).
+- **More code names are redacted, also as numbers:** see
+  [More code names are redacted](#more-code-names-are-redacted).
+
+### Pass only verified identifiers
+
+The signature of `AuditEraser::erase()` is unchanged. In `identifiers`, pass:
+
+- the email addresses of the account that your product has verified, not an
+  address that is still waiting for confirmation;
+- the IP addresses your system recorded for the person, one plain IPv4 or IPv6
+  address per entry, without a port or a network prefix.
+
+Collect both before you delete the account data, and leave out what you do not
+have: an empty list is valid. The package checks only the format. Your product
+checks where the values come from.
+
+Remove names, usernames and phone numbers from the list. The package ignores any
+other non-empty string without an error, so an orchestrator that still passes
+them keeps running, but they are no longer replaced in free text. Names and
+usernames are erased where they stand under a personal key. If your product logs
+them under a key of its own, add that key to `audit.personal_keys`. State on your
+privacy page that a name written in free text can remain, and update tests that
+expect it to disappear from a description.
+
+If you bind your own `AuditAnonymiserContract`, follow the same rules: select
+rows by their stored links to the person, and match free text by whole tokens.
+
+### Updating a copied audit erasure adapter
+
+Update any product adapter copied from the previous erasure reference.
+Delete text-based row selectors and free-text replacements for names,
+usernames, phone numbers and other values outside the supported identifiers.
+Select rows by their stored links to the person within the requested
+organisation scope. A null organisation covers the person's linked rows
+across organisations.
+
+Pass only verified email addresses and recorded IP literals in `identifiers`.
+Pass the person's public UUIDs through the existing public ID arguments.
+For `ErasureSubjectData` passed directly to `anonymise()`, move public UUIDs
+from `identifiers` to its optional `publicIds` argument: a UUID in `identifiers`
+is ignored, and a value in `publicIds` that is not a UUID throws an
+`InvalidArgumentException`. Keep structured name and username scrubbing in
+built-in personal fields and `audit.personal_keys`. The
+[current reference examples](./README.md#erasure-gdpr) show the updated
+integration.
+
+### More code names are redacted
+
+New audit entries redact `totp`, `two_factor_code`, `recovery_code` and
+`recovery_codes` as exact names, including numeric values and attributes cast
+as integers. A flag named exactly `totp` is also redacted. Name it `totp_enabled`
+to keep it readable. Boolean `two_factor_enabled` and numeric
+`recovery_codes_count` values stay readable. This applies to newly written entries.
+
 ## From 1.0.0-rc.11 to 1.0.0-rc.12
 
 The package has no new migration and no configuration change. Check these points

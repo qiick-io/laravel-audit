@@ -44,7 +44,7 @@ final class AuditEraser
      * dispatches SubjectErasedEvent after the outermost commit.
      *
      * @param  list<string>  $publicIds  Principal and API key public UUIDs.
-     * @param  list<string>  $identifiers  Values to scrub from free text.
+     * @param  list<string>  $identifiers  Verified email addresses and recorded IP literals.
      */
     public function erase(
         #[SensitiveParameter] string $userId,
@@ -62,7 +62,7 @@ final class AuditEraser
         $publicIds = array_map(self::uuid(...), [$userPublicId, ...$publicIds]);
         $organisationId = $organisationId === null ? null : self::uuid($organisationId);
         $tombstone = AuditConfigService::erasureTombstone(config());
-        $subject = new ErasureSubjectData($this->userRefs($userId), $tombstone, [...$identifiers, ...$publicIds]);
+        $subject = new ErasureSubjectData($this->userRefs($userId), $tombstone, $identifiers, $publicIds);
         $activityModel = Activity::newConfiguredModel();
         $connection = $activityModel->getConnection();
 

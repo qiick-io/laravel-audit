@@ -117,8 +117,11 @@ values that are not UUIDs (`InvalidArgumentException`).
 
 `ActivityAnonymiser::anonymiseBatch(ErasureSubjectData $subject, array $publicIds, int $afterId = 0, int $limit = 500): ErasureBatchData`
 erases at most `$limit` (1 to 1,000) entries in ascending id order and records
-their proof in the same transaction. The public ids are also scrubbed as
-identifiers. `lastId`, `anonymisedRows`, `heldUntil` and
+their proof in the same transaction. It selects linked rows and scrubs the
+supplied public UUIDs, verified email addresses and recorded IP literals as
+whole tokens. `ErasureSubjectData` takes verified emails and recorded IPs in
+`identifiers`. For direct `anonymise()` calls, its optional `publicIds` argument
+supplies the public UUIDs to scrub. `lastId`, `anonymisedRows`, `heldUntil` and
 `hasMoreRows` tell the product how to continue. It dispatches no event.
 
 `ActivityAnonymiser::concernsPerson(stdClass $row, ErasureSubjectData $subject, array $publicIds): bool`

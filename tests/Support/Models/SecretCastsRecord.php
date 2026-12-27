@@ -58,8 +58,12 @@ final class SecretCastsRecord extends Model
             'session_closed' => 'immutable_datetime',
             'pin' => 'integer',
             'verification_code' => 'integer',
+            'two_factor_code' => 'integer',
+            'recovery_code' => 'int',
+            'recovery_codes' => 'integer',
             'card_number' => 'int',
             'backup_codes_count' => 'integer',
+            'recovery_codes_count' => 'integer',
             'totp_enabled' => 'boolean',
         ];
     }

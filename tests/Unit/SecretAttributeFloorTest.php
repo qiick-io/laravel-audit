@@ -122,8 +122,9 @@ it('lists exactly the built-in names and parts', function (): void {
     expect(SecretAttributeFloorService::builtInAttributes())->toBe([
         'password', 'remember_token', 'two_factor_secret', 'two_factor_recovery_codes', 'key_hash',
         'previous_key_hash', 'secret', 'token_hash', 'private_key', 'pwd', 'pass', 'otp', 'pin', 'cvv',
-        'iban', 'signing_key', 'dsn', 'cvc', 'salt', 'passcode', 'otp_code', 'totp_code', 'verification_code',
-        'security_code', 'backup_code', 'backup_codes', 'mfa_code', '2fa_code', 'login_code', 'sms_code',
+        'iban', 'signing_key', 'dsn', 'cvc', 'salt', 'passcode', 'otp_code', 'totp', 'totp_code', 'verification_code',
+        'security_code', 'backup_code', 'backup_codes', 'two_factor_code', 'recovery_code', 'recovery_codes',
+        'mfa_code', '2fa_code', 'login_code', 'sms_code',
         'one_time_code', 'card_number', 'card_cvc', 'card_cvv', 'cvv2', 'decryption_key', 'webhook_signing_key',
     ])->and(SecretAttributeFloorService::builtInSecretParts())->toBe([
         'password', 'secret', 'token', 'privatekey', 'apikey', 'twofactor', 'recoverycode', 'remember',
@@ -140,7 +141,8 @@ it('redacts a code or a card number that is a number', function (string $key): v
     expect(secretFloor()->redactProperties([$key => 123456, 'nested' => [$key => 123456]]))
         ->toBe([$key => SecretAttributeFloorService::REDACTED, 'nested' => [$key => SecretAttributeFloorService::REDACTED]]);
 })->with([
-    'passcode', 'otp_code', 'totp_code', 'verification_code', 'verificationCode', 'security_code', 'backup_code', 'backup_codes',
+    'passcode', 'totp', 'TOTP', 'otp_code', 'totp_code', 'verification_code', 'verificationCode', 'security_code', 'backup_code', 'backup_codes',
+    'two_factor_code', 'recovery_code', 'recovery_codes', 'two_factor_secret', 'two_factor_recovery_codes',
     'mfa_code', '2fa_code', 'login_code', 'sms_code', 'one_time_code', 'card_number', 'Card-Number', 'card_cvc', 'card_cvv', 'cvv2', 'cvc',
 ]);
 
@@ -148,8 +150,13 @@ it('redacts a code or a card number the model casts as an integer, and keeps its
     expect(secretFloor()->isSecret(new SecretCastsRecord, $column))->toBe($isSecret);
 })->with([
     ['verification_code', true],
+    ['two_factor_code', true],
+    ['recovery_code', true],
+    ['recovery_codes', true],
     ['card_number', true],
     ['backup_codes_count', false],
+    ['recovery_codes_count', false],
+    ['two_factor_enabled', false],
     ['totp_enabled', false],
 ]);
 
@@ -177,9 +184,18 @@ it('keeps ordinary names that share a word with the new ones', function (string 
 ]);
 
 it('keeps the flags and moments of the new names', function (): void {
-    $metadata = ['totp_enabled' => true, 'backup_codes_generated_at' => '2026-12-26', 'backup_codes_count' => 8, 'sms_code_length' => 6, 'mfa_code_sent' => false];
+    $metadata = [
+        'totp_enabled' => true,
+        'backup_codes_generated_at' => '2026-12-26',
+        'backup_codes_count' => 8,
+        'sms_code_length' => 6,
+        'mfa_code_sent' => false,
+        'two_factor_enabled' => true,
+        'recovery_codes_count' => 4,
+    ];
 
-    expect(secretFloor()->redactProperties($metadata))->toBe($metadata);
+    expect(secretFloor()->redactProperties([...$metadata, 'totp' => true]))
+        ->toBe([...$metadata, 'totp' => SecretAttributeFloorService::REDACTED]);
 });
 
 it('matches the abbreviations and other names of the review', function (string $key): void {
