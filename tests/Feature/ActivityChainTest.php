@@ -868,6 +868,42 @@ it('retries the evidence migration when the schema exists and the backfill rolle
         ->and(verifyChains()['exit'])->toBe(0);
 });
 
+it('resumes the evidence migration after the backfill committed and the migration was not recorded', function (?string $organisationId): void {
+    foreach (range(1, 8) as $entry) {
+        chainRow($organisationId, minutesAgo: 20 - $entry);
+    }
+    sealChains();
+    $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
+    $migration->down();
+    $migration->up();
+    $evidence = DB::table('audit_chain_evidence')->orderBy('chain_partition')->orderBy('first_position')->get()->all();
+
+    $migration->up();
+
+    expect(DB::table('audit_chain_evidence')->orderBy('chain_partition')->orderBy('first_position')->get()->all())->toEqual($evidence)
+        ->and(verifyChains()['exit'])->toBe(0);
+})->with(['instance' => [null], 'organisation' => ['0193a3b0-7c1d-7000-8000-000000000001']]);
+
+it('resumes the evidence migration when a partition carries a recorded historical break', function (): void {
+    chainRow(null, minutesAgo: 20);
+    $second = chainRow(null);
+    sealChains();
+    $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
+    $migration->down();
+    DB::table('activity_log')->where('id', $second)->update(['event' => 'changed']);
+    $migration->up();
+
+    expect(fn () => $migration->up())->not->toThrow(RuntimeException::class);
+});
+
+it('refuses to resume the evidence migration when a checkpoint does not verify', function (): void {
+    chainRow(null);
+    sealChains();
+    DB::table('audit_chain_evidence')->update(['last_position' => 99]);
+
+    expect(fn () => ActivityChainService::initialiseEvidence())->toThrow(RuntimeException::class, 'does not verify against the activity rows');
+});
+
 it('refuses to initialise evidence on activity rows that already carry retention state', function (): void {
     chainRow(null);
     sealChains();

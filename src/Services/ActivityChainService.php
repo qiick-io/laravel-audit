@@ -141,7 +141,12 @@ final class ActivityChainService
             (clone $rows)->orderBy('id')->lockForUpdate()->first(['id']);
 
             if ((clone $rows)->whereNotNull('retention_digest')->exists() || self::evidence($connection, $table)->exists()) {
-                throw new RuntimeException('Audit chain evidence is already initialised.');
+                // A migration re-run after the backfill committed, e.g. when the migration-history insert failed.
+                if (self::hasVerifiedEvidence($connection, $table)) {
+                    return;
+                }
+
+                throw new RuntimeException('Audit chain evidence is already initialised but does not verify against the activity rows. Run audit:verify for findings.');
             }
 
             $positioned = $rows->whereNotNull('chain_position');
@@ -205,6 +210,33 @@ final class ActivityChainService
                 }
             }
         });
+    }
+
+    /** Every positioned partition has a checkpoint, and each checkpoint verifies against its chain. */
+    private static function hasVerifiedEvidence(Connection $connection, string $table): bool
+    {
+        $checkpoints = self::evidence($connection, $table)->where('first_position', self::CHECKPOINT_POSITION);
+
+        if (self::withoutCheckpoint($connection, $table)->exists() || ! (clone $checkpoints)->exists()) {
+            return false;
+        }
+
+        $hashes = ActivityHashService::fromConfig(app(ConfigRepository::class));
+        $blocked = self::blockedPartitions($connection, $table);
+
+        foreach ($checkpoints->lazyById(self::CHUNK_SIZE, 'chain_partition') as $checkpoint) {
+            $partition = self::text($checkpoint->chain_partition);
+            // A partition with a recorded historical break has no valid head until it is acknowledged.
+            $isVerified = isset($blocked[$partition])
+                ? self::hasAuthenticCheckpoint(self::evidence($connection, $table)->where('chain_partition', $partition), $checkpoint, $hashes)
+                : self::validatedCheckpoint($connection, $table, $partition, $hashes) !== null;
+
+            if (! $isVerified) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static function legacyRetentionDigest(stdClass $row, ActivityHashService $hashes): ?string
