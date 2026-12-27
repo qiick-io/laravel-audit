@@ -195,6 +195,23 @@ it('requires the chain evidence table before running audit maintenance', functio
         ->assertFailed();
 })->group('schema-validation');
 
+it('requires the retention digest and evidence payload columns on an adopted schema', function (string $tableName, string $column): void {
+    Schema::table($tableName, fn (Blueprint $table) => $table->dropColumn($column));
+
+    $this->artisan('audit:check --quick')
+        ->expectsOutputToContain('The audit_chain_evidence table is missing or incomplete.')
+        ->assertFailed();
+})->with([
+    ['activity_log', 'retention_digest'],
+    ['audit_chain_evidence', 'last_position'],
+    ['audit_chain_evidence', 'previous_hash'],
+    ['audit_chain_evidence', 'content_hash'],
+    ['audit_chain_evidence', 'created_at'],
+    ['audit_chain_evidence', 'kind'],
+    ['audit_chain_evidence', 'holds_digest'],
+    ['audit_chain_evidence', 'digest'],
+])->group('schema-validation');
+
 it('fails when a configured morph column does not exist', function (): void {
     config()->set('audit.columns.subject_id', 'subject_ref');
 
