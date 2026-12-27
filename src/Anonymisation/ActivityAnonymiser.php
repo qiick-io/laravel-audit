@@ -59,15 +59,24 @@ use UnexpectedValueException;
  */
 final class ActivityAnonymiser implements AuditAnonymiserContract
 {
+    /** Keep slash, equals and other separators in the surrounding audit text. */
+    private const string GENERIC_EMAIL_PATTERN = '/(?:(?<![\p{L}\p{N}._%+-])|\G[._%+-]\K)[\p{L}\p{N}._%+-]++@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.[\p{L}]{2,}(?![\p{L}\p{N}])/iu';
+
     /**
      * Mailboxes with Unicode local-parts and letter-aware edges (A14).
      * ASCII-only local parts would mask the suffix of `é.ada@…` and leave the
      * full IDN address unmatched after restore. A match starts where a run
-     * of local-part characters starts, or one separator after the previous address
-     * (`a@b.org-c@d.org` holds two), and never gives characters back, so a long value
+     * of local-part characters starts, or one separator after the previous address,
+     * and never gives local-part characters back, so a long value
      * of dotted words is read once instead of once per dot.
+     * The dot-atom characters follow ErasureSubjectData::MAILBOX_ATOM.
      */
-    private const string EMAIL_PATTERN = '/(?:(?<![\p{L}\p{N}._%+-])|\G[._%+-]\K)[\p{L}\p{N}._%+-]++@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.[\p{L}]{2,}(?![\p{L}\p{N}])/iu';
+    private const string MAILBOX_PATTERN = <<<'REGEX'
+    /(?:(?<![\p{L}\p{M}\p{N}_!#$%&\x27*+\/=?^\x60{|}~\-.])|\G[._%+-]\K)
+    (?:[\p{L}\p{M}\p{N}_!#$%&\x27*+\/=?^\x60{|}~\-.]++|"[^"\\]*+(?:\\.[^"\\]*+)*+")
+    @[\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)*\.[\p{L}]{2,}
+    (?:(?![\p{L}\p{M}\p{N}-]|\.[\p{L}\p{M}\p{N}])|(?=-[\p{L}\p{M}\p{N}_!#$%&\x27*+\/=?^\x60{|}~\-.]+@))/iux
+    REGEX;
 
     /**
      * One stored JSON string. Each loop keeps what it read, so a string of any
@@ -76,7 +85,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
      */
     private const string JSON_STRING_PATTERN = '"[^"\\\\]*+(?:\\\\.[^"\\\\]*+)*+"';
 
-    /** Placeholder host for masking mailboxes during username scrubbing. */
+    /** Placeholder for keeping each mailbox intact during other token matches. */
     private const string MAILBOX_MASK_PREFIX = "\x00MB";
 
     /**
@@ -176,7 +185,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         self::assertSafeTombstone($subject->tombstone);
         $publicIds = array_map(strtolower(...), $publicIds);
         // As AuditEraser does: the properties hold the same UUIDs.
-        $subject = new ErasureSubjectData($subject->refs, $subject->tombstone, [...$subject->identifiers, ...$publicIds]);
+        $subject = new ErasureSubjectData($subject->refs, $subject->tombstone, $subject->identifiers, [...$subject->publicIds, ...$publicIds]);
         $activityModel = Activity::newConfiguredModel();
         $connection = $activityModel->getConnection();
 
@@ -970,7 +979,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
 
     /**
      * Decode escapes, NFC-normalise, remove exact identifier tokens in one
-     * pass (mailboxes masked so usernames cannot carve into addresses), then
+     * pass (mailboxes matched as a whole), then
      * optional generic patterns once. Fail closed when a second pass would
      * still change the value.
      *
@@ -982,33 +991,36 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         string $tombstone,
         bool $shouldScrubPatterns = true,
     ): string {
+        $canonicalIdentifiers = [];
+        $literalIdentifiers = [];
+
+        foreach ($identifiers as $identifier) {
+            $decodedIdentifier = self::decodeEscapes($identifier);
+            $identifierText = ErasureSubjectData::decodedOrLiteral($decodedIdentifier, $identifier);
+
+            // Escape-like characters can be literal parts of a verified mailbox.
+            if ($identifierText !== $decodedIdentifier) {
+                $literalIdentifiers[] = self::nfc($identifierText);
+
+                continue;
+            }
+
+            $canonicalIdentifiers[] = self::nfc($identifierText);
+        }
+
+        $forms = ErasureSubjectData::identifierForms([...$canonicalIdentifiers, ...$literalIdentifiers]);
+
+        if ($literalIdentifiers !== []) {
+            $text = self::applyIdentifierForms(self::nfc($text), ErasureSubjectData::identifierForms($literalIdentifiers), $tombstone);
+        }
+
         $decoded = self::decodeEscapes($text);
 
         if ($decoded === null) {
             return $tombstone;
         }
 
-        $working = self::nfc($decoded);
-        $canonicalIdentifiers = [];
-
-        foreach ($identifiers as $identifier) {
-            $decodedIdentifier = self::decodeEscapes($identifier);
-
-            if ($decodedIdentifier === null) {
-                return $tombstone;
-            }
-
-            $canonical = self::nfc($decodedIdentifier);
-
-            // Empty tokens match at every offset and never advance the walker.
-            if ($canonical === '') {
-                return $tombstone;
-            }
-
-            $canonicalIdentifiers[] = $canonical;
-        }
-
-        $forms = ErasureSubjectData::identifierForms($canonicalIdentifiers);
+        $working = self::nfc(ErasureSubjectData::decodedOrLiteral($decoded, $text));
         $working = self::applyIdentifierForms($working, $forms, $tombstone);
 
         if ($shouldScrubPatterns) {
@@ -1029,7 +1041,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
     {
         // Callback (not preg_replace replacement): the tombstone may contain `$1`.
         $text = preg_replace_callback(
-            self::EMAIL_PATTERN,
+            self::GENERIC_EMAIL_PATTERN,
             static fn (): string => $tombstone,
             $text,
         ) ?? throw new RuntimeException('Email addresses could not be scrubbed.');
@@ -1055,7 +1067,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         /** @var array<int, string> $maskedMailboxes */
         $maskedMailboxes = [];
         $masked = preg_replace_callback(
-            self::EMAIL_PATTERN,
+            self::MAILBOX_PATTERN,
             function (array $match) use (&$maskedMailboxes): string {
                 $index = count($maskedMailboxes);
                 $maskedMailboxes[$index] = $match[0];
@@ -1070,7 +1082,7 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         }
 
         foreach ($forms as $form) {
-            $masked = self::replaceIdentifierTokens($masked, $form, $tombstone);
+            $masked = preg_replace_callback(ErasureSubjectData::tokenPattern($form), static fn (): string => $tombstone, $masked) ?? $masked;
         }
 
         $restored = preg_replace_callback(
@@ -1079,8 +1091,8 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
                 $mailbox = $maskedMailboxes[$match[1]] ?? $match[0];
 
                 foreach ($forms as $form) {
-                    if (str_contains($form, '@') && ErasureSubjectData::sameToken($mailbox, $form)) {
-                        return $tombstone;
+                    if (str_contains($form, '@')) {
+                        $mailbox = preg_replace_callback(ErasureSubjectData::tokenPattern($form), static fn (): string => $tombstone, $mailbox) ?? $mailbox;
                     }
                 }
 
@@ -1090,36 +1102,6 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
         );
 
         return is_string($restored) ? $restored : $tombstone;
-    }
-
-    private static function replaceIdentifierTokens(string $text, string $identifier, string $tombstone): string
-    {
-        $pattern = ErasureSubjectData::tokenPattern($identifier);
-        $offset = 0;
-        $out = '';
-
-        while (preg_match($pattern, $text, $matches, PREG_OFFSET_CAPTURE, $offset) === 1) {
-            $matchText = $matches[0][0];
-            $matchStart = $matches[0][1];
-            $matchEnd = $matchStart + strlen($matchText);
-
-            // Zero-width: fail closed so the walker cannot hang on one offset.
-            if ($matchText === '') {
-                return $tombstone;
-            }
-
-            $out .= substr($text, $offset, $matchStart - $offset);
-
-            if (! str_contains($identifier, '@')
-                && preg_match('/^[\p{L}\p{N}.]+/u', substr($text, $matchEnd), $tail) === 1) {
-                $matchEnd += strlen($tail[0]);
-            }
-
-            $out .= $tombstone;
-            $offset = $matchEnd;
-        }
-
-        return $out.substr($text, $offset);
     }
 
     /**

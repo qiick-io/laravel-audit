@@ -42,7 +42,7 @@ function insertSizedActivity(int $bytes, array $attributes = []): int
     return (int) DB::table('activity_log')->insertGetId([
         'public_id' => (string) Str::uuid7(),
         'log_name' => 'default',
-        'description' => 'Ada Lovelace imported a file',
+        'description' => 'ada@example.test imported a file',
         'causer_type' => AuthenticatableRecord::class,
         'causer_id' => '42',
         'properties' => json_encode(['email' => 'ada@example.com', 'text' => str_repeat('word ', intdiv($bytes, 5))], JSON_THROW_ON_ERROR),
@@ -58,7 +58,7 @@ function eraseMeasured(bool $isDryRun = false): array
     gc_collect_cycles();
     memory_reset_peak_usage();
     $memoryBefore = memory_get_usage();
-    $report = $eraser->erase('42', (string) Str::uuid7(), AuditEraser::ANONYMISE, identifiers: ['Ada Lovelace'], dryRun: $isDryRun);
+    $report = $eraser->erase('42', (string) Str::uuid7(), AuditEraser::ANONYMISE, identifiers: ['ada@example.test'], dryRun: $isDryRun);
 
     return [$report, memory_get_peak_usage() - $memoryBefore];
 }
@@ -89,7 +89,7 @@ it('erases a batch of oversized entries within a bounded peak memory', function 
     }
 
     $ids = DB::table('activity_log')->orderBy('id')->pluck('id')->all();
-    $subject = new ErasureSubjectData([new MorphReferenceData(AuthenticatableRecord::class, '42')], 'erased', ['Ada Lovelace']);
+    $subject = new ErasureSubjectData([new MorphReferenceData(AuthenticatableRecord::class, '42')], 'erased', ['ada@example.test']);
     $anonymiser = app(ActivityAnonymiser::class);
     gc_collect_cycles();
     memory_reset_peak_usage();
@@ -101,7 +101,7 @@ it('erases a batch of oversized entries within a bounded peak memory', function 
     expect($peak)->toBeLessThan(MAX_ERASURE_PEAK_BYTES)
         ->and($batch)->toMatchObject(['lastId' => $ids[OVERSIZED_ROWS - 1], 'anonymisedRows' => OVERSIZED_ROWS, 'hasMoreRows' => true])
         ->and(DB::table('activity_log')->where('is_erasure_record', true)->count())->toBe(1)
-        ->and(DB::table('activity_log')->where('description', 'Ada Lovelace imported a file')->pluck('id')->all())->toBe([end($ids)]);
+        ->and(DB::table('activity_log')->where('description', 'ada@example.test imported a file')->pluck('id')->all())->toBe([end($ids)]);
 });
 
 it('counts each large column of an entry towards the size of a page', function (string $column): void {
@@ -175,7 +175,7 @@ it('checks oversized held entries of a product anonymiser within a bounded peak 
     }
 
     expect(fn () => eraseMeasured())->toThrow(LogicException::class, 'under legal hold')
-        ->and(DB::table('activity_log')->where('description', 'Ada Lovelace imported a file')->count())->toBe(OVERSIZED_ROWS);
+        ->and(DB::table('activity_log')->where('description', 'ada@example.test imported a file')->count())->toBe(OVERSIZED_ROWS);
 })->with(['none', 'updated', 'deleted']);
 
 it('fills a page up to the byte limit and gives a larger row its own page', function (): void {
