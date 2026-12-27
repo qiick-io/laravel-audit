@@ -122,7 +122,7 @@ it('lists exactly the built-in names and parts', function (): void {
     expect(SecretAttributeFloorService::builtInAttributes())->toBe([
         'password', 'remember_token', 'two_factor_secret', 'two_factor_recovery_codes', 'key_hash',
         'previous_key_hash', 'secret', 'token_hash', 'private_key', 'pwd', 'pass', 'otp', 'pin', 'cvv',
-        'iban', 'signing_key', 'dsn', 'cvc', 'salt', 'passcode', 'otp_code', 'totp_code', 'verification_code',
+        'iban', 'signing_key', 'dsn', 'cvc', 'salt', 'passcode', 'otp_code', 'totp', 'totp_code', 'verification_code',
         'security_code', 'backup_code', 'backup_codes', 'mfa_code', '2fa_code', 'login_code', 'sms_code',
         'one_time_code', 'card_number', 'card_cvc', 'card_cvv', 'cvv2', 'decryption_key', 'webhook_signing_key',
     ])->and(SecretAttributeFloorService::builtInSecretParts())->toBe([
@@ -140,7 +140,7 @@ it('redacts a code or a card number that is a number', function (string $key): v
     expect(secretFloor()->redactProperties([$key => 123456, 'nested' => [$key => 123456]]))
         ->toBe([$key => SecretAttributeFloorService::REDACTED, 'nested' => [$key => SecretAttributeFloorService::REDACTED]]);
 })->with([
-    'passcode', 'otp_code', 'totp_code', 'verification_code', 'verificationCode', 'security_code', 'backup_code', 'backup_codes',
+    'passcode', 'totp', 'TOTP', 'otp_code', 'totp_code', 'verification_code', 'verificationCode', 'security_code', 'backup_code', 'backup_codes',
     'mfa_code', '2fa_code', 'login_code', 'sms_code', 'one_time_code', 'card_number', 'Card-Number', 'card_cvc', 'card_cvv', 'cvv2', 'cvc',
 ]);
 
