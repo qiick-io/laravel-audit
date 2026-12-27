@@ -41,12 +41,13 @@ additive migrations, with `subject_ref` / `causer_ref` named in
 | `chain_key` | string(64) | yes | null | (`chain_key`, `id`) | The chain of the row: its `organisation_id` at write time; null = the instance chain |
 | `chain_position` | unsigned bigint | yes | null | unique with `chain_partition` | Seal order within a chain, starting at 1 |
 | `chain_partition` | generated string(64) | generates a non-null value | — | unique with `chain_position` | `coalesce(chain_key, '')` makes instance chain positions unique too |
-| `previous_created_at` | dateTime | yes | null | — | Predecessor’s UTC creation time, recorded at sealing for retention gap checks |
+| `previous_created_at` | dateTime | yes | null | — | Predecessor’s UTC creation time, recorded at sealing |
 | `is_erasure_record` | boolean | no | false | index | Set only by the erasure recorder. Keeps the evidence out of the prune |
 | `personal_digest` | string(255) | yes | null | — | Tagged digest of the salted personal columns. Erasure records receive a digest on insert |
 | `personal_salt` | string(64) | yes | null | — | Random salt of `personal_digest`; written by `audit:seal`, deleted by erasure |
 | `batch_uuid` | uuid | yes | null | index | Reserved for batches (Spatie v5 dropped its own); null in 0.x |
 | `retain_until` | dateTime | yes | null | index | Legal hold (UTC): prune and erasure leave the row alone until then; null = no hold |
+| `retention_digest` | varchar(255) | yes | null | — | Signature over the row’s identity, retention inputs and hold date |
 | `anonymised_at` | dateTime | yes | null | index | Set by the anonymiser and by the expiry of the row's identifying context |
 | `created_at` | dateTime | no | — (written in UTC by the code) | index; (`log_name`, `created_at`), (`organisation_id`, `created_at`) | Retention and date filters scan it |
 | `updated_at` | dateTime | yes | null | — | |
@@ -137,8 +138,8 @@ other. `Qiick\Audit\Services\ActivityChainService` implements it.
   - Configure the morph column names before the first seal. Renaming a
     configured column changes the canonical field name and invalidates
     personal digests. Plan separately for a database upgrade that rewrites
-    stored JSON text. Erasure and legal holds may update `anonymised_at`,
-    `retain_until` and `updated_at` independently of the hashes.
+    stored JSON text. Erasure can update `anonymised_at` and `updated_at`.
+    Legal-hold changes update `retain_until` and its separate signature together.
 - **Erasure evidence.** The anonymiser deletes the personal salt and leaves
   the original digest in the link. A marked `audit` / `anonymised` proof row
   holds up to 1,000 `[public_id, tagged_digest]` pairs in
@@ -164,20 +165,30 @@ other. `Qiick\Audit\Services\ActivityChainService` implements it.
   run, including rows whose salts were released during an earlier erasure.
 - **Verification.** `audit:verify` walks seal positions and reports the first
   break in each chain. It detects inconsistent links, changed data and missing
-  salts without a recorded erasure. It counts a gap as consistent with
-  retention when the current row’s last missing predecessor is past the
-  shortest retention floor and no surviving row in the gap lost its hash.
+  salts without a recorded erasure. It checks every missing sealed position
+  against a retention receipt and checks the end against the seal checkpoint.
   Unsealed rows older than 65 minutes are warnings. See the [operator
   runbook](runbooks/audit-verification.md) for exit codes and monitoring.
+- **Continuity evidence.** The `audit_chain_evidence` table lives on the audit
+  connection. Its primary key is `(activity_table, chain_partition, first_position)`.
+  Sealing updates position zero with a signed checkpoint in the same transaction
+  as the latest link. The checkpoint also commits to the chain’s signed holds and
+  historical break records.
+  Retention writes signed receipts for contiguous runs of
+  sealed positions in the transaction that removes them. The migration inventories
+  historical gaps, which a trusted operator can acknowledge after checking
+  protected evidence. An authenticated acknowledgement of a damaged position
+  preserves the damaged row and permits verification and sealing to continue
+  across it. The evidence stores
+  positions, hashes and a UTC timestamp. Preserve it for as long as the chain
+  must remain verifiable.
 - **Limits.** With the signing keys kept outside a database writer’s reach,
-  the HMAC authenticates surviving sealed evidence and recorded erasure
-  proofs. An attacker with access to a current or retained key can produce
-  valid tags. An unanchored chain cannot establish that its newest rows,
-  its tail, or the whole chain still exist. A gap consistent with retention
-  remains a heuristic. After erasure, verification authenticates the surviving
-  link and post-scrub evidence through its erasure proof. Erasure destroys the
-  salt for the original personal data. Independent
-  checkpoints or an external evidence store can establish completeness.
+  the HMAC authenticates sealed rows, their legal-hold state, erasure proofs,
+  checkpoints and receipts.
+  Independent protected exports or checkpoints are needed to detect a rollback
+  or loss of the chain together with its database evidence. After erasure,
+  verification authenticates the surviving link and post-scrub evidence through
+  its erasure proof. Erasure destroys the salt for the original personal data.
 
 ### Principal columns
 
@@ -210,20 +221,15 @@ the search keys before they pass them to the package.
 
 ### Legal hold
 
-`retain_until` (UTC) holds a row: `audit:prune` and Spatie's clean action
-skip it until the hold has passed (a hold only lengthens retention, it never
-shortens a floor), and erasure counts it as kept and leaves it unchanged.
-The package never writes it and clears a value set at write time, so a row
-is never born held; the product's legal-hold process sets it on stored rows
-with the query builder and checks that every row was still there: a prune
-that won the race leaves the update short, and that hold did not happen.
+`Audit::placeLegalHold($publicIds, $until)` places or extends a hold on sealed
+rows. Pass authorised activity UUIDs and a future expiration. The package
+checks that the entire batch exists and is sealed while the rows are locked,
+then saves the hold date and its signature together. The prune and erasure
+leave held rows in place until the
+hold expires. The normal retention floors still apply.
 
 ```php
-$heldRows = Activity::query()->whereKey($ids)->update(['retain_until' => $until]);
-
-if ($heldRows !== count($ids)) {
-    // Some rows were already pruned: report it, do not record a full hold.
-}
+Audit::placeLegalHold($publicIds, $until);
 ```
 
 Record the hold itself in the audit log. `AuditEraser` holds a product

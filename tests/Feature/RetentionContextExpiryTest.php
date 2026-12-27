@@ -418,6 +418,24 @@ it('counts entries without clearable context and resumes after them at the next 
         ->and(storedContext($before))->toBe(['actor_kind' => 'user']);
 });
 
+it('clears a completed context cursor while deletion work remains', function (): void {
+    config()->set('audit.prune.max_rows_per_run', 3);
+    config()->set('audit.retention.logs.projects.keep_latest', 0);
+    contextRow('auth', 950, NESTED_CONTEXT);
+    contextRow('auth', 949, NESTED_CONTEXT);
+
+    foreach (range(1, 8) as $row) {
+        contextRow('projects', 500 - $row, null);
+    }
+
+    $cacheKey = 'qiick:audit:retention-next-pass:'.hash('sha256', serialize([DB::connection()->getDatabaseName(), 'activity_log', null])).':context';
+
+    expect(Audit::prune()->hasRemainingWork)->toBeTrue()
+        ->and(Cache::has($cacheKey))->toBeTrue()
+        ->and(Audit::prune()->hasRemainingWork)->toBeTrue()
+        ->and(Cache::has($cacheKey))->toBeFalse();
+});
+
 it('stops at the deadline between batches without clearable context', function (): void {
     config()->set('audit.prune.max_seconds_per_run', 1);
     config()->set('audit.prune.chunk_size', 2);

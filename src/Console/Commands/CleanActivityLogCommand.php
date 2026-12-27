@@ -47,6 +47,14 @@ class CleanActivityLogCommand extends SpatieCleanActivityLogCommand
             $this->warn('The retention run budget was reached. Eligible work may remain for the next run.');
         }
 
+        if ($result->failedChains !== []) {
+            foreach ($result->failedChains as $chain) {
+                $this->error("Skipped audit chain {$chain} because verification failed. Run audit:verify for findings.");
+            }
+
+            return self::FAILURE;
+        }
+
         $this->comment('All done!');
 
         return self::SUCCESS;

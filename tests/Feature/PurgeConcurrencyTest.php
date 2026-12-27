@@ -13,13 +13,11 @@ use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Cache\Store;
 use Illuminate\Database\Events\QueryExecuted;
-use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Qiick\Audit\Actions\CleanActivityLogAction;
 use Qiick\Audit\Data\RetentionPurgeResultData;
@@ -304,20 +302,19 @@ it('reads the ids to delete from the write connection, so a stale replica cannot
     // The replica still holds rows the writer has already deleted.
     foreach (['reader' => $readerPath, 'writer' => $writerPath] as $endpoint => $path) {
         config()->set("database.connections.split_{$endpoint}", ['driver' => 'sqlite', 'database' => $path, 'prefix' => '']);
-        Schema::connection("split_{$endpoint}")->create('activity_log', function (Blueprint $table): void {
-            $table->id();
-            $table->string('log_name')->nullable();
-            $table->dateTime('created_at');
-            $table->dateTime('retain_until')->nullable();
-            $table->boolean('is_erasure_record')->default(false);
+        DB::usingConnection("split_{$endpoint}", function (): void {
+            $migration = require __DIR__.'/../../database/migrations/2026_11_24_000000_create_activity_log_table.php';
+            $migration->up();
+            $evidenceMigration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
+            $evidenceMigration->up();
         });
     }
 
     foreach (range(1, 4) as $row) {
-        DB::connection('split_reader')->table('activity_log')->insert(['log_name' => 'default', 'created_at' => now('UTC')->subDays(400)]);
+        DB::connection('split_reader')->table('activity_log')->insert(['public_id' => (string) Str::uuid7(), 'log_name' => 'default', 'description' => 'Replica row', 'created_at' => now('UTC')->subDays(400)]);
     }
 
-    DB::connection('split_writer')->table('activity_log')->insert(['log_name' => 'default', 'created_at' => now('UTC')->subDays(400)]);
+    DB::connection('split_writer')->table('activity_log')->insert(['public_id' => (string) Str::uuid7(), 'log_name' => 'default', 'description' => 'Writer row', 'created_at' => now('UTC')->subDays(400)]);
 
     $selects = 0;
     Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$selects): void {

@@ -82,7 +82,7 @@ class Activity extends SpatieActivity
      */
     public function getHidden(): array
     {
-        return [...parent::getHidden(), 'id', 'chain_partition', 'subject_morph_uuid', 'causer_morph_uuid', 'api_key_id', 'api_key_created_by', 'is_erasure_record', 'personal_salt'];
+        return [...parent::getHidden(), 'id', 'chain_partition', 'subject_morph_uuid', 'causer_morph_uuid', 'api_key_id', 'api_key_created_by', 'is_erasure_record', 'personal_salt', 'retention_digest'];
     }
 
     /**
@@ -106,7 +106,7 @@ class Activity extends SpatieActivity
             $snapshot = "\0*\0".$property;
 
             if (is_array($serialized[$snapshot] ?? null)) {
-                unset($serialized[$snapshot]['personal_salt']);
+                $serialized[$snapshot] = array_diff_key($serialized[$snapshot], array_flip(['personal_salt', 'retention_digest']));
             }
         }
 
@@ -254,7 +254,7 @@ class Activity extends SpatieActivity
      */
     public static function reservedColumns(): array
     {
-        return ['trace_id', 'content_hash', 'previous_hash', 'chain_key', 'chain_position', 'previous_created_at', 'personal_digest', 'personal_salt', 'batch_uuid'];
+        return ['trace_id', 'content_hash', 'previous_hash', 'chain_key', 'chain_position', 'previous_created_at', 'personal_digest', 'personal_salt', 'retention_digest', 'batch_uuid'];
     }
 
     /**

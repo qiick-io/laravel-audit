@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Qiick\Audit;
 
 use Closure;
+use DateTimeInterface;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
@@ -15,6 +16,7 @@ use Qiick\Audit\Data\AuditReadinessData;
 use Qiick\Audit\Data\RetentionPolicyData;
 use Qiick\Audit\Data\RetentionPurgeResultData;
 use Qiick\Audit\Models\Activity;
+use Qiick\Audit\Services\ActivityChainService;
 use Qiick\Audit\Services\AuditConfigService;
 use Qiick\Audit\Services\AuditReadinessService;
 use Qiick\Audit\Services\RetentionPurgeService;
@@ -26,6 +28,28 @@ use Qiick\Audit\Services\RetentionPurgeService;
  */
 final class Audit
 {
+    /**
+     * Place or extend a legal hold on sealed activity rows in one transaction.
+     *
+     * @param  list<string>  $publicIds  Activity UUIDs the product authorised for the hold
+     */
+    public static function placeLegalHold(array $publicIds, DateTimeInterface $until): void
+    {
+        ActivityChainService::placeLegalHold($publicIds, $until);
+    }
+
+    /** Acknowledge one inventoried gap after a trusted operator checks the archive. */
+    public static function acknowledgeHistoricalGap(?string $organisationId, int $firstPosition): void
+    {
+        ActivityChainService::acknowledgeHistoricalGap($organisationId, $firstPosition);
+    }
+
+    /** Acknowledge a migration-recorded break after a trusted operator preserves and reviews the evidence. */
+    public static function acknowledgeHistoricalBreak(?string $organisationId, int $position): void
+    {
+        ActivityChainService::acknowledgeHistoricalBreak($organisationId, $position);
+    }
+
     /** Read the effective retention settings without querying the activity table. */
     public static function retentionPolicy(?string $logName = null): RetentionPolicyData
     {

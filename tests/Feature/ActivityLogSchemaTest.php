@@ -59,6 +59,7 @@ it('has exactly the package columns', function (): void {
         'personal_salt',
         'batch_uuid',
         'retain_until',
+        'retention_digest',
         'anonymised_at',
         'created_at',
         'updated_at',

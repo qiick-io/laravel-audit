@@ -35,9 +35,9 @@ use stdClass;
 use Throwable;
 
 /**
- * Both command paths prune through the same indexed, bounded queries. Sealed
- * predecessors can only disappear past the floors that audit:verify uses to
- * recognise retention gaps. Erasure records are permanent proof.
+ * Both command paths prune through the same indexed, bounded queries. Deleting
+ * a sealed row records its position for chain verification. Erasure records
+ * are permanent proof.
  *
  * @internal
  *
@@ -356,12 +356,14 @@ final readonly class RetentionPurgeService
         $passes = [];
         $totals = ['general' => 0, 'security' => 0, 'context' => 0, 'skipped' => 0];
         $unmetCaps = [];
+        $failedPartitions = [];
 
         try {
-            $hasRemainingWork = $limits->run(function () use ($rows, $dateFormat, $minimumAgeInDays, $onlyLogName, $isDryRun, $position, $limits, &$contextCursor, &$passes, &$totals, &$unmetCaps): bool {
+            $hasRemainingWork = $limits->run(function () use ($connection, $table, $rows, $dateFormat, $minimumAgeInDays, $onlyLogName, $isDryRun, $position, $limits, &$contextCursor, &$passes, &$totals, &$unmetCaps, &$failedPartitions): bool {
+                $failedPartitions = ActivityChainService::blockedPartitions($connection, $table);
                 $passes = $this->retentionPasses($rows, $dateFormat, $minimumAgeInDays, $onlyLogName);
 
-                return $this->runPasses($passes, $rows, $limits, $isDryRun, $position, $contextCursor, $totals, $unmetCaps);
+                return $this->runPasses($passes, $rows, $table, $limits, $isDryRun, $position, $contextCursor, $totals, $unmetCaps, $failedPartitions);
             });
         } catch (RetentionDeadlineException) {
             // No statement was interrupted, so the counts are exact.
@@ -388,7 +390,9 @@ final readonly class RetentionPurgeService
             }
         }
 
-        return new RetentionPurgeResultData($totals['general'], $totals['security'], $hasRemainingWork, array_values($unmetCaps), $totals['context']);
+        $failedChains = array_map(fn (string $partition): string => $partition === '' ? 'instance' : $partition, array_keys($failedPartitions));
+
+        return new RetentionPurgeResultData($totals['general'], $totals['security'], $hasRemainingWork, array_values($unmetCaps), $totals['context'], $failedChains);
     }
 
     /**
@@ -399,8 +403,9 @@ final readonly class RetentionPurgeService
      * @param  ContextCursor|null  $contextCursor
      * @param  RunTotals  $totals
      * @param  array<int, RetentionCapExceededEvent>  $unmetCaps
+     * @param  array<string, true>  $failedPartitions
      */
-    private function runPasses(array $passes, Builder $rows, RetentionStatementLimitService $limits, bool $isDryRun, int $position, ?object &$contextCursor, array &$totals, array &$unmetCaps): bool
+    private function runPasses(array $passes, Builder $rows, string $table, RetentionStatementLimitService $limits, bool $isDryRun, int $position, ?object &$contextCursor, array &$totals, array &$unmetCaps, array &$failedPartitions): bool
     {
         $queue = array_keys($passes);
         $earlierPasses = array_splice($queue, 0, $position % max(1, count($passes)));
@@ -416,7 +421,8 @@ final readonly class RetentionPurgeService
             $available = $this->maxRowsPerRun - array_sum($totals);
             $share = intdiv($available, $remainingPasses) + ($available % $remainingPasses === 0 ? 0 : 1);
 
-            $eligible = $this->withoutPreviewedRows($pass['eligible'], $rows, $previewedScopes);
+            $eligible = ActivityChainService::withoutHistoricalRows(clone $this->withoutPreviewedRows($pass['eligible'], $rows, $previewedScopes), $table)
+                ->whereNotIn('chain_partition', array_keys($failedPartitions));
 
             $readExcess = null;
             $capBudget = null;
@@ -434,7 +440,7 @@ final readonly class RetentionPurgeService
             $outcome = match (true) {
                 $deferTableCap => ['hasRemainingWork' => true],
                 $pass['maxRows'] === null && $pass['isContext'] => ['hasRemainingWork' => $this->clearExpiredContext($pass['eligible'], $limits, $totals, $isDryRun, $share, $contextCursor, $previewedProofs)],
-                default => $this->pruneCandidates($eligible, $limits, $totals, $isDryRun, $share, $capBudget, $readExcess),
+                default => $this->pruneCandidates($eligible, $limits, $totals, $isDryRun, $share, $capBudget, $readExcess, $failedPartitions),
             };
             $pending[$index] = $outcome['hasRemainingWork'];
 
@@ -447,7 +453,8 @@ final readonly class RetentionPurgeService
 
             if ($isDryRun && isset($outcome['last'])) {
                 // Earlier preview scopes already account for any overlap in this prefix.
-                $previewed = clone $pass['eligible'];
+                $previewed = ActivityChainService::withoutHistoricalRows(clone $pass['eligible'], $table)
+                    ->whereNotIn('chain_partition', array_keys($failedPartitions));
                 $this->through($previewed, $outcome['last']);
                 $previewedScopes[] = $previewed;
             }
@@ -727,14 +734,15 @@ final readonly class RetentionPurgeService
      *
      * @param  RunTotals  $totals
      * @param  (Closure(): int)|null  $refreshCap
+     * @param  array<string, true>  $failedPartitions
      * @return array{hasRemainingWork: bool, last?: Candidate|null}
      */
-    private function pruneCandidates(Builder $eligible, RetentionStatementLimitService $limits, array &$totals, bool $isDryRun, int $share, ?int $capBudget, ?Closure $refreshCap): array
+    private function pruneCandidates(Builder $eligible, RetentionStatementLimitService $limits, array &$totals, bool $isDryRun, int $share, ?int $capBudget, ?Closure $refreshCap, array &$failedPartitions): array
     {
         $last = null;
 
         while ($capBudget !== 0) {
-            $query = clone $eligible;
+            $query = (clone $eligible)->whereNotIn('chain_partition', array_keys($failedPartitions));
 
             if ($last !== null) {
                 $this->after($query, $last);
@@ -763,7 +771,7 @@ final readonly class RetentionPurgeService
             $deletedInBatch = 0;
 
             foreach ($ids as $kind => $group) {
-                $removed = $isDryRun ? count($group) : (clone $eligible)->whereIn('id', $group)->delete();
+                $removed = $isDryRun ? count($group) : ActivityChainService::prune((clone $eligible)->whereIn('id', $group), $this, $failedPartitions);
                 $totals[$kind] += $removed;
                 $deletedInBatch += $removed;
             }

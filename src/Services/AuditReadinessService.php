@@ -90,6 +90,7 @@ final class AuditReadinessService
             'content_hash' => 255, 'previous_hash' => 255, 'personal_digest' => 255, 'chain_key' => 64, 'personal_salt' => 64,
             'subject_morph_uuid' => 36, 'causer_morph_uuid' => 36, 'api_key_id' => 36, 'api_key_created_by' => 36,
             'chain_partition' => 64,
+            'retention_digest' => 255,
         ];
         // Every column the package writes, reads, prunes, erases or chains by (docs/reference-schema.md).
         $requiredColumns = [
@@ -108,6 +109,15 @@ final class AuditReadinessService
                 [AuditReadinessProblemEnum::MissingColumns, "The {$table} table is missing or lacks the columns ".implode(', ', $requiredColumns).'.'],
                 [AuditReadinessProblemEnum::SchemaFixHint, self::BETA_SCHEMA_FIX],
             ]);
+        }
+
+        $evidenceTable = ActivityChainService::EVIDENCE_TABLE;
+        $evidenceIdentity = ['activity_table', 'chain_partition', 'first_position'];
+
+        if (! $schema->hasColumn($table, 'retention_digest')
+            || ! $schema->hasColumns($evidenceTable, [...$evidenceIdentity, 'last_position', 'previous_hash', 'content_hash', 'created_at', 'kind', 'holds_digest', 'digest'])
+            || ! $schema->hasIndex($evidenceTable, $evidenceIdentity, 'primary')) {
+            return self::result([[AuditReadinessProblemEnum::MissingColumns, "The {$evidenceTable} table is missing or incomplete. Run the package migrations. See UPGRADING.md#audit-maintenance."]]);
         }
 
         $columns = $schema->getColumns($table);
