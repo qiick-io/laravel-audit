@@ -602,7 +602,7 @@ final class ActivityChainService
                         $report['breaks'][$chainName] ??= 'seal position '.self::text($finding->first_position).': the historical break record does not verify';
                     }
 
-                    $historicalRows[(int) self::text($finding->first_position)] = true;
+                    $historicalRows[] = (int) self::text($finding->first_position);
                 }
 
                 $historicalBreak = null;
@@ -615,7 +615,7 @@ final class ActivityChainService
                     break;
                 }
 
-                $isHistorical = isset($historicalRows[(int) self::text($row->chain_position)]);
+                $isHistorical = in_array((int) self::text($row->chain_position), $historicalRows, true);
                 $break = self::rowBreak($row, $previous, $chainEvidence, $erasedRowDigests, $hashes, $report['gaps'], $allowsHistoricalFindings, $isHistorical);
 
                 if ($break !== null) {
@@ -671,7 +671,7 @@ final class ActivityChainService
     /**
      * @param  array<string, array{digest: string, organisation_id: ?string}>  $erasedRowDigests
      */
-    private static function rowBreak(stdClass $row, ?stdClass $previous, Builder $evidence, array $erasedRowDigests, ActivityHashService $hashes, int &$gaps, bool $allowsHistoricalFindings = false, bool $isHistorical = false): ?string
+    private static function rowBreak(stdClass $row, ?stdClass $previous, Builder $evidence, array $erasedRowDigests, ActivityHashService $hashes, int &$gaps, bool $allowsHistoricalFindings, bool $isHistorical): ?string
     {
         $expectedPosition = (int) self::text($previous?->chain_position) + 1;
         $position = (int) self::text($row->chain_position);
