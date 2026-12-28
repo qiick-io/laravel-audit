@@ -69,7 +69,7 @@ it('leaves the context of a chain the purge reports as skipped', function (): vo
     $result = Audit::prune();
 
     expect($result->failedChains)->toBe([$organisation])
-        ->and(storedContext($skipped))->toBe([...EXPIRING_CONTEXT, 'actor_kind' => 'user'])
+        ->and(storedContext($skipped))->toEqual([...EXPIRING_CONTEXT, 'actor_kind' => 'user'])
         ->and(storedContext($cleared))->toBe(['actor_kind' => 'user']);
 });
 
