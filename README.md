@@ -606,6 +606,10 @@ any projected cap excess. Live runs dispatch
 `Qiick\Audit\Events\RetentionCapExceededEvent` for each unmet cap.
 
 The verifier uses the configured general floor to assess historical gaps.
+A gap the evidence migration inventoried counts as an ordinary retention gap
+when its signed predecessor date is older than that floor. Any other
+historical gap is reported by its seal positions until a trusted operator
+acknowledges it, and the retention job skips that chain until then.
 Raising that floor can cause a prior purge gap to be reported as a chain
 break until the gap reaches the new floor. Set per-log age limits when
 you only need to lengthen expiry.

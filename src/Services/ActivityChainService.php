@@ -579,6 +579,7 @@ final class ActivityChainService
         $table = $activityModel->getTable();
         $now = Carbon::now('UTC');
         $hashes = ActivityHashService::fromConfig($config);
+        $retentionFloor = self::retentionFloor($config, $now);
         $report = ['verified' => 0, 'gaps' => 0, 'breaks' => [], 'warnings' => []];
         $erasedRowDigests = $this->erasedRowDigests($connection, $table, $hashes, $report['breaks']);
 
@@ -616,7 +617,7 @@ final class ActivityChainService
                 }
 
                 $isHistorical = in_array((int) self::text($row->chain_position), $historicalRows, true);
-                $break = self::rowBreak($row, $previous, $chainEvidence, $erasedRowDigests, $hashes, $report['gaps'], $allowsHistoricalFindings, $isHistorical);
+                $break = self::rowBreak($row, $previous, $chainEvidence, $erasedRowDigests, $hashes, $report['gaps'], $allowsHistoricalFindings, $isHistorical, $retentionFloor);
 
                 if ($break !== null) {
                     $report['breaks'][$chainName] ??= 'row '.self::text($row->public_id).': '.$break;
@@ -671,13 +672,19 @@ final class ActivityChainService
     /**
      * @param  array<string, array{digest: string, organisation_id: ?string}>  $erasedRowDigests
      */
-    private static function rowBreak(stdClass $row, ?stdClass $previous, Builder $evidence, array $erasedRowDigests, ActivityHashService $hashes, int &$gaps, bool $allowsHistoricalFindings, bool $isHistorical): ?string
+    private static function rowBreak(stdClass $row, ?stdClass $previous, Builder $evidence, array $erasedRowDigests, ActivityHashService $hashes, int &$gaps, bool $allowsHistoricalFindings, bool $isHistorical, Carbon $retentionFloor): ?string
     {
         $expectedPosition = (int) self::text($previous?->chain_position) + 1;
         $position = (int) self::text($row->chain_position);
 
         if ($row->previous_hash !== $previous?->content_hash || $position !== $expectedPosition) {
-            if ($position <= $expectedPosition || ! self::prunedThrough($evidence, $previous, $position - 1, $row->previous_hash, $hashes, $allowsHistoricalFindings)) {
+            if ($position <= $expectedPosition || ! self::prunedThrough($evidence, $previous, $position - 1, $row->previous_hash, $hashes, $allowsHistoricalFindings, $retentionFloor)) {
+                $gap = (clone $evidence)->where('kind', self::HISTORICAL_GAP)->where('first_position', $expectedPosition)->first();
+
+                if ($gap !== null) {
+                    return sprintf('historical gap at seal positions %s-%s is not acknowledged', self::text($gap->first_position), self::text($gap->last_position));
+                }
+
                 return $previous === null ? 'the start of the chain is missing' : 'previous_hash does not link to row '.self::text($previous->public_id);
             }
 
@@ -876,13 +883,47 @@ final class ActivityChainService
         return $connection->table(self::EVIDENCE_TABLE)->useWritePdo()->where('activity_table', $table);
     }
 
-    /** @return array<string, true> */
-    public static function blockedPartitions(ConnectionInterface $connection, string $table): array
+    /**
+     * Partitions the retention job leaves alone: a recorded historical break, or a
+     * historical gap that awaits acknowledgement because a purge cannot explain it.
+     *
+     * @return array<string, true>
+     */
+    public static function blockedPartitions(ConnectionInterface $connection, string $table, Carbon $retentionFloor): array
     {
         $partitions = self::evidence($connection, $table)->where('kind', self::HISTORICAL_BREAK)
             ->distinct()->pluck('chain_partition')->map(self::text(...))->all();
 
+        $hashes = ActivityHashService::fromConfig(app(ConfigRepository::class));
+
+        foreach (self::evidence($connection, $table)->where('kind', self::HISTORICAL_GAP)->orderBy('chain_partition')->orderBy('first_position')->get() as $gap) {
+            if (! self::isRetentionGap($gap, $retentionFloor, $hashes)) {
+                $partitions[] = self::text($gap->chain_partition);
+            }
+        }
+
         return array_fill_keys($partitions, true);
+    }
+
+    /**
+     * A gap the evidence migration inventoried, whose signed predecessor date is
+     * older than the general retention floor, is what a purge before the evidence
+     * table left behind. Verification treats it as an ordinary retention gap.
+     */
+    private static function isRetentionGap(stdClass $receipt, Carbon $retentionFloor, ActivityHashService $hashes): bool
+    {
+        try {
+            return $receipt->kind === self::HISTORICAL_GAP
+                && self::utc($receipt->created_at)->isBefore($retentionFloor)
+                && $hashes->verifies(self::text($receipt->digest), self::evidencePayload($receipt));
+        } catch (InvalidFormatException) {
+            return false;
+        }
+    }
+
+    private static function retentionFloor(ConfigRepository $config, Carbon $now): Carbon
+    {
+        return $now->copy()->subDays(RetentionPurgeService::fromConfig($config)->retentionDays);
     }
 
     /** Preserve damaged rows, including after their signed acknowledgement. */
@@ -995,7 +1036,7 @@ final class ActivityChainService
     }
 
     /** Match every position and both ends of a pruned interval to the chain being verified. */
-    private static function prunedThrough(Builder $evidence, ?stdClass $previous, int $endPosition, mixed $endHash, ActivityHashService $hashes, bool $allowsHistoricalGaps = false): bool
+    private static function prunedThrough(Builder $evidence, ?stdClass $previous, int $endPosition, mixed $endHash, ActivityHashService $hashes, bool $allowsHistoricalGaps = false, ?Carbon $retentionFloor = null): bool
     {
         $position = (int) self::text($previous?->chain_position);
         $contentHash = $previous?->content_hash;
@@ -1010,7 +1051,8 @@ final class ActivityChainService
 
                 if ((int) self::text($receipt->first_position) !== $position + 1
                     || (! $followsAcknowledgedBreak && ! $isAcknowledgedBreak && $receipt->previous_hash !== $contentHash)
-                    || ! in_array($receipt->kind, $allowsHistoricalGaps ? [null, self::HISTORICAL_GAP, self::ACKNOWLEDGED_GAP, self::ACKNOWLEDGED_BREAK] : [null, self::ACKNOWLEDGED_GAP, self::ACKNOWLEDGED_BREAK], true)
+                    || ! (in_array($receipt->kind, $allowsHistoricalGaps ? [null, self::HISTORICAL_GAP, self::ACKNOWLEDGED_GAP, self::ACKNOWLEDGED_BREAK] : [null, self::ACKNOWLEDGED_GAP, self::ACKNOWLEDGED_BREAK], true)
+                        || ($retentionFloor !== null && self::isRetentionGap($receipt, $retentionFloor, $hashes)))
                     || ! $hashes->verifies(self::text($receipt->digest), self::evidencePayload($receipt))) {
                     return false;
                 }

@@ -360,7 +360,7 @@ final readonly class RetentionPurgeService
 
         try {
             $hasRemainingWork = $limits->run(function () use ($connection, $table, $rows, $dateFormat, $minimumAgeInDays, $onlyLogName, $isDryRun, $position, $limits, &$contextCursor, &$passes, &$totals, &$unmetCaps, &$failedPartitions): bool {
-                $failedPartitions = ActivityChainService::blockedPartitions($connection, $table);
+                $failedPartitions = ActivityChainService::blockedPartitions($connection, $table, Carbon::now('UTC')->subDays($this->retentionDays));
                 $passes = $this->retentionPasses($rows, $dateFormat, $minimumAgeInDays, $onlyLogName);
 
                 return $this->runPasses($passes, $rows, $table, $limits, $isDryRun, $position, $contextCursor, $totals, $unmetCaps, $failedPartitions);
