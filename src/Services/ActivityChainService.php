@@ -20,6 +20,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
+use Qiick\Audit\Data\MorphReferenceData;
 use Qiick\Audit\Models\Activity;
 use RuntimeException;
 use stdClass;
@@ -337,7 +338,9 @@ final class ActivityChainService
             throw new InvalidArgumentException('Acknowledging historical gaps requires distinct positive first seal positions.');
         }
 
-        if (trim($reason) === '' || blank($reviewer->getKey())) {
+        $reviewerReference = MorphReferenceData::of($reviewer);
+
+        if (trim($reason) === '' || ! $reviewer->exists || ! $reviewer->newQueryWithoutScopes()->whereKey($reviewerReference->id)->exists()) {
             throw new InvalidArgumentException('Acknowledging historical gaps requires a reason and a stored reviewer.');
         }
 
@@ -350,7 +353,7 @@ final class ActivityChainService
         $hashes = ActivityHashService::fromConfig(app(ConfigRepository::class));
         $partition = strtolower($organisationId ?? '');
 
-        $connection->transaction(function () use ($activity, $connection, $partition, $positions, $hashes, $reason, $reviewer): void {
+        $connection->transaction(function () use ($activity, $connection, $partition, $positions, $hashes, $reason, $reviewerReference): void {
             $acknowledged = [];
 
             foreach ($positions as $firstPosition) {
@@ -375,10 +378,11 @@ final class ActivityChainService
                 'log_name' => self::ERASURE_LOG_NAME,
                 'event' => self::GAP_REVIEW_EVENT,
                 'description' => 'Historical gaps acknowledged after review',
-                'properties' => json_encode(['organisation_id' => $organisationId, 'gaps' => $acknowledged, 'reason' => $reason], JSON_THROW_ON_ERROR),
-                'causer_type' => $reviewer->getMorphClass(),
-                Activity::idColumn('causer_id') => $reviewer->getKey(),
-                'causer_morph_uuid' => Activity::lookupUuid($reviewer->getKey()),
+                // The secret floor every logged entry passes: a credential pasted into the reason is redacted.
+                'properties' => json_encode(SecretAttributeFloorService::configured()->redactProperties(['organisation_id' => $organisationId, 'gaps' => $acknowledged, 'reason' => $reason]), JSON_THROW_ON_ERROR),
+                'causer_type' => $reviewerReference->type,
+                Activity::idColumn('causer_id') => $reviewerReference->id,
+                'causer_morph_uuid' => Activity::lookupUuid($reviewerReference->id),
                 'organisation_id' => $organisationId,
                 'chain_key' => $organisationId,
                 'schema_version' => Activity::currentSchemaVersion(),
@@ -713,7 +717,8 @@ final class ActivityChainService
                     } elseif ($checkpoint !== null && ! self::hasValidCheckpoint($chainEvidence, $checkpoint, $previous, $hashes, $allowsHistoricalFindings)) {
                         $report['breaks'][$chainName] = 'the end of the chain does not match its seal checkpoint';
                     } elseif ($checkpoint !== null && (int) self::text($checkpoint->last_position) > (int) self::text($previous?->chain_position)) {
-                        $report['gaps']++;
+                        // The checkpoint ends the chain, so every receipt after the last row lies in this interval.
+                        self::countGap((clone $chainEvidence)->where('first_position', '>', $previous->chain_position ?? self::CHECKPOINT_POSITION), $report['gaps'], $report['historical_gaps']);
                     }
                 }
             }
@@ -748,12 +753,7 @@ final class ActivityChainService
             $range = (clone $evidence)->whereBetween('first_position', [$expectedPosition, $position - 1]);
             array_push($pendingGaps, ...(clone $range)->where('kind', self::HISTORICAL_GAP)->orderBy('first_position')->get()->all());
 
-            // Historical evidence, reviewed or not, is counted apart from retention receipts.
-            if ((clone $range)->whereIn('kind', [self::HISTORICAL_GAP, self::ACKNOWLEDGED_GAP, self::ACKNOWLEDGED_BREAK])->exists()) {
-                $historicalGaps++;
-            } else {
-                $gaps++;
-            }
+            self::countGap($range, $gaps, $historicalGaps);
         }
 
         if ($isHistorical) {
@@ -1069,6 +1069,16 @@ final class ActivityChainService
         return ! (clone $evidence)->where('kind', self::HISTORICAL_BREAK)->exists()
             && self::hasAuthenticCheckpoint($evidence, $checkpoint, $hashes)
             && self::prunedThrough($evidence, $head, (int) self::text($checkpoint->last_position), $checkpoint->content_hash, $hashes);
+    }
+
+    /** Historical evidence, reviewed or not, is counted apart from retention receipts, in the row and the checkpoint walk alike. */
+    private static function countGap(Builder $receipts, int &$gaps, int &$historicalGaps): void
+    {
+        if ((clone $receipts)->whereIn('kind', [self::HISTORICAL_GAP, self::ACKNOWLEDGED_GAP, self::ACKNOWLEDGED_BREAK])->exists()) {
+            $historicalGaps++;
+        } else {
+            $gaps++;
+        }
     }
 
     /** Match every position and both ends of a pruned interval to the chain being verified. */
