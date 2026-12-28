@@ -24,11 +24,13 @@ final class VerifyActivityChainCommand extends Command
     public function handle(ActivityChainService $chain, ConfigRepository $config): int
     {
         $report = $chain->verify($config);
+        // Gaps awaiting review are a separate category from breaks, and both fail verification.
+        $status = $report['breaks'] === [] && $report['reviews'] === [] ? self::SUCCESS : self::FAILURE;
 
         if ($this->option('json')) {
-            $this->output->writeln(json_encode([...$report, 'breaks' => (object) $report['breaks']], JSON_THROW_ON_ERROR));
+            $this->output->writeln(json_encode([...$report, 'breaks' => (object) $report['breaks'], 'reviews' => (object) $report['reviews']], JSON_THROW_ON_ERROR));
 
-            return $report['breaks'] === [] ? self::SUCCESS : self::FAILURE;
+            return $status;
         }
 
         foreach ($report['warnings'] as $warning) {
@@ -39,8 +41,15 @@ final class VerifyActivityChainCommand extends Command
             $this->error("chain {$chainName}: {$break}");
         }
 
+        foreach ($report['reviews'] as $chainName => $gaps) {
+            foreach ($gaps as $gap) {
+                $hint = $gap['predates_retention_floors'] ? ' (predates every retention floor)' : '';
+                $this->error("chain {$chainName}: historical gap at seal positions {$gap['first_position']}-{$gap['last_position']} awaits review{$hint}");
+            }
+        }
+
         $this->info("Verified {$report['verified']} rows; {$report['gaps']} gaps consistent with retention.");
 
-        return $report['breaks'] === [] ? self::SUCCESS : self::FAILURE;
+        return $status;
     }
 }

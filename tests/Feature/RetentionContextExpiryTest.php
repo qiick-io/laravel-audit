@@ -55,6 +55,24 @@ function idsWithContext(): array
         ->map(fn (mixed $id): int => (int) $id)->filter(fn (int $id): bool => isset(storedContext($id)['ip']))->values()->all();
 }
 
+it('leaves the context of a chain the purge reports as skipped', function (): void {
+    $organisation = '0193a3b0-7c1d-7000-8000-000000000001';
+    $skipped = contextRow('auth', 731, attributes: ['organisation_id' => $organisation, 'chain_key' => $organisation]);
+    $cleared = contextRow('auth', 731);
+    $this->artisan('audit:seal')->assertSuccessful();
+    // An unacknowledged historical gap holds the chain back from every retention write.
+    DB::table('audit_chain_evidence')->insert([
+        'activity_table' => 'activity_log', 'chain_partition' => $organisation, 'first_position' => 5, 'last_position' => 5,
+        'content_hash' => 'sha256:v1:'.str_repeat('a', 64), 'created_at' => now('UTC'), 'kind' => 'historical-gap', 'digest' => 'unchecked',
+    ]);
+
+    $result = Audit::prune();
+
+    expect($result->failedChains)->toBe([$organisation])
+        ->and(storedContext($skipped))->toBe([...EXPIRING_CONTEXT, 'actor_kind' => 'user'])
+        ->and(storedContext($cleared))->toBe(['actor_kind' => 'user']);
+});
+
 it('clears the context of kept entries of every log and keeps the chain verifiable', function (): void {
     $expired = [contextRow('auth', 731), contextRow('projects', 731), contextRow(null, 731)];
     $exact = contextRow('auth', 730);

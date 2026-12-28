@@ -6,6 +6,7 @@ namespace Qiick\Audit;
 
 use Closure;
 use DateTimeInterface;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
@@ -39,9 +40,19 @@ final class Audit
     }
 
     /** Acknowledge one inventoried gap after a trusted operator checks the archive. */
-    public static function acknowledgeHistoricalGap(?string $organisationId, int $firstPosition): void
+    public static function acknowledgeHistoricalGap(?string $organisationId, int $firstPosition, ?string $reason = null, ?Model $reviewer = null): void
     {
-        ActivityChainService::acknowledgeHistoricalGap($organisationId, $firstPosition);
+        ActivityChainService::acknowledgeHistoricalGap($organisationId, $firstPosition, $reason, $reviewer);
+    }
+
+    /**
+     * Acknowledge the listed inventoried gaps of one chain in one reviewed step.
+     *
+     * @param  list<int>  $firstPositions
+     */
+    public static function acknowledgeHistoricalGaps(?string $organisationId, array $firstPositions, string $reason, ?Model $reviewer = null): void
+    {
+        ActivityChainService::acknowledgeHistoricalGaps($organisationId, $firstPositions, $reason, $reviewer);
     }
 
     /** Acknowledge a migration-recorded break after a trusted operator preserves and reviews the evidence. */

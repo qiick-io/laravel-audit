@@ -8,18 +8,33 @@ release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 The package has no new migration and no configuration change.
 
 Installs that purged audit rows before 1.0.0-rc.14 have gaps without retention
-receipts, which the evidence migration recorded as historical gaps. If a
-gap's signed predecessor date is older than `audit.retention_days`,
-`audit:verify` now counts it as an ordinary retention gap again, as rc.13 did.
-No acknowledgement is needed. Acknowledgements you already recorded stay valid.
+receipts. The evidence migration recorded them as historical gaps. The record
+does not show which logs or legal holds the missing rows had, so verification
+accepts such a gap only after a trusted review. `audit:verify --json` now lists
+these gaps under a separate `reviews` key, apart from `breaks`. Each entry has
+`organisation_id`, `first_position`, `last_position` and a
+`predates_retention_floors` hint. Verification checks the rest of the chain
+past them and exits 1 until they are acknowledged. The retention job skips
+these chains, including the expired-context pass, and lists them in
+`RetentionPurgeResultData::$failedChains`.
 
-Verification reports any other historical gap as `historical gap at seal
-positions <first>-<last> is not acknowledged`. The retention job now skips the
-chain and lists it in `RetentionPurgeResultData::$failedChains` until a trusted
-operator records the review with `Audit::acknowledgeHistoricalGap()`. Use
-`null` for the instance chain and the organisation UUID for an organisation
-chain. After upgrading, run `php artisan audit:verify --json` and check
-`audit:prune` output for skipped chains.
+A product upgrade command can treat a report whose only findings are under
+`reviews` as a completed upgrade with a pending review step. It should print
+that step instead of aborting. Treat any entry under `breaks` as a failure.
+
+To complete the review, compare each listed range with protected backups,
+exports or the purge records of the earlier release. Then record one
+acknowledgement per chain from trusted maintenance code:
+
+```php
+Audit::acknowledgeHistoricalGaps($organisationId, $firstPositions, $reason, $reviewer);
+```
+
+Use `null` for the instance chain. Pass the first positions from the report you
+reviewed, so a gap that appears later needs its own review. The call writes an
+audit entry with the gaps, the reason and the reviewer. `Audit::acknowledgeHistoricalGap()`
+accepts the same optional reason and reviewer. Acknowledgements recorded
+earlier stay valid. Run `php artisan audit:verify --json` again afterwards.
 
 ## From 1.0.0-rc.14 to 1.0.0-rc.15
 
