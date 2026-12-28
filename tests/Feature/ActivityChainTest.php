@@ -967,7 +967,7 @@ it('refuses to resume the evidence migration when a historical break record does
     $migration->down();
     DB::table('activity_log')->whereIn('id', [$rows[1], $rows[2]])->update(['event' => 'changed']);
     $migration->up();
-    DB::table('audit_chain_evidence')->where('kind', 'historical-break')->update(['created_at' => 'not a date']);
+    DB::table('audit_chain_evidence')->where('kind', 'historical-break')->update(['created_at' => '2000-01-01 00:00:00']);
     DB::table('activity_log')->where('id', $rows[3])->update(['event' => 'changed']);
 
     expect(DB::table('audit_chain_evidence')->where('kind', 'historical-break')->count())->toBe(2)
