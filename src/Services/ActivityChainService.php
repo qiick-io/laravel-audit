@@ -340,7 +340,7 @@ final class ActivityChainService
 
         $reviewerReference = MorphReferenceData::of($reviewer);
 
-        if (trim($reason) === '' || ! $reviewer->exists || ! $reviewer->newQueryWithoutScopes()->whereKey($reviewerReference->id)->exists()) {
+        if (trim($reason) === '' || ! $reviewer->exists || ! $reviewer->newQueryWithoutScopes()->useWritePdo()->whereKey($reviewerReference->id)->exists()) {
             throw new InvalidArgumentException('Acknowledging historical gaps requires a reason and a stored reviewer.');
         }
 
@@ -717,8 +717,8 @@ final class ActivityChainService
                     } elseif ($checkpoint !== null && ! self::hasValidCheckpoint($chainEvidence, $checkpoint, $previous, $hashes, $allowsHistoricalFindings)) {
                         $report['breaks'][$chainName] = 'the end of the chain does not match its seal checkpoint';
                     } elseif ($checkpoint !== null && (int) self::text($checkpoint->last_position) > (int) self::text($previous?->chain_position)) {
-                        // The checkpoint ends the chain, so every receipt after the last row lies in this interval.
-                        self::countGap((clone $chainEvidence)->where('first_position', '>', $previous->chain_position ?? self::CHECKPOINT_POSITION), $report['gaps'], $report['historical_gaps']);
+                        // Classify only the interval the checkpoint check verified.
+                        self::countGap((clone $chainEvidence)->where('first_position', '>', $previous->chain_position ?? self::CHECKPOINT_POSITION)->where('first_position', '<=', $checkpoint->last_position), $report['gaps'], $report['historical_gaps']);
                     }
                 }
             }

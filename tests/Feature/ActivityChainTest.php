@@ -1337,6 +1337,34 @@ it('counts a purged tail as retention when an earlier gap of the chain was revie
         ->and(verifyReport())->toMatchArray(['exit' => 0, 'gaps' => 1, 'historical_gaps' => 1]);
 });
 
+it('checks the reviewer on the write connection, not a lagging read replica', function (): void {
+    chainWithHistoricalGap(null);
+    $reviewer = gapReviewer();
+    // A replica that has not received the reviewer yet.
+    $replica = new PDO('sqlite::memory:');
+    $replica->exec('create table integer_keyed_records (id integer primary key, name varchar)');
+    DB::connection($reviewer->getConnectionName())->setReadPdo($replica);
+
+    Audit::acknowledgeHistoricalGap(null, 1, 'Reviewed', $reviewer);
+    DB::connection($reviewer->getConnectionName())->setReadPdo(null);
+
+    expect(DB::table('audit_chain_evidence')->where('first_position', 1)->value('kind'))->toBe('acknowledged-gap');
+});
+
+it('classifies a purged tail only from evidence inside the verified checkpoint interval', function (): void {
+    chainRow(ORGANISATION_A, minutesAgo: 60 * 24 * 801, attributes: ['log_name' => 'general']);
+    chainRow(ORGANISATION_A, minutesAgo: 60 * 24 * 800, attributes: ['log_name' => 'general']);
+    sealChains();
+    RetentionPurgeService::fromConfig(config())->purge(365);
+    // Stray evidence beyond the checkpoint passed no receipt verification.
+    DB::table('audit_chain_evidence')->insert([
+        'activity_table' => 'activity_log', 'chain_partition' => ORGANISATION_A, 'first_position' => 99, 'last_position' => 99,
+        'content_hash' => 'sha256:v1:'.str_repeat('a', 64), 'created_at' => now('UTC'), 'kind' => 'acknowledged-gap', 'digest' => 'unchecked',
+    ]);
+
+    expect(verifyReport())->toMatchArray(['exit' => 0, 'gaps' => 1, 'historical_gaps' => 0]);
+});
+
 it('keeps verifying and sealing after a later purge removes the rest of a reviewed legacy chain', function (?string $organisationId): void {
     $ids = [];
 
