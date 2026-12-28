@@ -6,6 +6,7 @@ namespace Qiick\Audit;
 
 use Closure;
 use DateTimeInterface;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
@@ -39,9 +40,19 @@ final class Audit
     }
 
     /** Acknowledge one inventoried gap after a trusted operator checks the archive. */
-    public static function acknowledgeHistoricalGap(?string $organisationId, int $firstPosition): void
+    public static function acknowledgeHistoricalGap(?string $organisationId, int $firstPosition, string $reason, Model $reviewer): void
     {
-        ActivityChainService::acknowledgeHistoricalGap($organisationId, $firstPosition);
+        ActivityChainService::acknowledgeHistoricalGap($organisationId, $firstPosition, $reason, $reviewer);
+    }
+
+    /**
+     * Acknowledge the listed inventoried gaps of one chain in one reviewed step.
+     *
+     * @param  list<int>  $firstPositions
+     */
+    public static function acknowledgeHistoricalGaps(?string $organisationId, array $firstPositions, string $reason, Model $reviewer): void
+    {
+        ActivityChainService::acknowledgeHistoricalGaps($organisationId, $firstPositions, $reason, $reviewer);
     }
 
     /** Acknowledge a migration-recorded break after a trusted operator preserves and reviews the evidence. */
@@ -99,8 +110,11 @@ final class Audit
     public static function clearExpiredContext(Builder $expired, array $ids, array $contextKeys): int
     {
         $action = new ClearExpiredContextAction(config(), RetentionPurgeService::contextKeys($contextKeys, 'The context keys'));
+        $activity = Activity::newConfiguredModel();
+        // A chain awaiting review stays unchanged, as in the scheduled purge.
+        $blocked = array_keys(ActivityChainService::blockedPartitions($activity->getConnection(), $activity->getTable()));
 
-        return $action->execute(RetentionPurgeService::fromConfig(config())->clearableRows($expired), $ids);
+        return $action->execute(RetentionPurgeService::fromConfig(config())->clearableRows($expired)->whereNotIn('chain_partition', $blocked), $ids);
     }
 
     /**

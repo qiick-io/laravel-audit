@@ -605,10 +605,10 @@ allowance, future `retain_until` holds and erasure proofs take precedence.
 any projected cap excess. Live runs dispatch
 `Qiick\Audit\Events\RetentionCapExceededEvent` for each unmet cap.
 
-The verifier uses the configured general floor to assess historical gaps.
-Raising that floor can cause a prior purge gap to be reported as a chain
-break until the gap reaches the new floor. Set per-log age limits when
-you only need to lengthen expiry.
+Verification accepts a gap only with a retention receipt or a recorded
+review. It reports a gap that the evidence migration inventoried under
+`reviews` until a trusted operator acknowledges it, and the retention job
+skips that chain until then. See the [verification runbook](docs/runbooks/audit-verification.md#historical-gaps-awaiting-review).
 
 Use `Qiick\Audit\Audit::retentionPolicy('projects')` to read the effective
 settings for a log without querying the audit table.
