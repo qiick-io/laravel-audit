@@ -439,7 +439,7 @@ final readonly class RetentionPurgeService
 
             $outcome = match (true) {
                 $deferTableCap => ['hasRemainingWork' => true],
-                $pass['maxRows'] === null && $pass['isContext'] => ['hasRemainingWork' => $this->clearExpiredContext($pass['eligible'], $limits, $totals, $isDryRun, $share, $contextCursor, $previewedProofs)],
+                $pass['maxRows'] === null && $pass['isContext'] => ['hasRemainingWork' => $this->clearExpiredContext((clone $pass['eligible'])->whereNotIn('chain_partition', array_keys($failedPartitions)), $limits, $totals, $isDryRun, $share, $contextCursor, $previewedProofs)],
                 default => $this->pruneCandidates($eligible, $limits, $totals, $isDryRun, $share, $capBudget, $readExcess, $failedPartitions),
             };
             $pending[$index] = $outcome['hasRemainingWork'];

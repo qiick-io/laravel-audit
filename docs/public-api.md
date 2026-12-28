@@ -109,9 +109,23 @@ or extends a signed legal hold on sealed rows in one transaction. The calling
 product supplies authorised activity UUIDs and a future expiration. If a row
 awaits sealing, the product can retry the batch after the seal succeeds.
 
-`Audit::acknowledgeHistoricalGap(?string $organisationId, int $firstPosition): void`
+`Audit::acknowledgeHistoricalGap(?string $organisationId, int $firstPosition, string $reason, Model $reviewer): void`
 signs the review of one gap inventoried by the evidence migration. Call it from
 trusted maintenance code after checking the range against protected evidence.
+
+`Audit::acknowledgeHistoricalGaps(?string $organisationId, array $firstPositions, string $reason, Model $reviewer): void`
+signs the review of the listed gaps of one chain in one transaction. Pass the
+first seal positions that `audit:verify --json` listed under `reviews`, each a
+positive integer, a non-empty reason and the stored model of the person who
+reviewed them. It acknowledges only those gaps and fails without changes if one
+of them does not await review.
+
+Both methods write an audit entry with the event `historical-gaps-acknowledged`
+in the same transaction. The entry holds the gaps and the reason, and names the
+reviewer as causer. It goes into the reviewed chain: the organisation's chain, or
+the instance chain for `null`. Logging settings, a bound credential and the
+organisation resolver do not change it. If the entry cannot be written, the
+acknowledgement rolls back.
 
 `Audit::acknowledgeHistoricalBreak(?string $organisationId, int $position): void`
 signs the review of one damaged position recorded by the evidence migration.

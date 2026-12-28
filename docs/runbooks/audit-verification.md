@@ -3,10 +3,13 @@
 Run `php artisan audit:verify --json` from monitoring against the audit
 write connection after the hourly seal. It emits one JSON object. `verified`
 is the number of verified rows, `gaps` is the number of gaps covered by
-retention receipts, `breaks` maps each affected organisation UUID or `instance` to
-its first verification problem, and `warnings` lists overdue unsealed rows.
-An empty `breaks` object yields exit 0. A chain break yields exit 1. Alert
-on non-empty warnings independently of the exit code. Treat an absent or
+retention receipts, `historical_gaps` is the number of gaps covered by evidence
+the migration inventoried (reviewed or awaiting review), `breaks` maps each affected organisation UUID or `instance` to
+its first verification problem, `reviews` maps each chain to the historical gaps
+that await review, and `warnings` lists overdue unsealed rows.
+Empty `breaks` and `reviews` objects yield exit 0. A chain break or a gap
+awaiting review yields exit 1. Alert on non-empty warnings independently of
+the exit code. Treat an absent or
 invalid report as a failed monitoring run.
 
 The whole run reads one database snapshot in a read-only pass, so writes that
@@ -20,6 +23,27 @@ counts every entry an erasure anonymised or the purge cleared of its expired
 context, for as long as its proof exists. About 130,000 of them fit in a PHP
 memory limit of 128 MB: beyond that, run it with a higher limit, for example
 `php -d memory_limit=1G artisan audit:verify --json`.
+
+## Historical gaps awaiting review
+
+The evidence migration inventories missing seal positions that no retention
+receipt covers, for example rows a purge removed before the evidence table
+existed. Verification lists each one under `reviews` with its
+`organisation_id`, `first_position` and `last_position`, and keeps checking
+the rest of the chain. `predates_retention_floors` is true when the gap's
+signed predecessor date is older than the longest minimum retention. That is
+a hint only: the inventory does not record which logs or legal holds the
+missing rows had. The retention job skips the chain until the review.
+
+Compare each listed range with protected backups, exports or the purge
+records of the earlier release. After the review, trusted maintenance code
+records it once per chain with
+`Audit::acknowledgeHistoricalGaps($organisationId, $firstPositions, $reason, $reviewer)`.
+Pass the first positions from the report you reviewed. A gap that appears
+later needs its own review. The reason and the reviewer, a stored model, are
+required. The call writes an audit entry with the gaps, the reason and the
+reviewer in the same transaction. A product's own `Audit::clearExpiredContext()`
+call also leaves these chains unchanged until the review.
 
 ## Overdue unsealed rows
 
