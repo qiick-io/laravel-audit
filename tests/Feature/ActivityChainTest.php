@@ -651,7 +651,7 @@ it('records damaged pre-upgrade rows as historical breaks and checkpoints health
         ->and($checkpoint->content_hash)->toBe('')
         ->and($checkpoint->created_at)->toBe(now('UTC')->format('Y-m-d H:i:s'))
         ->and($break->content_hash)->toBe('')
-        ->and(ActivityChainService::blockedPartitions(DB::connection(), 'activity_log', now('UTC')->subDays(365)))->toBe([ORGANISATION_A => true])
+        ->and(ActivityChainService::blockedPartitions(DB::connection(), 'activity_log'))->toBe([ORGANISATION_A => true])
         ->and(fn () => Audit::acknowledgeHistoricalGap(ORGANISATION_A, 1))->toThrow(RuntimeException::class)
         ->and(verifyChains()['output'])->toContain('seal position 1: historical break recorded during migration');
 
@@ -1077,8 +1077,8 @@ it('accepts only authenticated historical gap acknowledgements and still checks 
 
     $gap = DB::table('audit_chain_evidence')->where('kind', 'historical-gap')->sole();
     expect(verifyChains())->toMatchArray(['exit' => 1])
-        ->and(verifyChains()['output'])->toContain('historical gap at seal positions 2-2 is not acknowledged')
-        ->and(ActivityChainService::blockedPartitions(DB::connection(), 'activity_log', now('UTC')->subDays(365)))->toBe([$organisationId ?? '' => true])
+        ->and(verifyChains()['output'])->toContain('historical gap at seal positions 2-2 awaits review')
+        ->and(ActivityChainService::blockedPartitions(DB::connection(), 'activity_log'))->toBe([$organisationId ?? '' => true])
         ->and($gap->previous_hash)->toBe($priorHash)
         ->and($gap->created_at)->toBe($missingDate)
         ->and(fn () => Audit::acknowledgeHistoricalGap($organisationId, 3))->toThrow(RuntimeException::class);
@@ -1092,7 +1092,15 @@ it('accepts only authenticated historical gap acknowledgements and still checks 
     expect(verifyChains()['exit'])->toBe(1);
 })->with(['instance' => null, 'organisation' => ORGANISATION_A]);
 
-it('verifies a pre-upgrade purge gap at the chain start as an ordinary retention gap after the evidence migration', function (?string $organisationId): void {
+/** @return array<string, mixed> */
+function verifyReport(): array
+{
+    $exitCode = Artisan::call('audit:verify', ['--json' => true]);
+
+    return [...json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR), 'exit' => $exitCode];
+}
+
+it('reports a pre-upgrade purge gap at the chain start for review and verifies after one reviewed acknowledgement', function (?string $organisationId): void {
     config()->set('audit.retention_days', 400);
     $ids = [];
 
@@ -1106,37 +1114,89 @@ it('verifies a pre-upgrade purge gap at the chain start as an ordinary retention
     // The purge before the evidence table removed the oldest rows without a receipt.
     DB::table('activity_log')->whereIn('id', array_slice($ids, 0, 10))->delete();
     $migration->up();
-    $gap = DB::table('audit_chain_evidence')->where('kind', 'historical-gap')->sole();
-    $result = Artisan::call('audit:verify', ['--json' => true]);
-    $report = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
+    $chainName = $organisationId ?? 'instance';
+    $report = verifyReport();
 
-    expect([$gap->first_position, $gap->last_position, $gap->chain_partition])->toBe([1, 10, $organisationId ?? ''])
-        ->and($result)->toBe(0)
-        ->and([$report['verified'], $report['gaps'], $report['breaks']])->toBe([110, 1, []])
-        ->and(ActivityChainService::blockedPartitions(DB::connection(), 'activity_log', now('UTC')->subDays(400)))->toBe([]);
+    // Awaiting review is its own category: verification continues past it and still fails.
+    expect([$report['exit'], $report['verified'], $report['gaps'], $report['breaks']])->toBe([1, 110, 1, []])
+        ->and($report['reviews'])->toBe([$chainName => [['organisation_id' => $organisationId, 'first_position' => 1, 'last_position' => 10, 'predates_retention_floors' => true]]])
+        ->and(verifyChains()['output'])->toContain("chain {$chainName}: historical gap at seal positions 1-10 awaits review (predates every retention floor)");
 
-    // A floor raised past the gap's signed predecessor date reports the inventoried gap, not a missing start.
     config()->set(['audit.retention_days' => 801, 'audit.security_retention_days' => 801]);
-    expect(verifyChains()['output'])->toContain('historical gap at seal positions 1-10 is not acknowledged');
+    expect(verifyReport()['reviews'][$chainName][0]['predates_retention_floors'])->toBeFalse()
+        ->and(verifyChains()['output'])->toContain('historical gap at seal positions 1-10 awaits review'.PHP_EOL);
+
+    Audit::acknowledgeHistoricalGaps($organisationId, [1], 'Matches the purge log of the old release.');
+    $report = verifyReport();
+    Artisan::call('audit:verify', ['--json' => true]);
+    // Empty maps stay JSON objects for monitoring parsers.
+    expect(Artisan::output())->toContain('"breaks":{},"reviews":{}');
+
+    expect([$report['exit'], $report['verified'], $report['gaps'], $report['breaks'], $report['reviews']])->toBe([0, 110, 1, [], []])
+        ->and(DB::table('activity_log')->where('event', 'historical-gaps-acknowledged')->sole())
+        ->log_name->toBe('audit')
+        ->organisation_id->toBe($organisationId)
+        ->properties->json()->organisation_id->toBe($organisationId)
+        ->properties->json()->toMatchArray(['organisation_id' => $organisationId, 'gaps' => [['first_position' => 1, 'last_position' => 10]], 'reason' => 'Matches the purge log of the old release.']);
 })->with(['instance' => null, 'organisation' => ORGANISATION_A]);
 
-it('verifies pre-upgrade purge gaps at the start and inside a chain after the evidence migration', function (): void {
+it('acknowledges only the listed gaps of a chain in one reviewed step', function (): void {
     $ids = [];
 
-    foreach (range(1, 5) as $entry) {
-        $ids[] = chainRow(ORGANISATION_A, minutesAgo: $entry <= 3 ? 60 * 24 * (800 - $entry) : 60 * 24 * (10 - $entry));
+    foreach (range(1, 6) as $entry) {
+        $ids[] = chainRow(ORGANISATION_A, minutesAgo: $entry <= 4 ? 60 * 24 * (800 - $entry) : 60 * 24 * (10 - $entry));
     }
 
     sealChains();
     $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
     $migration->down();
-    DB::table('activity_log')->whereIn('id', [$ids[0], $ids[2]])->delete();
+    DB::table('activity_log')->whereIn('id', [$ids[0], $ids[2], $ids[4]])->delete();
     $migration->up();
 
-    expect(DB::table('audit_chain_evidence')->where('kind', 'historical-gap')->count())->toBe(2)
-        ->and(verifyChains())->toMatchArray(['exit' => 0])
-        ->and(verifyChains()['output'])->toContain('Verified 3 rows; 2 gaps');
+    expect(array_column(verifyReport()['reviews'][ORGANISATION_A], 'first_position'))->toBe([1, 3, 5])
+        ->and(fn () => Audit::acknowledgeHistoricalGaps(ORGANISATION_A, [], 'Reviewed'))->toThrow(InvalidArgumentException::class)
+        ->and(fn () => Audit::acknowledgeHistoricalGaps(ORGANISATION_A, [1, 1], 'Reviewed'))->toThrow(InvalidArgumentException::class)
+        ->and(fn () => Audit::acknowledgeHistoricalGaps(ORGANISATION_A, [1], ' '))->toThrow(InvalidArgumentException::class)
+        ->and(fn () => Audit::acknowledgeHistoricalGaps(ORGANISATION_A, [1, 0], 'Reviewed'))->toThrow(InvalidArgumentException::class)
+        // A position without an awaiting gap fails the whole step.
+        ->and(fn () => Audit::acknowledgeHistoricalGaps(ORGANISATION_A, [1, 2], 'Reviewed'))->toThrow(RuntimeException::class)
+        ->and(DB::table('audit_chain_evidence')->where('kind', 'acknowledged-gap')->count())->toBe(0);
+
+    $reviewer = AuthenticatableRecord::query()->create(['name' => 'Reviewer']);
+    Audit::acknowledgeHistoricalGaps(ORGANISATION_A, [1, 3], 'Reviewed against the archive', $reviewer);
+    $entry = DB::table('activity_log')->where('event', 'historical-gaps-acknowledged')->sole();
+
+    expect(verifyReport())->toMatchArray(['exit' => 1, 'breaks' => [], 'reviews' => [ORGANISATION_A => [['organisation_id' => ORGANISATION_A, 'first_position' => 5, 'last_position' => 5, 'predates_retention_floors' => false]]]])
+        ->and([$entry->causer_type, (string) $entry->causer_id])->toBe([$reviewer->getMorphClass(), (string) $reviewer->getKey()])
+        ->and(json_decode((string) $entry->properties, true)['gaps'])->toBe([['first_position' => 1, 'last_position' => 1], ['first_position' => 3, 'last_position' => 3]]);
 });
+
+it('keeps verifying and sealing after a later purge removes the rest of a reviewed legacy chain', function (?string $organisationId): void {
+    $ids = [];
+
+    foreach (range(1, 5) as $entry) {
+        $ids[] = chainRow($organisationId, minutesAgo: $entry <= 2 ? 60 * 24 * (800 - $entry) : 60 * 24 * (500 - $entry), attributes: ['log_name' => 'general']);
+    }
+
+    sealChains();
+    $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
+    $migration->down();
+    DB::table('activity_log')->whereIn('id', array_slice($ids, 0, 2))->delete();
+    $migration->up();
+
+    expect(RetentionPurgeService::fromConfig(config())->purge(365)->failedChains)->toBe([$organisationId ?? 'instance']);
+
+    Audit::acknowledgeHistoricalGap($organisationId, 1, 'Reviewed');
+    $purge = RetentionPurgeService::fromConfig(config())->purge(365);
+    $added = chainRow($organisationId, minutesAgo: 10, attributes: ['log_name' => 'general']);
+    // The acknowledgement entry seals in order with the rows after it.
+    $this->travel(10)->minutes();
+    sealChains();
+
+    expect([$purge->generalRows, $purge->failedChains])->toBe([3, []])
+        ->and(DB::table('activity_log')->where('id', $added)->value('chain_position'))->not->toBeNull()
+        ->and(verifyReport())->toMatchArray(['exit' => 0, 'breaks' => [], 'reviews' => []]);
+})->with(['instance' => null, 'organisation' => ORGANISATION_A]);
 
 it('skips a chain with an unacknowledged historical gap during the retention purge', function (): void {
     $old = chainRow(ORGANISATION_A, minutesAgo: 60 * 24 * 800, attributes: ['log_name' => 'general']);

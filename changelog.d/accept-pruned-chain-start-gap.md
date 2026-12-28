@@ -1,4 +1,11 @@
+### Added
+
+- **Reviewed gap acknowledgement.** `Audit::acknowledgeHistoricalGaps($organisationId, $firstPositions, $reason, $reviewer)` acknowledges the listed historical gaps of one chain in one reviewed step. It and `Audit::acknowledgeHistoricalGap()`, which now also accepts a reason and a reviewer, write an audit entry with the gaps, the reason and the reviewer.
+
+### Changed
+
+- **Gaps awaiting review.** `audit:verify` reports a historical gap that the evidence migration inventoried under the new `reviews` key, with its seal positions and a `predates_retention_floors` hint, instead of a missing chain start or a broken link. Verification continues past it, so later problems in the chain are still found, and the exit code stays 1 until the gap is acknowledged.
+
 ### Fixed
 
-- **Pre-upgrade purge gaps.** After the evidence migration, `audit:verify` again accepts a gap left by a purge before 1.0.0-rc.14, at the start of a chain or inside it, when its signed predecessor date is older than the general retention floor, as rc.13 did. Other historical gaps are reported as `historical gap at seal positions <first>-<last> is not acknowledged` instead of a missing chain start.
-- **Retention purge.** The purge now skips a chain with an unacknowledged historical gap that no purge can explain, as it already did for historical breaks, and reports it in `failedChains`.
+- **Retention purge.** The purge skips a chain with an unacknowledged historical gap, as it already did for historical breaks, and reports it in `failedChains`. The expired-context pass now skips these chains too.

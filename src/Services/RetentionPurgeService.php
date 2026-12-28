@@ -360,7 +360,7 @@ final readonly class RetentionPurgeService
 
         try {
             $hasRemainingWork = $limits->run(function () use ($connection, $table, $rows, $dateFormat, $minimumAgeInDays, $onlyLogName, $isDryRun, $position, $limits, &$contextCursor, &$passes, &$totals, &$unmetCaps, &$failedPartitions): bool {
-                $failedPartitions = ActivityChainService::blockedPartitions($connection, $table, Carbon::now('UTC')->subDays($this->retentionDays));
+                $failedPartitions = ActivityChainService::blockedPartitions($connection, $table);
                 $passes = $this->retentionPasses($rows, $dateFormat, $minimumAgeInDays, $onlyLogName);
 
                 return $this->runPasses($passes, $rows, $table, $limits, $isDryRun, $position, $contextCursor, $totals, $unmetCaps, $failedPartitions);
@@ -439,7 +439,7 @@ final readonly class RetentionPurgeService
 
             $outcome = match (true) {
                 $deferTableCap => ['hasRemainingWork' => true],
-                $pass['maxRows'] === null && $pass['isContext'] => ['hasRemainingWork' => $this->clearExpiredContext($pass['eligible'], $limits, $totals, $isDryRun, $share, $contextCursor, $previewedProofs)],
+                $pass['maxRows'] === null && $pass['isContext'] => ['hasRemainingWork' => $this->clearExpiredContext((clone $pass['eligible'])->whereNotIn('chain_partition', array_keys($failedPartitions)), $limits, $totals, $isDryRun, $share, $contextCursor, $previewedProofs)],
                 default => $this->pruneCandidates($eligible, $limits, $totals, $isDryRun, $share, $capBudget, $readExcess, $failedPartitions),
             };
             $pending[$index] = $outcome['hasRemainingWork'];

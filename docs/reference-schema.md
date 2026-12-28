@@ -177,7 +177,8 @@ other. `Qiick\Audit\Services\ActivityChainService` implements it.
   Retention writes signed receipts for contiguous runs of
   sealed positions in the transaction that removes them. The migration inventories
   historical gaps, which a trusted operator can acknowledge after checking
-  protected evidence. An authenticated acknowledgement of a damaged position
+  protected evidence. Until then verification lists them as awaiting review,
+  apart from breaks, and the retention job skips the chain. An authenticated acknowledgement of a damaged position
   preserves the damaged row and permits verification and sealing to continue
   across it. The evidence stores
   positions, hashes and a UTC timestamp. Preserve it for as long as the chain
