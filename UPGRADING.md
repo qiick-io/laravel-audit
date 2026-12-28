@@ -3,6 +3,24 @@
 This guide covers the pre-release sequence and the transition to the first
 release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
+## From 1.0.0-rc.15 to 1.0.0-rc.16
+
+The package has no new migration and no configuration change.
+
+Installs that purged audit rows before 1.0.0-rc.14 have gaps without retention
+receipts, which the evidence migration recorded as historical gaps. If a
+gap's signed predecessor date is older than `audit.retention_days`,
+`audit:verify` now counts it as an ordinary retention gap again, as rc.13 did.
+No acknowledgement is needed. Acknowledgements you already recorded stay valid.
+
+Verification reports any other historical gap as `historical gap at seal
+positions <first>-<last> is not acknowledged`. The retention job now skips the
+chain and lists it in `RetentionPurgeResultData::$failedChains` until a trusted
+operator records the review with `Audit::acknowledgeHistoricalGap()`. Use
+`null` for the instance chain and the organisation UUID for an organisation
+chain. After upgrading, run `php artisan audit:verify --json` and check
+`audit:prune` output for skipped chains.
+
 ## From 1.0.0-rc.14 to 1.0.0-rc.15
 
 The package has no new migration and no configuration change. Entries can now

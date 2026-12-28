@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.16] - 2026-12-28
+
+### Fixed
+
+- **Pre-upgrade purge gaps.** After the evidence migration, `audit:verify` again accepts a gap left by a purge before 1.0.0-rc.14, at the start of a chain or inside it, when its signed predecessor date is older than the general retention floor, as rc.13 did. Other historical gaps are reported as `historical gap at seal positions <first>-<last> is not acknowledged` instead of a missing chain start (#163).
+- **Retention purge.** The purge now skips a chain with an unacknowledged historical gap that no purge can explain, as it already did for historical breaks, and reports it in `failedChains` (#163).
+
+### Upgrade notes
+
+- No new migration and no configuration change. See [UPGRADING](./UPGRADING.md#from-100-rc15-to-100-rc16).
+
 ## [1.0.0-rc.15] - 2026-12-27
 
 ### Fixed
@@ -749,7 +760,8 @@ First pre-release. Before `1.0.0` any minor version may break the public API
   `composer.json` `require` entry with constraint rationale, usage,
   maintainer, license, known risk and an in-package exit plan.
 
-[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.15...HEAD
+[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.16...HEAD
+[1.0.0-rc.16]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.15...v1.0.0-rc.16
 [1.0.0-rc.15]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.14...v1.0.0-rc.15
 [1.0.0-rc.14]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.13...v1.0.0-rc.14
 [1.0.0-rc.13]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.12...v1.0.0-rc.13
