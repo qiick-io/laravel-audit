@@ -73,6 +73,21 @@ it('leaves the context of a chain the purge reports as skipped', function (): vo
         ->and(storedContext($cleared))->toBe(['actor_kind' => 'user']);
 });
 
+it('leaves a chain awaiting review unchanged when the product clears expired context', function (): void {
+    $organisation = '0193a3b0-7c1d-7000-8000-000000000001';
+    $skipped = contextRow('auth', 731, attributes: ['organisation_id' => $organisation, 'chain_key' => $organisation]);
+    $this->artisan('audit:seal')->assertSuccessful();
+    DB::table('audit_chain_evidence')->insert([
+        'activity_table' => 'activity_log', 'chain_partition' => $organisation, 'first_position' => 5, 'last_position' => 5,
+        'content_hash' => 'sha256:v1:'.str_repeat('a', 64), 'created_at' => now('UTC'), 'kind' => 'historical-gap', 'digest' => 'unchecked',
+    ]);
+
+    $changed = Audit::clearExpiredContext(DB::table('activity_log')->where('id', $skipped), [$skipped], ['ip', 'ip_address', 'user_agent', 'identifier', 'identifier_hash']);
+
+    expect($changed)->toBe(0)
+        ->and(storedContext($skipped))->toEqual([...EXPIRING_CONTEXT, 'actor_kind' => 'user']);
+});
+
 it('clears the context of kept entries of every log and keeps the chain verifiable', function (): void {
     $expired = [contextRow('auth', 731), contextRow('projects', 731), contextRow(null, 731)];
     $exact = contextRow('auth', 730);

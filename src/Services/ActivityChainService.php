@@ -20,7 +20,6 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
-use Qiick\Audit\Audit;
 use Qiick\Audit\Models\Activity;
 use RuntimeException;
 use stdClass;
@@ -319,9 +318,9 @@ final class ActivityChainService
     }
 
     /** Acknowledge only a gap inventoried and signed by the evidence migration. */
-    public static function acknowledgeHistoricalGap(?string $organisationId, int $firstPosition, ?string $reason = null, ?Model $reviewer = null): void
+    public static function acknowledgeHistoricalGap(?string $organisationId, int $firstPosition, string $reason, Model $reviewer): void
     {
-        self::acknowledgeGaps($organisationId, [$firstPosition], $reason, $reviewer);
+        self::acknowledgeHistoricalGaps($organisationId, [$firstPosition], $reason, $reviewer);
     }
 
     /**
@@ -330,19 +329,19 @@ final class ActivityChainService
      *
      * @param  list<int>  $firstPositions
      */
-    public static function acknowledgeHistoricalGaps(?string $organisationId, array $firstPositions, string $reason, ?Model $reviewer = null): void
+    public static function acknowledgeHistoricalGaps(?string $organisationId, array $firstPositions, string $reason, Model $reviewer): void
     {
-        if (! array_is_list($firstPositions) || $firstPositions === [] || array_unique($firstPositions) !== $firstPositions || trim($reason) === '') {
-            throw new InvalidArgumentException('Acknowledging historical gaps requires distinct first seal positions and a reason.');
+        $positions = array_filter($firstPositions, fn (mixed $position): bool => is_int($position) && $position > self::CHECKPOINT_POSITION);
+
+        if ($positions === [] || $positions !== $firstPositions || array_unique($positions) !== $positions) {
+            throw new InvalidArgumentException('Acknowledging historical gaps requires distinct positive first seal positions.');
         }
 
-        self::acknowledgeGaps($organisationId, $firstPositions, $reason, $reviewer);
-    }
+        if (trim($reason) === '' || blank($reviewer->getKey())) {
+            throw new InvalidArgumentException('Acknowledging historical gaps requires a reason and a stored reviewer.');
+        }
 
-    /** @param non-empty-list<int> $firstPositions */
-    private static function acknowledgeGaps(?string $organisationId, array $firstPositions, ?string $reason, ?Model $reviewer): void
-    {
-        if (min($firstPositions) <= self::CHECKPOINT_POSITION || ($organisationId !== null && ! Str::isUuid($organisationId))) {
+        if ($organisationId !== null && ! Str::isUuid($organisationId)) {
             throw new InvalidArgumentException('A historical gap requires a chain and a positive seal position.');
         }
 
@@ -351,10 +350,10 @@ final class ActivityChainService
         $hashes = ActivityHashService::fromConfig(app(ConfigRepository::class));
         $partition = strtolower($organisationId ?? '');
 
-        $connection->transaction(function () use ($activity, $connection, $partition, $firstPositions, $hashes, $reason, $reviewer): void {
+        $connection->transaction(function () use ($activity, $connection, $partition, $positions, $hashes, $reason, $reviewer): void {
             $acknowledged = [];
 
-            foreach ($firstPositions as $firstPosition) {
+            foreach ($positions as $firstPosition) {
                 $query = self::evidence($connection, $activity->getTable())->where('chain_partition', $partition)->where('first_position', $firstPosition);
                 $gap = $query->lockForUpdate()->first();
 
@@ -367,19 +366,25 @@ final class ActivityChainService
                 $acknowledged[] = ['first_position' => $firstPosition, 'last_position' => (int) self::text($gap->last_position)];
             }
 
-            // The audit log records who acknowledged, when and why, in the same transaction.
-            $entry = activity(self::ERASURE_LOG_NAME)->event(self::GAP_REVIEW_EVENT)
-                ->withProperties(['organisation_id' => $partition === '' ? null : $partition, 'gaps' => $acknowledged, 'reason' => $reason]);
-
-            if ($reviewer !== null) {
-                $entry->causedBy($reviewer);
-            }
-
-            if ($partition !== '') {
-                $entry->tap(Audit::inOrganisation($partition));
-            }
-
-            $entry->log('Historical gaps acknowledged after review');
+            // Written directly in the same transaction: no logger setting, credential or resolver can drop
+            // the entry, replace the reviewer or move it out of the reviewed chain, and a failed write rolls back.
+            $organisationId = $partition === '' ? null : $partition;
+            $now = $activity->fromDateTime(Carbon::now('UTC'));
+            $connection->table($activity->getTable())->insert([
+                'public_id' => Str::uuid7()->toString(),
+                'log_name' => self::ERASURE_LOG_NAME,
+                'event' => self::GAP_REVIEW_EVENT,
+                'description' => 'Historical gaps acknowledged after review',
+                'properties' => json_encode(['organisation_id' => $organisationId, 'gaps' => $acknowledged, 'reason' => $reason], JSON_THROW_ON_ERROR),
+                'causer_type' => $reviewer->getMorphClass(),
+                Activity::idColumn('causer_id') => $reviewer->getKey(),
+                'causer_morph_uuid' => Activity::lookupUuid($reviewer->getKey()),
+                'organisation_id' => $organisationId,
+                'chain_key' => $organisationId,
+                'schema_version' => Activity::currentSchemaVersion(),
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
         });
     }
 
@@ -608,7 +613,7 @@ final class ActivityChainService
      * The proofs and the rows come from one snapshot, so an erasure or a context
      * expiry that commits meanwhile is no break.
      *
-     * @return array{verified: int, gaps: int, breaks: array<string, string>, reviews: array<string, list<array{organisation_id: ?string, first_position: int, last_position: int, predates_retention_floors: bool}>>, warnings: list<string>}
+     * @return array{verified: int, gaps: int, historical_gaps: int, breaks: array<string, string>, reviews: array<string, list<array{organisation_id: ?string, first_position: int, last_position: int, predates_retention_floors: bool}>>, warnings: list<string>}
      */
     public function verify(ConfigRepository $config): array
     {
@@ -617,7 +622,7 @@ final class ActivityChainService
         return AuditSnapshotService::read($activityModel->getConnection(), fn (): array => $this->verifySnapshot($activityModel, $config));
     }
 
-    /** @return array{verified: int, gaps: int, breaks: array<string, string>, reviews: array<string, list<array{organisation_id: ?string, first_position: int, last_position: int, predates_retention_floors: bool}>>, warnings: list<string>} */
+    /** @return array{verified: int, gaps: int, historical_gaps: int, breaks: array<string, string>, reviews: array<string, list<array{organisation_id: ?string, first_position: int, last_position: int, predates_retention_floors: bool}>>, warnings: list<string>} */
     private function verifySnapshot(Activity $activityModel, ConfigRepository $config, bool $allowsHistoricalFindings = false): array
     {
         $connection = $activityModel->getConnection();
@@ -626,7 +631,7 @@ final class ActivityChainService
         $hashes = ActivityHashService::fromConfig($config);
         // Missing rows of any log were protected at least until the longest minimum age.
         $longestRetentionFloor = $now->copy()->subDays(RetentionPurgeService::fromConfig($config)->securityRetentionDays);
-        $report = ['verified' => 0, 'gaps' => 0, 'breaks' => [], 'reviews' => [], 'warnings' => []];
+        $report = ['verified' => 0, 'gaps' => 0, 'historical_gaps' => 0, 'breaks' => [], 'reviews' => [], 'warnings' => []];
         $erasedRowDigests = $this->erasedRowDigests($connection, $table, $hashes, $report['breaks']);
 
         $chainKeys = $connection->table($table)->useWritePdo()->distinct()->pluck('chain_key')->map(self::text(...))->all();
@@ -664,7 +669,7 @@ final class ActivityChainService
                 }
 
                 $isHistorical = in_array((int) self::text($row->chain_position), $historicalRows, true);
-                $break = self::rowBreak($row, $previous, $chainEvidence, $erasedRowDigests, $hashes, $report['gaps'], $isHistorical, $pendingGaps);
+                $break = self::rowBreak($row, $previous, $chainEvidence, $erasedRowDigests, $hashes, $report['gaps'], $report['historical_gaps'], $isHistorical, $pendingGaps);
 
                 if ($break !== null) {
                     $report['breaks'][$chainName] ??= 'row '.self::text($row->public_id).': '.$break;
@@ -729,7 +734,7 @@ final class ActivityChainService
      * @param  array<string, array{digest: string, organisation_id: ?string}>  $erasedRowDigests
      * @param  list<stdClass>  $pendingGaps
      */
-    private static function rowBreak(stdClass $row, ?stdClass $previous, Builder $evidence, array $erasedRowDigests, ActivityHashService $hashes, int &$gaps, bool $isHistorical, array &$pendingGaps): ?string
+    private static function rowBreak(stdClass $row, ?stdClass $previous, Builder $evidence, array $erasedRowDigests, ActivityHashService $hashes, int &$gaps, int &$historicalGaps, bool $isHistorical, array &$pendingGaps): ?string
     {
         $expectedPosition = (int) self::text($previous?->chain_position) + 1;
         $position = (int) self::text($row->chain_position);
@@ -740,8 +745,15 @@ final class ActivityChainService
             }
 
             // A signed migration inventory that links on both sides awaits a trusted review: it is reported apart from breaks.
-            array_push($pendingGaps, ...(clone $evidence)->where('kind', self::HISTORICAL_GAP)->whereBetween('first_position', [$expectedPosition, $position - 1])->orderBy('first_position')->get()->all());
-            $gaps++;
+            $range = (clone $evidence)->whereBetween('first_position', [$expectedPosition, $position - 1]);
+            array_push($pendingGaps, ...(clone $range)->where('kind', self::HISTORICAL_GAP)->orderBy('first_position')->get()->all());
+
+            // Historical evidence, reviewed or not, is counted apart from retention receipts.
+            if ((clone $range)->whereIn('kind', [self::HISTORICAL_GAP, self::ACKNOWLEDGED_GAP, self::ACKNOWLEDGED_BREAK])->exists()) {
+                $historicalGaps++;
+            } else {
+                $gaps++;
+            }
         }
 
         if ($isHistorical) {

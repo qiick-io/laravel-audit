@@ -48,7 +48,7 @@ final class VerifyActivityChainCommand extends Command
             }
         }
 
-        $this->info("Verified {$report['verified']} rows; {$report['gaps']} gaps consistent with retention.");
+        $this->info("Verified {$report['verified']} rows; {$report['gaps']} gaps consistent with retention; {$report['historical_gaps']} historical gaps.");
 
         return $status;
     }
