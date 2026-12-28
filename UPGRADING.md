@@ -47,8 +47,10 @@ logged rows after they have been sealed.
 Run `php artisan audit:check --quick`, `php artisan audit:seal` and then
 `php artisan audit:verify --json`. The migration inventories gaps in existing
 chains. Compare each historical gap with protected backup or export evidence.
-After confirming the range, a trusted maintenance process can record the review
-with `Audit::acknowledgeHistoricalGap($organisationId, $firstPosition)`. Use
+After confirming the range, a trusted maintenance process records the review.
+On rc.14 and rc.15 the call was `Audit::acknowledgeHistoricalGap($organisationId, $firstPosition)`.
+From rc.16 it requires a reason and the reviewer. When you upgrade to rc.16 or
+later, follow the [current acknowledgement steps](#from-100-rc15-to-100-rc16). Use
 `null` for the instance chain and the first missing seal position from the
 inventoried range. Verification treats a signed acknowledgement as one gap and
 continues checking the remaining entries. Rows that fail the migration’s seal

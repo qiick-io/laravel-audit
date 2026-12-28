@@ -27,6 +27,7 @@ use Qiick\Audit\Export\AuditExporter;
 use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Services\ActivityChainService;
 use Qiick\Audit\Services\RetentionPurgeService;
+use Qiick\Audit\Services\SecretAttributeFloorService;
 use Qiick\Audit\Testing\FakeOrganisationResolver;
 use Qiick\Audit\Tests\Support\CreatesKeyedRecordTables;
 use Qiick\Audit\Tests\Support\Models\AuthenticatableRecord;
@@ -1271,6 +1272,69 @@ it('counts reviewed historical gaps apart from retention gaps', function (): voi
     expect(DB::table('activity_log')->where('id', $purged)->exists())->toBeFalse()
         ->and(verifyReport())->toMatchArray(['exit' => 0, 'gaps' => 1, 'historical_gaps' => 1])
         ->and(verifyChains()['output'])->toContain('1 gaps consistent with retention; 1 historical gaps.');
+});
+
+it('applies the secret floor to the review entry', function (): void {
+    chainWithHistoricalGap(null);
+
+    Audit::acknowledgeHistoricalGap(null, 1, 'Pasted from the old log: Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123', gapReviewer());
+    $properties = json_decode((string) DB::table('activity_log')->where('event', 'historical-gaps-acknowledged')->value('properties'), true);
+
+    expect($properties['reason'])->toBe(SecretAttributeFloorService::REDACTED)
+        ->and(json_encode($properties))->not->toContain('abcdefghijklmnopqrstuvwxyz0123');
+});
+
+it('refuses a reviewer that is not stored', function (Closure $reviewer): void {
+    chainWithHistoricalGap(null);
+
+    expect(fn () => Audit::acknowledgeHistoricalGap(null, 1, 'Reviewed', $reviewer()))->toThrow(InvalidArgumentException::class)
+        ->and(DB::table('audit_chain_evidence')->where('kind', 'acknowledged-gap')->count())->toBe(0)
+        ->and(DB::table('activity_log')->where('event', 'historical-gaps-acknowledged')->count())->toBe(0);
+})->with([
+    'unsaved with an assigned key' => [fn (): AuthenticatableRecord => (new AuthenticatableRecord(['name' => 'Unsaved']))->forceFill(['id' => 4242])],
+    'deleted' => [function (): AuthenticatableRecord {
+        $reviewer = gapReviewer();
+        DB::table('integer_keyed_records')->where('id', $reviewer->getKey())->delete();
+
+        return $reviewer;
+    }],
+]);
+
+it('classifies the checkpoint interval like the row walk after a purge empties a reviewed chain', function (?string $organisationId): void {
+    $ids = [];
+
+    foreach (range(1, 3) as $entry) {
+        $ids[] = chainRow($organisationId, minutesAgo: 60 * 24 * (800 - $entry), attributes: ['log_name' => 'general']);
+    }
+
+    sealChains();
+    $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
+    $migration->down();
+    DB::table('activity_log')->where('id', $ids[0])->delete();
+    $migration->up();
+    Audit::acknowledgeHistoricalGap($organisationId, 1, 'Reviewed', gapReviewer());
+    expect(verifyReport())->toMatchArray(['exit' => 0, 'gaps' => 0, 'historical_gaps' => 1]);
+
+    RetentionPurgeService::fromConfig(config())->purge(365);
+
+    expect(DB::table('activity_log')->whereIn('id', $ids)->count())->toBe(0)
+        ->and(verifyReport())->toMatchArray(['exit' => 0, 'gaps' => 0, 'historical_gaps' => 1]);
+})->with(['instance' => null, 'organisation' => ORGANISATION_A]);
+
+it('counts a purged tail as retention when an earlier gap of the chain was reviewed', function (): void {
+    $missing = chainRow(null, minutesAgo: 60 * 24 * 803, attributes: ['log_name' => 'general']);
+    chainRow(null, minutesAgo: 60 * 24 * 802, attributes: ['log_name' => 'general', 'retain_until' => now('UTC')->addYear()->format('Y-m-d H:i:s')]);
+    $tail = chainRow(null, minutesAgo: 60 * 24 * 801, attributes: ['log_name' => 'general']);
+    sealChains();
+    $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
+    $migration->down();
+    DB::table('activity_log')->where('id', $missing)->delete();
+    $migration->up();
+    Audit::acknowledgeHistoricalGap(null, 1, 'Reviewed', gapReviewer());
+    RetentionPurgeService::fromConfig(config())->purge(365);
+
+    expect(DB::table('activity_log')->where('id', $tail)->exists())->toBeFalse()
+        ->and(verifyReport())->toMatchArray(['exit' => 0, 'gaps' => 1, 'historical_gaps' => 1]);
 });
 
 it('keeps verifying and sealing after a later purge removes the rest of a reviewed legacy chain', function (?string $organisationId): void {
