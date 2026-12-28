@@ -101,9 +101,11 @@ class LogActivityAction extends SpatieLogActivityAction
         unset($activity->chain_partition);
 
         // Reserved for features after 1.0 (issue #34): tap() bypasses the
-        // mass-assignment guard, so a caller's value is cleared here.
+        // mass-assignment guard, so a caller's value is cleared here. Unset
+        // rather than null keeps the column out of the INSERT, so a product
+        // migration dated before a later package column migration can still log.
         foreach (Activity::reservedColumns() as $reservedColumn) {
-            $activity->setAttribute($reservedColumn, null);
+            unset($activity->{$reservedColumn});
         }
 
         // One chain per organisation (null = the instance), so tenants never

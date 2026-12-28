@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.15] - 2026-12-27
+
+### Fixed
+
+- **Fresh installs.** Logging no longer fails when a product migration dated before `2026_12_27_000000_create_audit_chain_evidence_table.php` writes activity. New entries leave the reserved and chain columns out of the INSERT, and the database stores them as null (#159).
+- **Evidence migration.** `2026_12_27_000000_create_audit_chain_evidence_table.php` can run again after its backfill has committed. It completes when the full `audit:verify` check passes over every partition, with the migration's own signed historical gaps and breaks allowed, and otherwise stops with the verification findings (#159).
+
+### Upgrade notes
+
+- No new migration and no configuration change. See [UPGRADING](./UPGRADING.md#from-100-rc14-to-100-rc15).
+
 ## [1.0.0-rc.14] - 2026-12-27
 
 ### Security
@@ -738,7 +749,8 @@ First pre-release. Before `1.0.0` any minor version may break the public API
   `composer.json` `require` entry with constraint rationale, usage,
   maintainer, license, known risk and an in-package exit plan.
 
-[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.14...HEAD
+[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.15...HEAD
+[1.0.0-rc.15]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.14...v1.0.0-rc.15
 [1.0.0-rc.14]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.13...v1.0.0-rc.14
 [1.0.0-rc.13]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.12...v1.0.0-rc.13
 [1.0.0-rc.12]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.11...v1.0.0-rc.12
