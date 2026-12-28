@@ -310,7 +310,9 @@ it('accepts the gaps the retention prune leaves, at the start and inside a chain
 
     expect($result['exit'])->toBe(0)
         ->and($result['output'])->toContain('Verified 2 rows; 2 gaps')
-        ->and(DB::table('activity_log')->where('id', $heldOld)->exists())->toBeTrue();
+        ->and(DB::table('activity_log')->where('id', $heldOld)->exists())->toBeTrue()
+        // A re-run of the evidence migration accepts the prune receipts.
+        ->and(fn () => ActivityChainService::initialiseEvidence())->not->toThrow(RuntimeException::class);
 });
 
 it('reports a hash removed inside an old stretch the prune could have deleted', function (): void {
@@ -866,6 +868,167 @@ it('retries the evidence migration when the schema exists and the backfill rolle
 
     expect(DB::table('activity_log')->where('id', $sealed)->value('retention_digest'))->toBeString()
         ->and(verifyChains()['exit'])->toBe(0);
+});
+
+it('resumes the evidence migration after the backfill committed and the migration was not recorded', function (?string $organisationId): void {
+    foreach (range(1, 8) as $entry) {
+        chainRow($organisationId, minutesAgo: 20 - $entry);
+    }
+    sealChains();
+    $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
+    $migration->down();
+    $migration->up();
+    $evidence = DB::table('audit_chain_evidence')->orderBy('chain_partition')->orderBy('first_position')->get()->all();
+
+    $migration->up();
+
+    expect(DB::table('audit_chain_evidence')->orderBy('chain_partition')->orderBy('first_position')->get()->all())->toEqual($evidence)
+        ->and(verifyChains()['exit'])->toBe(0);
+})->with(['instance' => [null], 'organisation' => ['0193a3b0-7c1d-7000-8000-000000000001']]);
+
+it('resumes the evidence migration when a partition carries a recorded historical break', function (): void {
+    chainRow(null, minutesAgo: 20);
+    $second = chainRow(null);
+    sealChains();
+    $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
+    $migration->down();
+    DB::table('activity_log')->where('id', $second)->update(['event' => 'changed']);
+    $migration->up();
+
+    expect(fn () => $migration->up())->not->toThrow(RuntimeException::class);
+});
+
+it('resumes the evidence migration only while its historical receipts and retention signatures verify', function (?Closure $damage): void {
+    chainRow(null, minutesAgo: 30);
+    $missing = chainRow(null, minutesAgo: 20);
+    $last = chainRow(null);
+    sealChains();
+    $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
+    $migration->down();
+    DB::table('activity_log')->where('id', $missing)->delete();
+    $migration->up();
+    expect(DB::table('audit_chain_evidence')->where('kind', 'historical-gap')->count())->toBe(1);
+
+    if ($damage === null) {
+        expect(fn () => $migration->up())->not->toThrow(RuntimeException::class);
+
+        return;
+    }
+
+    $damage($last);
+
+    expect(fn () => $migration->up())->toThrow(RuntimeException::class, 'does not verify against the activity rows');
+})->with([
+    'authentic history' => [null],
+    'altered gap receipt' => [fn (int $last) => DB::table('audit_chain_evidence')->where('kind', 'historical-gap')->update(['last_position' => 3])],
+    'deleted gap receipt' => [fn (int $last) => DB::table('audit_chain_evidence')->where('kind', 'historical-gap')->delete()],
+    'altered retention signature' => [fn (int $last) => DB::table('activity_log')->where('id', $last)->update(['retain_until' => '2099-01-01 00:00:00'])],
+]);
+
+it('refuses to resume the evidence migration when a partition holds receipts without a checkpoint', function (): void {
+    chainRow(null);
+    $rows = [chainRow(ORGANISATION_A, minutesAgo: 30), chainRow(ORGANISATION_A, minutesAgo: 20), chainRow(ORGANISATION_A)];
+    sealChains();
+    $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
+    $migration->down();
+    DB::table('activity_log')->where('id', $rows[1])->delete();
+    $migration->up();
+    DB::table('activity_log')->whereIn('id', $rows)->delete();
+    DB::table('audit_chain_evidence')->where('chain_partition', ORGANISATION_A)->where('first_position', 0)->delete();
+
+    expect(DB::table('audit_chain_evidence')->where('chain_partition', ORGANISATION_A)->count())->toBe(1)
+        ->and(fn () => $migration->up())->toThrow(RuntimeException::class, 'chain '.ORGANISATION_A.': the seal checkpoint is missing');
+});
+
+it('resumes the evidence migration over a blocked partition only while it is covered before the break and through the checkpoint', function (?string $damage): void {
+    $rows = [chainRow(null, minutesAgo: 40), chainRow(null, minutesAgo: 30), chainRow(null, minutesAgo: 20), chainRow(null)];
+    sealChains();
+    $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
+    $migration->down();
+    DB::table('activity_log')->where('id', $rows[2])->update(['event' => 'changed']);
+    $migration->up();
+    expect(DB::table('audit_chain_evidence')->where('kind', 'historical-break')->value('first_position'))->toBe(3);
+
+    if ($damage === null) {
+        expect(fn () => $migration->up())->not->toThrow(RuntimeException::class);
+
+        return;
+    }
+
+    DB::table('activity_log')->where('id', $damage === 'before the break' ? $rows[1] : $rows[3])->delete();
+
+    expect(fn () => $migration->up())->toThrow(RuntimeException::class, 'does not verify against the activity rows: chain instance: ');
+})->with(['intact' => [null], 'row missing before the break' => ['before the break'], 'head missing after the break' => ['after the break']]);
+
+it('refuses to resume the evidence migration when a historical break record does not verify', function (): void {
+    $rows = [chainRow(null, minutesAgo: 40), chainRow(null, minutesAgo: 30), chainRow(null, minutesAgo: 20), chainRow(null)];
+    sealChains();
+    $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
+    $migration->down();
+    DB::table('activity_log')->whereIn('id', [$rows[1], $rows[2]])->update(['event' => 'changed']);
+    $migration->up();
+    DB::table('audit_chain_evidence')->where('kind', 'historical-break')->update(['created_at' => '2000-01-01 00:00:00']);
+    DB::table('activity_log')->where('id', $rows[3])->update(['event' => 'changed']);
+
+    expect(DB::table('audit_chain_evidence')->where('kind', 'historical-break')->count())->toBe(2)
+        ->and(fn () => $migration->up())->toThrow(RuntimeException::class, 'rows: chain instance: seal position 2: the historical break record does not verify.');
+});
+
+it('refuses to resume the evidence migration when the damaged head of a blocked partition is gone', function (int $deleted): void {
+    $rows = [chainRow(null, minutesAgo: 30), chainRow(null, minutesAgo: 20), chainRow(null)];
+    sealChains();
+    $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
+    $migration->down();
+    DB::table('activity_log')->where('id', $rows[2])->update(['event' => 'changed']);
+    $migration->up();
+    expect(DB::table('audit_chain_evidence')->where('first_position', 0)->value('content_hash'))->toBe('')
+        ->and(fn () => $migration->up())->not->toThrow(RuntimeException::class);
+
+    DB::table('activity_log')->whereIn('id', array_slice($rows, -$deleted))->delete();
+
+    expect(fn () => $migration->up())->toThrow(RuntimeException::class, 'rows: chain instance: the end of the chain does not match its seal checkpoint.');
+})->with(['the head' => [1], 'every row' => [3]]);
+
+it('resumes the evidence migration after historical findings were acknowledged', function (string $finding): void {
+    $rows = [chainRow(null, minutesAgo: 40), chainRow(null, minutesAgo: 30), chainRow(null, minutesAgo: 20), chainRow(null)];
+    sealChains();
+    $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
+    $migration->down();
+
+    if ($finding === 'gap') {
+        DB::table('activity_log')->where('id', $rows[1])->delete();
+    } else {
+        DB::table('activity_log')->where('id', $rows[1])->update(['event' => 'changed']);
+    }
+
+    $migration->up();
+    $finding === 'gap' ? Audit::acknowledgeHistoricalGap(null, 2) : Audit::acknowledgeHistoricalBreak(null, 2);
+
+    expect(DB::table('audit_chain_evidence')->where('kind', "acknowledged-{$finding}")->count())->toBe(1)
+        ->and(fn () => $migration->up())->not->toThrow(RuntimeException::class);
+})->with(['gap', 'break']);
+
+it('inventories a missing chain start as a historical gap without a previous hash', function (): void {
+    $first = chainRow(null, minutesAgo: 20);
+    chainRow(null);
+    sealChains();
+    $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
+    $migration->down();
+    DB::table('activity_log')->where('id', $first)->delete();
+    $migration->up();
+
+    $gap = DB::table('audit_chain_evidence')->where('kind', 'historical-gap')->sole();
+
+    expect([$gap->first_position, $gap->last_position, $gap->previous_hash])->toBe([1, 1, null])
+        ->and(fn () => $migration->up())->not->toThrow(RuntimeException::class);
+});
+
+it('refuses to resume the evidence migration when a checkpoint does not verify', function (): void {
+    chainRow(null);
+    sealChains();
+    DB::table('audit_chain_evidence')->update(['last_position' => 99]);
+
+    expect(fn () => ActivityChainService::initialiseEvidence())->toThrow(RuntimeException::class, 'does not verify against the activity rows');
 });
 
 it('refuses to initialise evidence on activity rows that already carry retention state', function (): void {
