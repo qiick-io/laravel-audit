@@ -12,19 +12,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Reviewed gap acknowledgement.** `Audit::acknowledgeHistoricalGaps($organisationId, $firstPositions, $reason, $reviewer)` acknowledges the listed historical gaps of one chain in one reviewed step. It and `Audit::acknowledgeHistoricalGap()`, which now also accepts a reason and a reviewer, write an audit entry with the gaps, the reason and the reviewer (#163).
+- **Reviewed gap acknowledgement.** `Audit::acknowledgeHistoricalGaps($organisationId, $firstPositions, $reason, $reviewer)` acknowledges the listed historical gaps of one chain in one reviewed step. It and `Audit::acknowledgeHistoricalGap()` write an audit entry with the gaps, the reason and the reviewer in the same transaction, in the reviewed chain (#163).
+- **Historical gap count.** `audit:verify --json` reports gaps covered by inventoried evidence as `historical_gaps`, apart from the retention `gaps` (#163).
 
 ### Changed
 
 - **Gaps awaiting review.** `audit:verify` reports a historical gap that the evidence migration inventoried under the new `reviews` key, with its seal positions and a `predates_retention_floors` hint, instead of a missing chain start or a broken link. Verification continues past it, so later problems in the chain are still found, and the exit code stays 1 until the gap is acknowledged (#163).
+- **Breaking: required reviewer.** `Audit::acknowledgeHistoricalGap()` now requires a reason and the stored reviewer model: `acknowledgeHistoricalGap($organisationId, $firstPosition, $reason, $reviewer)` (#163).
 
 ### Fixed
 
-- **Retention purge.** The purge skips a chain with an unacknowledged historical gap, as it already did for historical breaks, and reports it in `failedChains`. The expired-context pass now skips these chains too (#163).
+- **Retention purge.** The purge skips a chain with an unacknowledged historical gap, as it already did for historical breaks, and reports it in `failedChains`. The expired-context pass and `Audit::clearExpiredContext()` leave these chains unchanged too (#163).
 
 ### Upgrade notes
 
-- No new migration and no configuration change. Installs that purged audit rows before 1.0.0-rc.14 must review and acknowledge their historical gaps. See [UPGRADING](./UPGRADING.md#from-100-rc15-to-100-rc16).
+- No new migration and no configuration change. Installs that purged audit rows before 1.0.0-rc.14 must review and acknowledge their historical gaps, and callers of `Audit::acknowledgeHistoricalGap()` must pass a reason and the reviewer. See [UPGRADING](./UPGRADING.md#from-100-rc15-to-100-rc16).
 
 ## [1.0.0-rc.15] - 2026-12-27
 

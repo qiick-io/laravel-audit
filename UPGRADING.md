@@ -7,6 +7,28 @@ release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
 The package has no new migration and no configuration change.
 
+### Breaking: gap acknowledgement requires a reason and a reviewer
+
+`Audit::acknowledgeHistoricalGap()` now takes a required reason and the stored
+model of the reviewer:
+
+```php
+// Before
+Audit::acknowledgeHistoricalGap($organisationId, $firstPosition);
+
+// After
+Audit::acknowledgeHistoricalGap($organisationId, $firstPosition, $reason, $reviewer);
+```
+
+The call writes an audit entry with the gap, the reason and the reviewer as
+causer in the same transaction, or rolls back. The entry stays in the reviewed
+chain: the organisation's chain, or the instance chain for `null`. Logging
+settings, a bound credential and the organisation resolver do not change it.
+Update product maintenance commands and runbooks that call the method or show
+it in examples.
+
+### Historical gaps await review
+
 Installs that purged audit rows before 1.0.0-rc.14 have gaps without retention
 receipts. The evidence migration recorded them as historical gaps. The record
 does not show which logs or legal holds the missing rows had, so verification
@@ -14,8 +36,10 @@ accepts such a gap only after a trusted review. `audit:verify --json` now lists
 these gaps under a separate `reviews` key, apart from `breaks`. Each entry has
 `organisation_id`, `first_position`, `last_position` and a
 `predates_retention_floors` hint. Verification checks the rest of the chain
-past them and exits 1 until they are acknowledged. The retention job skips
-these chains, including the expired-context pass, and lists them in
+past them and exits 1 until they are acknowledged. The report counts gaps
+covered by this inventoried evidence as `historical_gaps`, apart from the
+retention `gaps`. The retention job skips these chains, including the
+expired-context pass and `Audit::clearExpiredContext()`, and lists them in
 `RetentionPurgeResultData::$failedChains`.
 
 A product upgrade command can treat a report whose only findings are under
@@ -30,11 +54,10 @@ acknowledgement per chain from trusted maintenance code:
 Audit::acknowledgeHistoricalGaps($organisationId, $firstPositions, $reason, $reviewer);
 ```
 
-Use `null` for the instance chain. Pass the first positions from the report you
-reviewed, so a gap that appears later needs its own review. The call writes an
-audit entry with the gaps, the reason and the reviewer. `Audit::acknowledgeHistoricalGap()`
-accepts the same optional reason and reviewer. Acknowledgements recorded
-earlier stay valid. Run `php artisan audit:verify --json` again afterwards.
+Use `null` for the instance chain. Pass the first positions, as integers, from
+the report you reviewed, so a gap that appears later needs its own review.
+Acknowledgements recorded earlier stay valid. Run `php artisan audit:verify --json`
+again afterwards.
 
 ## From 1.0.0-rc.14 to 1.0.0-rc.15
 

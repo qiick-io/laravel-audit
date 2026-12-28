@@ -3,7 +3,8 @@
 Run `php artisan audit:verify --json` from monitoring against the audit
 write connection after the hourly seal. It emits one JSON object. `verified`
 is the number of verified rows, `gaps` is the number of gaps covered by
-retention receipts, `breaks` maps each affected organisation UUID or `instance` to
+retention receipts, `historical_gaps` is the number of gaps covered by evidence
+the migration inventoried (reviewed or awaiting review), `breaks` maps each affected organisation UUID or `instance` to
 its first verification problem, `reviews` maps each chain to the historical gaps
 that await review, and `warnings` lists overdue unsealed rows.
 Empty `breaks` and `reviews` objects yield exit 0. A chain break or a gap
@@ -39,8 +40,10 @@ records of the earlier release. After the review, trusted maintenance code
 records it once per chain with
 `Audit::acknowledgeHistoricalGaps($organisationId, $firstPositions, $reason, $reviewer)`.
 Pass the first positions from the report you reviewed. A gap that appears
-later needs its own review. The call writes an audit entry with the gaps,
-the reason and the reviewer.
+later needs its own review. The reason and the reviewer, a stored model, are
+required. The call writes an audit entry with the gaps, the reason and the
+reviewer in the same transaction. A product's own `Audit::clearExpiredContext()`
+call also leaves these chains unchanged until the review.
 
 ## Overdue unsealed rows
 

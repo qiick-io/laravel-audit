@@ -40,7 +40,7 @@ final class Audit
     }
 
     /** Acknowledge one inventoried gap after a trusted operator checks the archive. */
-    public static function acknowledgeHistoricalGap(?string $organisationId, int $firstPosition, ?string $reason = null, ?Model $reviewer = null): void
+    public static function acknowledgeHistoricalGap(?string $organisationId, int $firstPosition, string $reason, Model $reviewer): void
     {
         ActivityChainService::acknowledgeHistoricalGap($organisationId, $firstPosition, $reason, $reviewer);
     }
@@ -50,7 +50,7 @@ final class Audit
      *
      * @param  list<int>  $firstPositions
      */
-    public static function acknowledgeHistoricalGaps(?string $organisationId, array $firstPositions, string $reason, ?Model $reviewer = null): void
+    public static function acknowledgeHistoricalGaps(?string $organisationId, array $firstPositions, string $reason, Model $reviewer): void
     {
         ActivityChainService::acknowledgeHistoricalGaps($organisationId, $firstPositions, $reason, $reviewer);
     }
@@ -110,8 +110,11 @@ final class Audit
     public static function clearExpiredContext(Builder $expired, array $ids, array $contextKeys): int
     {
         $action = new ClearExpiredContextAction(config(), RetentionPurgeService::contextKeys($contextKeys, 'The context keys'));
+        $activity = Activity::newConfiguredModel();
+        // A chain awaiting review stays unchanged, as in the scheduled purge.
+        $blocked = array_keys(ActivityChainService::blockedPartitions($activity->getConnection(), $activity->getTable()));
 
-        return $action->execute(RetentionPurgeService::fromConfig(config())->clearableRows($expired), $ids);
+        return $action->execute(RetentionPurgeService::fromConfig(config())->clearableRows($expired)->whereNotIn('chain_partition', $blocked), $ids);
     }
 
     /**
