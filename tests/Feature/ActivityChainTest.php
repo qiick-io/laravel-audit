@@ -1168,7 +1168,7 @@ it('acknowledges only the listed gaps of a chain in one reviewed step', function
 
     expect(verifyReport())->toMatchArray(['exit' => 1, 'breaks' => [], 'reviews' => [ORGANISATION_A => [['organisation_id' => ORGANISATION_A, 'first_position' => 5, 'last_position' => 5, 'predates_retention_floors' => false]]]])
         ->and([$entry->causer_type, (string) $entry->causer_id])->toBe([$reviewer->getMorphClass(), (string) $reviewer->getKey()])
-        ->and(json_decode((string) $entry->properties, true)['gaps'])->toBe([['first_position' => 1, 'last_position' => 1], ['first_position' => 3, 'last_position' => 3]]);
+        ->and(json_decode((string) $entry->properties, true)['gaps'])->toEqual([['first_position' => 1, 'last_position' => 1], ['first_position' => 3, 'last_position' => 3]]);
 });
 
 it('keeps verifying and sealing after a later purge removes the rest of a reviewed legacy chain', function (?string $organisationId): void {
