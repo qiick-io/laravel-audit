@@ -67,6 +67,7 @@ CLASSES=(
   'Qiick\Audit\Anonymisation\AuditRowBytesExpression'
   'Qiick\Audit\Export\AuditExporter'
   'Qiick\Audit\Services\SettingsChangeLogService'
+  'Qiick\Audit\Support\PackageWrittenActivityEventInventory'
   'Qiick\Audit\Testing\FakeAuditAnonymiser'
   'Qiick\Audit\Testing\FakeOrganisationResolver'
 )
