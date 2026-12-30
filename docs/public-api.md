@@ -294,19 +294,23 @@ the impersonating principal's public id, and erasure will clear it like
 
 Fleet products label every `activity_log.event` for the UI and enforce coverage
 with `ActivityEventLabelsTest` and the Feature-suite label guard (app-ui
-`standards/rules/backend.md`, "Logging and audit"). This package writes only the
-event names below; adopters must ship a human-readable
-`activity.events.<event>` string in **every** shipped locale (`en`, `de`, `it`,
-and any others the product exposes). Use the same spelling as the stored
-`event` value.
+`standards/rules/backend.md`, "Logging and audit"). Adopters must ship a
+human-readable `activity.events.<event>` string in **every** shipped locale
+(`en`, `de`, `it`, and any others the product exposes). Use the same spelling
+as the stored `event` value.
+
+This package writes the event names in the table below. When
+`qiick/laravel-settings` is installed, `SettingsChangeLogService` records each
+settings write in log `settings` with the operation name from
+`SettingsWriter` (`created`, `updated`, `cleared`).
 
 | `event` value | When the package writes it |
 | --- | --- |
 | `anonymised` | An erasure proof row in log `audit` after batch or direct anonymisation. |
 | `historical-gaps-acknowledged` | A trusted review of inventoried chain gaps (`Audit::acknowledgeHistoricalGap(s)`). |
-
-Settings change logging uses the product's own operation names via
-`SettingsChangeLogService`; those labels belong to the product, not this table.
+| `created` | A new setting value through `SettingsChangeLogService` (default settings integration). |
+| `updated` | A changed setting value through `SettingsChangeLogService`. |
+| `cleared` | A removed setting value through `SettingsChangeLogService`. |
 
 ## Events
 

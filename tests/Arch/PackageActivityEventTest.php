@@ -2,21 +2,31 @@
 
 declare(strict_types=1);
 
-use Qiick\Audit\Services\ActivityChainService;
+use Qiick\Audit\Support\PackageWrittenActivityEventInventory;
 
 /**
- * Events this package writes to activity_log.event must stay listed in
- * docs/public-api.md so adopters can ship activity.events.* labels in every locale.
+ * The inventory in src and the "Activity log event labels" table in
+ * docs/public-api.md must list the same event names.
  */
-it('documents every package-written activity log event in public-api.md', function (): void {
+it('lists the same activity log events in public-api.md as the package inventory', function (): void {
     $publicApi = (string) file_get_contents(dirname(__DIR__, 2).'/docs/public-api.md');
 
-    $writtenEvents = [
-        ActivityChainService::ERASURE_EVENT,
-        ActivityChainService::GAP_REVIEW_EVENT,
-    ];
+    $sectionStart = strpos($publicApi, '## Activity log event labels');
 
-    foreach ($writtenEvents as $eventName) {
-        expect($publicApi)->toContain('`'.$eventName.'`');
-    }
+    expect($sectionStart)->not->toBeFalse();
+
+    $sectionEnd = strpos($publicApi, '## Events', $sectionStart);
+    $section = $sectionEnd === false
+        ? substr($publicApi, $sectionStart)
+        : substr($publicApi, $sectionStart, $sectionEnd - $sectionStart);
+
+    preg_match_all('/^\| `([a-z][a-z0-9._-]*)` \|/m', $section, $tableMatches);
+
+    $documentedEvents = array_values(array_unique($tableMatches[1]));
+    sort($documentedEvents);
+
+    $inventoryEvents = PackageWrittenActivityEventInventory::eventNames();
+    sort($inventoryEvents);
+
+    expect($documentedEvents)->toBe($inventoryEvents);
 });
