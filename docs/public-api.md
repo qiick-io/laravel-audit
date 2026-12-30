@@ -290,6 +290,24 @@ package removes a caller's value and writes none yet. When it does, it will be
 the impersonating principal's public id, and erasure will clear it like
 `api_key_created_by`.
 
+## Activity log event labels
+
+Fleet products label every `activity_log.event` for the UI and enforce coverage
+with `ActivityEventLabelsTest` and the Feature-suite label guard (app-ui
+`standards/rules/backend.md`, "Logging and audit"). This package writes only the
+event names below; adopters must ship a human-readable
+`activity.events.<event>` string in **every** shipped locale (`en`, `de`, `it`,
+and any others the product exposes). Use the same spelling as the stored
+`event` value.
+
+| `event` value | When the package writes it |
+| --- | --- |
+| `anonymised` | An erasure proof row in log `audit` after batch or direct anonymisation. |
+| `historical-gaps-acknowledged` | A trusted review of inventoried chain gaps (`Audit::acknowledgeHistoricalGap(s)`). |
+
+Settings change logging uses the product's own operation names via
+`SettingsChangeLogService`; those labels belong to the product, not this table.
+
 ## Events
 
 - `Qiick\Audit\Events\ActivityAnonymisedEvent` after a direct `AuditAnonymiserContract::anonymise()` call commits, with the anonymised row count `rows`.
