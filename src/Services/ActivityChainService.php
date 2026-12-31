@@ -73,6 +73,9 @@ final class ActivityChainService
      */
     public const string EVIDENCE_INITIALISED_EVENT = 'chain-evidence-initialised';
 
+    /** The audit entry that records a trusted review of a chain evidence initialisation. */
+    public const string INITIALISATION_REVIEW_EVENT = 'chain-initialisation-acknowledged';
+
     public const string ERASED_IDS_PROPERTY = 'anonymised_public_ids';
 
     public const string ERASED_ROWS_PROPERTY = 'anonymised_rows';
@@ -99,6 +102,23 @@ final class ActivityChainService
     private const string ACKNOWLEDGED_GAP = 'acknowledged-gap';
 
     private const string ACKNOWLEDGED_BREAK = 'acknowledged-break';
+
+    /** Signed record of the first seal of a chain. */
+    private const string CHAIN_START = 'chain-start';
+
+    /** Signed record of the evidence migration signing existing rows; it awaits a trusted review. */
+    private const string INITIALISATION = 'chain-initialisation';
+
+    private const string ACKNOWLEDGED_INITIALISATION = 'acknowledged-initialisation';
+
+    /**
+     * Chain records live above every seal position (2^62), so no receipt range can reach them.
+     * The checkpoint manifest covers them, so deleting one breaks the chain.
+     */
+    private const int CHAIN_RECORD_POSITION_FLOOR = 4611686018427387904;
+
+    /** @var list<string> */
+    private const array CHAIN_RECORD_KINDS = [self::CHAIN_START, self::INITIALISATION, self::ACKNOWLEDGED_INITIALISATION];
 
     /**
      * Columns that never change after the write and identify no person.
@@ -232,8 +252,10 @@ final class ActivityChainService
                     $recordId = self::insertAuditEntry($activity, $connection, $partition, self::EVIDENCE_INITIALISED_EVENT, 'Audit chain evidence initialised',
                         ['rows' => $chainRows, 'head_position' => $position], null);
 
-                    // Sealed onto the head before the checkpoint, so removing it breaks the chain. After a
-                    // damaged head it stays unsealed until the reviewed acknowledgement of that break.
+                    // The signed initialisation record binds every initialisation to the checkpoint, also after a damaged
+                    // head. The entry is sealed onto a valid head; after a damaged one it waits for the reviewed break.
+                    self::recordChain($connection, $table, $partition, self::INITIALISATION, $position, $contentHash, $recordedAt, $hashes);
+
                     if ($hasValidHead) {
                         $record = $connection->table($table)->useWritePdo()->where('id', $recordId)->sole();
                         self::sealRow($connection, $table, $record, $contentHash, $createdAt, ++$position, $hashes);
@@ -244,6 +266,54 @@ final class ActivityChainService
                     self::saveCheckpoint($connection, $table, $partition, $position, $contentHash, $createdAt, $hashes);
                 }
             }
+        });
+    }
+
+    /** Appends a signed chain record above the seal positions, before the caller saves the checkpoint. */
+    private static function recordChain(ConnectionInterface $connection, string $table, string $partition, string $kind, int $lastPosition, string $contentHash, string $createdAt, ActivityHashService $hashes): void
+    {
+        $latest = (int) self::text(self::evidence($connection, $table)->where('chain_partition', $partition)
+            ->where('first_position', '>=', self::CHAIN_RECORD_POSITION_FLOOR)->max('first_position'));
+        $record = (object) [
+            'activity_table' => $table, 'chain_partition' => $partition, 'first_position' => max($latest + 1, self::CHAIN_RECORD_POSITION_FLOOR + 1),
+            'last_position' => $lastPosition, 'content_hash' => $contentHash, 'created_at' => $createdAt, 'kind' => $kind,
+        ];
+        $connection->table(self::EVIDENCE_TABLE)->insert([...(array) $record, 'digest' => $hashes->hash(self::evidencePayload($record))]);
+    }
+
+    /**
+     * Acknowledge one chain evidence initialisation after a trusted operator compares the chain
+     * with independent evidence. `$sequence` is the one `audit:verify --json` listed.
+     */
+    public static function acknowledgeChainInitialisation(?string $organisationId, int $sequence, string $reason, Model $reviewer): void
+    {
+        if ($sequence <= 0 || ($organisationId !== null && ! Str::isUuid($organisationId))) {
+            throw new InvalidArgumentException('A chain initialisation requires a chain and a positive sequence.');
+        }
+
+        $reviewerReference = self::reviewerReference($reason, $reviewer, 'Acknowledging a chain initialisation requires a reason and a stored reviewer.');
+        $activity = Activity::newConfiguredModel();
+        $connection = $activity->getConnection();
+        $table = $activity->getTable();
+        $hashes = ActivityHashService::fromConfig(app(ConfigRepository::class));
+        $partition = strtolower($organisationId ?? '');
+
+        $connection->transaction(function () use ($activity, $connection, $table, $sequence, $partition, $hashes, $reason, $reviewerReference): void {
+            $evidence = self::evidence($connection, $table)->where('chain_partition', $partition);
+            $checkpoint = (clone $evidence)->where('first_position', self::CHECKPOINT_POSITION)->lockForUpdate()->first();
+            $query = (clone $evidence)->where('first_position', self::CHAIN_RECORD_POSITION_FLOOR + $sequence);
+            $record = $query->lockForUpdate()->first();
+
+            if ($checkpoint === null || ! self::hasAuthenticCheckpoint($evidence, $checkpoint, $hashes)
+                || $record === null || $record->kind !== self::INITIALISATION || ! self::hasAuthenticReceipt($record, $hashes)) {
+                throw new RuntimeException('There is no authenticated chain initialisation awaiting acknowledgement at that sequence.');
+            }
+
+            $record->kind = self::ACKNOWLEDGED_INITIALISATION;
+            $query->update(['kind' => $record->kind, 'digest' => $hashes->hash(self::evidencePayload($record))]);
+            self::refreshCheckpoint($connection, $table, $partition, $checkpoint, $hashes);
+            self::insertAuditEntry($activity, $connection, $partition, self::INITIALISATION_REVIEW_EVENT, 'Chain evidence initialisation acknowledged after review',
+                ['sequence' => $sequence, 'reason' => $reason], $reviewerReference);
         });
     }
 
@@ -630,6 +700,11 @@ final class ActivityChainService
         }
 
         if ($chainPosition > $checkpointPosition) {
+            if ($checkpoint === null) {
+                // The first seal of a chain leaves a signed, dated start record that verification reports.
+                self::recordChain($connection, $table, $chainKey ?? '', self::CHAIN_START, $chainPosition, self::text($previousHash), Carbon::now('UTC')->format('Y-m-d H:i:s'), $hashes);
+            }
+
             self::saveCheckpoint($connection, $table, $chainKey ?? '', $chainPosition, self::text($previousHash), self::text($previousCreatedAt), $hashes);
         }
 
@@ -668,7 +743,7 @@ final class ActivityChainService
      * The proofs and the rows come from one snapshot, so an erasure or a context
      * expiry that commits meanwhile is no break.
      *
-     * @return array{verified: int, gaps: int, historical_gaps: int, breaks: array<string, string>, reviews: array<string, list<array{organisation_id: ?string, first_position: int, last_position: int, predates_retention_floors: bool}>>, initialisations: array<string, list<array{organisation_id: ?string, seal_position: ?int, created_at: string}>>, warnings: list<string>}
+     * @return array{verified: int, gaps: int, historical_gaps: int, breaks: array<string, string>, reviews: array<string, list<array{organisation_id: ?string, first_position: int, last_position: int, predates_retention_floors: bool}>>, initialisations: array<string, list<array{organisation_id: ?string, sequence: int, created_at: string, is_acknowledged: bool}>>, starts: array<string, list<array{organisation_id: ?string, sequence: int, created_at: string}>>, warnings: list<string>}
      */
     public function verify(ConfigRepository $config): array
     {
@@ -677,7 +752,7 @@ final class ActivityChainService
         return AuditSnapshotService::read($activityModel->getConnection(), fn (): array => $this->verifySnapshot($activityModel, $config));
     }
 
-    /** @return array{verified: int, gaps: int, historical_gaps: int, breaks: array<string, string>, reviews: array<string, list<array{organisation_id: ?string, first_position: int, last_position: int, predates_retention_floors: bool}>>, initialisations: array<string, list<array{organisation_id: ?string, seal_position: ?int, created_at: string}>>, warnings: list<string>} */
+    /** @return array{verified: int, gaps: int, historical_gaps: int, breaks: array<string, string>, reviews: array<string, list<array{organisation_id: ?string, first_position: int, last_position: int, predates_retention_floors: bool}>>, initialisations: array<string, list<array{organisation_id: ?string, sequence: int, created_at: string, is_acknowledged: bool}>>, starts: array<string, list<array{organisation_id: ?string, sequence: int, created_at: string}>>, warnings: list<string>} */
     private function verifySnapshot(Activity $activityModel, ConfigRepository $config, bool $allowsHistoricalFindings = false): array
     {
         $connection = $activityModel->getConnection();
@@ -686,7 +761,7 @@ final class ActivityChainService
         $hashes = ActivityHashService::fromConfig($config);
         // Missing rows of any log were protected at least until the longest minimum age.
         $longestRetentionFloor = $now->copy()->subDays(RetentionPurgeService::fromConfig($config)->securityRetentionDays);
-        $report = ['verified' => 0, 'gaps' => 0, 'historical_gaps' => 0, 'breaks' => [], 'reviews' => [], 'initialisations' => [], 'warnings' => []];
+        $report = ['verified' => 0, 'gaps' => 0, 'historical_gaps' => 0, 'breaks' => [], 'reviews' => [], 'initialisations' => [], 'starts' => [], 'warnings' => []];
         $erasedRowDigests = $this->erasedRowDigests($connection, $table, $hashes, $report['breaks']);
 
         $chainKeys = $connection->table($table)->useWritePdo()->distinct()->pluck('chain_key')->map(self::text(...))->all();
@@ -750,14 +825,33 @@ final class ActivityChainService
             }
 
             // An upgrade from a release without chain evidence initialises each chain once; any other one rebuilt its evidence.
-            $initialisations = self::chain($connection->table($table)->useWritePdo(), $chainKey)
-                ->where('log_name', self::ERASURE_LOG_NAME)->where('event', self::EVIDENCE_INITIALISED_EVENT)->orderBy('id')->get(['chain_position', 'created_at']);
+            foreach ((clone $chainEvidence)->whereIn('kind', self::CHAIN_RECORD_KINDS)->orderBy('first_position')->get() as $record) {
+                if (! self::hasAuthenticReceipt($record, $hashes)) {
+                    $report['breaks'][$chainName] ??= 'the chain start or initialisation record does not verify';
 
-            foreach ($initialisations as $initialisation) {
-                $sealPosition = $initialisation->chain_position === null ? null : (int) self::text($initialisation->chain_position);
-                $createdAt = self::utc($initialisation->created_at)->format('Y-m-d\\TH:i:s\\Z');
-                $report['initialisations'][$chainName][] = ['organisation_id' => $chainKey, 'seal_position' => $sealPosition, 'created_at' => $createdAt];
-                $report['warnings'][] = "chain {$chainName}: chain evidence initialised by the migration at {$createdAt}".($sealPosition === null ? ', not sealed yet' : " (seal position {$sealPosition})");
+                    continue;
+                }
+
+                $createdAt = self::utc($record->created_at);
+                $entry = ['organisation_id' => $chainKey, 'sequence' => (int) self::text($record->first_position) - self::CHAIN_RECORD_POSITION_FLOOR, 'created_at' => $createdAt->format('Y-m-d\\TH:i:s\\Z')];
+
+                if ($record->kind === self::CHAIN_START) {
+                    $report['starts'][$chainName][] = $entry;
+                    $earliest = (clone $positionedChain)->whereNotNull('chain_position')->min('created_at');
+
+                    if ($earliest !== null && self::utc($earliest)->isBefore($createdAt->copy()->subMinutes(self::UNSEALED_WARNING_MINUTES))) {
+                        $report['warnings'][] = "chain {$chainName}: first sealed at {$entry['created_at']}, after entries dated from ".self::utc($earliest)->format('Y-m-d\\TH:i:s\\Z');
+                    }
+
+                    continue;
+                }
+
+                $entry['is_acknowledged'] = $record->kind === self::ACKNOWLEDGED_INITIALISATION;
+                $report['initialisations'][$chainName][] = $entry;
+
+                if (! $entry['is_acknowledged']) {
+                    $report['warnings'][] = "chain {$chainName}: chain evidence initialised at {$entry['created_at']} (sequence {$entry['sequence']}) awaits review";
+                }
             }
 
             foreach ($acknowledgedBreaks as $acknowledgedBreak) {
@@ -1081,7 +1175,7 @@ final class ActivityChainService
         self::saveCheckpoint($connection, $table, $partition, (int) self::text($checkpoint->last_position), self::text($checkpoint->content_hash), self::text($checkpoint->created_at), $hashes);
     }
 
-    /** @return Generator<string> Expired holds stay covered until deletion and historical breaks stay covered after acknowledgement. */
+    /** @return Generator<string> Expired holds stay covered until deletion; historical breaks and chain records stay covered after acknowledgement. */
     private static function checkpointManifest(ConnectionInterface $connection, string $table, string $partition): Generator
     {
         yield "audit-holds:v1\n";
@@ -1096,7 +1190,7 @@ final class ActivityChainService
         }
 
         $breaks = self::evidence($connection, $table)->where('chain_partition', $partition)
-            ->whereIn('kind', [self::HISTORICAL_BREAK, self::ACKNOWLEDGED_BREAK]);
+            ->whereIn('kind', [self::HISTORICAL_BREAK, self::ACKNOWLEDGED_BREAK, ...self::CHAIN_RECORD_KINDS]);
 
         foreach ($breaks->lazyById(self::CHUNK_SIZE, 'first_position') as $break) {
             yield from self::evidencePayload($break);

@@ -102,8 +102,9 @@ final readonly class ActivityHashService
             $key = self::keyBytes($configuredKey, $path, $usesAppKey);
             $keyId = hash('sha256', $key);
 
+            // A key listed twice keeps its earliest retirement.
             if ($validUntil !== null && $keyId !== array_key_first($keysById)) {
-                $validUntilById[$keyId] = $validUntil;
+                $validUntilById[$keyId] = min($validUntilById[$keyId] ?? $validUntil, $validUntil);
             }
 
             $keysById[$keyId] ??= $key;
@@ -120,8 +121,11 @@ final readonly class ActivityHashService
     {
         $validUntil = $configuredKey['valid_until'] ?? null;
         $validUntil = is_string($validUntil) ? DateTimeImmutable::createFromFormat(self::VALID_UNTIL_FORMAT, $validUntil) : false;
+        // PHP rolls 2026-02-31 or hour 25 over into a later date and reports it only as a warning.
+        $parseErrors = DateTimeImmutable::getLastErrors();
 
-        if (array_keys($configuredKey) !== ['key', 'valid_until'] || $validUntil === false) {
+        if (array_keys($configuredKey) !== ['key', 'valid_until'] || $validUntil === false
+            || ($parseErrors !== false && ($parseErrors['warning_count'] > 0 || $parseErrors['error_count'] > 0))) {
             throw new InvalidArgumentException("{$path} entries must be a key or a key with an ISO 8601 valid_until date.");
         }
 

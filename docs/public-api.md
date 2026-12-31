@@ -137,6 +137,13 @@ acknowledged, sealing can continue. At a damaged tail the signed acknowledgement
 provides the new checkpoint anchor. Verification reports the acknowledged break
 and continues checking the surrounding history and new entries.
 
+`Audit::acknowledgeChainInitialisation(?string $organisationId, int $sequence, string $reason, Model $reviewer): void`
+signs the review of one evidence initialisation that `audit:verify --json`
+listed under `initialisations` with that `sequence`. It requires a non-blank
+reason and a stored reviewer, and writes a `chain-initialisation-acknowledged`
+audit entry in the same transaction. It fails without changes when the record
+does not await review or does not verify.
+
 `Audit::withStatementLimits(Closure $work): mixed` runs a product's own purge
 step with the lock and statement timeouts of `audit.prune` and returns its result.
 
@@ -313,6 +320,7 @@ settings write in log `settings` with the operation name from
 | `historical-gaps-acknowledged` | A trusted review of inventoried chain gaps (`Audit::acknowledgeHistoricalGap(s)`). |
 | `historical-break-acknowledged` | A trusted review of a recorded chain break (`Audit::acknowledgeHistoricalBreak`). |
 | `chain-evidence-initialised` | The evidence migration signed the existing rows of a chain, once per chain. |
+| `chain-initialisation-acknowledged` | A trusted review of a chain evidence initialisation (`Audit::acknowledgeChainInitialisation`). |
 | `created` | A new setting value through `SettingsChangeLogService` (default settings integration). |
 | `updated` | A changed setting value through `SettingsChangeLogService`. |
 | `cleared` | A removed setting value through `SettingsChangeLogService`. |
@@ -345,8 +353,10 @@ settings write in log `settings` with the operation name from
   organisation (`docs/reference-schema.md`, "Hash chain"). It seals healthy
   chains, reports each chain blocked by a failed head check and exits non-zero
   if any head check fails.
-- `audit:verify`: walks every chain end to end; exits non-zero on the first
-  break of any chain and warns about unsealed rows older than 65 minutes.
+- `audit:verify`: walks every chain end to end; exits 1 on the first break of
+  any chain or a gap awaiting review, exits 2 when the chains verify but an
+  evidence initialisation awaits review, and warns about unsealed rows older
+  than 65 minutes.
   `--json` emits the report documented in the [verification runbook](runbooks/audit-verification.md).
 
 ## Publish tags

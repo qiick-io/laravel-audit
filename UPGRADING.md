@@ -27,28 +27,50 @@ rolls back. Update product maintenance commands and runbooks that call it, and
 add the event label `activity.events.historical-break-acknowledged` in every
 locale.
 
-### The evidence migration records each initialisation in the chain
+### The evidence migration records each initialisation, and it awaits review
 
-When the evidence migration signs existing sealed rows, it now seals one audit
-entry with the event `chain-evidence-initialised` onto each chain, in the same
-transaction, before it saves the chain's checkpoint. The entry holds the number
-of rows it signed and the position of the old head. `audit:verify` reports every
-such entry as a warning and lists it under a new `initialisations` key of
-`--json`, with its seal position and date. The exit code does not change.
+When the evidence migration signs existing sealed rows, it now writes a signed
+initialisation record for each chain into `audit_chain_evidence` and covers it
+with the chain's checkpoint, in the same transaction. It also seals one audit
+entry with the event `chain-evidence-initialised` onto the chain, holding the
+number of rows it signed and the position of the old head. If the head was
+damaged, that entry waits unsealed until the reviewed acknowledgement of the
+break; the signed record is written either way.
 
-- An install that upgrades from 1.0.0-rc.13 or earlier gets one entry per chain
+`audit:verify` lists every record under a new `initialisations` key of
+`--json`, with its `sequence`, date and `is_acknowledged`. While one awaits
+review and nothing else fails, `audit:verify` exits **2** and prints a warning.
+Breaks and gaps awaiting review still exit 1. After comparing the chain with
+protected backups or exports, record the review once per record:
+
+```php
+Audit::acknowledgeChainInitialisation($organisationId, $sequence, $reason, $reviewer);
+```
+
+The call requires a reason and a stored reviewer, re-signs the record and writes
+a `chain-initialisation-acknowledged` audit entry in the same transaction.
+
+- An install that upgrades from 1.0.0-rc.13 or earlier gets one record per chain
   that has sealed rows. A retry after a failed first run, for example when MySQL
   committed the schema change and the data step rolled back, also leaves one.
+  Review and acknowledge them after the deploy.
 - An install that already ran the migration in 1.0.0-rc.14 to 1.0.0-rc.16 gets
   none, because the migration does not run again.
-- Any other entry, or a second one in a chain, means the migration signed the
-  chain again. Treat it as an incident: compare the chain with protected
-  backups or exports, and check the deploy log and the `migrations` table.
+- Any other record means the migration signed the chain again. Treat it as an
+  incident: compare the chain with protected backups or exports, and check the
+  deploy log and the `migrations` table before acknowledging it.
 
-If the head of a chain was damaged, the entry stays unsealed until the reviewed
-acknowledgement of that break. Add the event label
-`activity.events.chain-evidence-initialised` in every locale, and teach
-monitoring to alert on a new `initialisations` entry.
+Update monitoring that treats every non-zero exit of `audit:verify` alike if it
+should tell the two apart. Add the event labels
+`activity.events.chain-evidence-initialised` and
+`activity.events.chain-initialisation-acknowledged` in every locale.
+
+### The first seal of a chain leaves a signed start record
+
+The first `audit:seal` of a new chain writes a signed start record that the
+checkpoint covers. `audit:verify --json` lists it under a new `starts` key with
+its date, and warns when the chain's oldest sealed entry is more than 65 minutes
+older than that first seal. Chains that already existed have no start record.
 
 ### `audit.security_log_names` extends the built-in `auth` log
 
@@ -70,7 +92,8 @@ the date to a `base64:` key:
 AUDIT_CHAIN_PREVIOUS_KEYS=base64:<old key>@2026-12-31T12:00:00Z
 ```
 
-Boot refuses a malformed entry. Use the moment the key stopped signing, after
+Boot refuses a malformed entry or a date that does not exist, such as
+`2026-02-31`. A key listed twice keeps its earliest date. Use the moment the key stopped signing, after
 the last seal and receipt with that key. See the
 [key rotation runbook](docs/runbooks/audit-verification.md#key-rotation). If you
 published the configuration, copy the new parsing of `AUDIT_CHAIN_PREVIOUS_KEYS`.

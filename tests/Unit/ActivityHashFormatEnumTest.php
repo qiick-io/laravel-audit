@@ -92,6 +92,22 @@ it('signs with the current key only and verifies a retired key up to its valid-u
         ->and($rotated->verifies($newHash, CANONICAL_PAYLOAD, new DateTimeImmutable('2030-01-01T00:00:00Z')))->toBeTrue();
 });
 
+it('keeps the earliest retirement of a previous key listed twice', function (): void {
+    $oldKey = str_repeat('a', 32);
+    $config = new Repository(['audit' => ['chain' => ['key' => $oldKey]]]);
+    $oldHash = ActivityHashService::fromConfig($config)->hash(CANONICAL_PAYLOAD);
+    $config->set('audit.chain.key', str_repeat('b', 32));
+    $config->set('audit.chain.previous_keys', [
+        ['key' => $oldKey, 'valid_until' => '2026-12-31T00:00:00Z'],
+        ['key' => $oldKey, 'valid_until' => '2027-12-31T00:00:00Z'],
+        $oldKey,
+    ]);
+    $rotated = ActivityHashService::fromConfig($config);
+
+    expect($rotated->verifies($oldHash, CANONICAL_PAYLOAD, new DateTimeImmutable('2026-12-31T00:00:00Z')))->toBeTrue()
+        ->and($rotated->verifies($oldHash, CANONICAL_PAYLOAD, new DateTimeImmutable('2027-01-01T00:00:00Z')))->toBeFalse();
+});
+
 it('never retires the current key through a previous entry', function (): void {
     $key = str_repeat('a', 32);
     $hashes = ActivityHashService::fromConfig(new Repository(['audit' => ['chain' => [
@@ -110,6 +126,9 @@ it('rejects a malformed retired key entry', function (mixed $entry, string $mess
 })->with([
     'date without offset' => [['key' => str_repeat('a', 32), 'valid_until' => '2026-12-31T00:00:00'], 'audit.chain.previous_keys entries must be a key or a key with an ISO 8601 valid_until date.'],
     'date only' => [['key' => str_repeat('a', 32), 'valid_until' => '2026-12-31'], 'audit.chain.previous_keys entries must be a key or a key with an ISO 8601 valid_until date.'],
+    'impossible day' => [['key' => str_repeat('a', 32), 'valid_until' => '2026-02-31T12:00:00Z'], 'audit.chain.previous_keys entries must be a key or a key with an ISO 8601 valid_until date.'],
+    'month 13' => [['key' => str_repeat('a', 32), 'valid_until' => '2026-13-01T12:00:00Z'], 'audit.chain.previous_keys entries must be a key or a key with an ISO 8601 valid_until date.'],
+    'hour 25' => [['key' => str_repeat('a', 32), 'valid_until' => '2026-12-01T25:00:00Z'], 'audit.chain.previous_keys entries must be a key or a key with an ISO 8601 valid_until date.'],
     'missing date' => [['key' => str_repeat('a', 32)], 'audit.chain.previous_keys entries must be a key or a key with an ISO 8601 valid_until date.'],
     'unknown field' => [['key' => str_repeat('a', 32), 'valid_until' => '2026-12-31T00:00:00Z', 'note' => 'x'], 'audit.chain.previous_keys entries must be a key or a key with an ISO 8601 valid_until date.'],
     'short key' => [['key' => 'short', 'valid_until' => '2026-12-31T00:00:00Z'], 'audit.chain.previous_keys must supply 32 key bytes.'],

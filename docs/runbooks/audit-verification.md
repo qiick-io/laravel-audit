@@ -6,11 +6,13 @@ is the number of verified rows, `gaps` is the number of gaps covered by
 retention receipts, `historical_gaps` is the number of gaps covered by evidence
 the migration inventoried (reviewed or awaiting review), `breaks` maps each affected organisation UUID or `instance` to
 its first verification problem, `reviews` maps each chain to the historical gaps
-that await review, `initialisations` maps each chain to the entries the evidence
-migration sealed when it signed existing rows, and `warnings` lists overdue
-unsealed rows, acknowledged historical breaks and those initialisations.
-Empty `breaks` and `reviews` objects yield exit 0. A chain break or a gap
-awaiting review yields exit 1. Alert on non-empty warnings independently of
+that await review, `initialisations` maps each chain to the signed records the
+evidence migration left when it signed existing rows, `starts` maps each chain
+to the signed record of its first seal, and `warnings` lists overdue unsealed
+rows, acknowledged historical breaks, initialisations awaiting review and late
+first seals. Empty `breaks` and `reviews` objects yield exit 0. A chain break
+or a gap awaiting review yields exit 1. Otherwise an initialisation awaiting
+review yields exit 2. Alert on non-empty warnings independently of
 the exit code. Treat an absent or
 invalid report as a failed monitoring run.
 
@@ -71,14 +73,26 @@ call also leaves these chains unchanged until the review.
 
 ## Evidence initialisations
 
-The evidence migration seals one `chain-evidence-initialised` entry onto each
-chain whose existing rows it signs. Each entry under `initialisations` has the
-`organisation_id`, its `seal_position` (`null` while it waits behind a damaged
-head) and its `created_at` date. An upgrade from 1.0.0-rc.13 or earlier leaves
-one per chain, dated at that deploy. Record those dates in the monitoring
-baseline. Any new entry means the migration signed the chain again: treat it as
-a chain break, preserve the deploy log and the `migrations` table, and compare
-the chain with protected backups or exports.
+The evidence migration leaves one signed initialisation record for each chain
+whose existing rows it signs. Each record under `initialisations` has the
+`organisation_id`, a `sequence`, its `created_at` date and `is_acknowledged`.
+An upgrade from 1.0.0-rc.13 or earlier leaves one per chain, dated at that
+deploy. Any other record means the migration signed the chain again: treat it
+as a chain break, preserve the deploy log and the `migrations` table, and
+compare the chain with protected backups or exports.
+
+After the review, trusted maintenance code records it once per record with
+`Audit::acknowledgeChainInitialisation($organisationId, $sequence, $reason, $reviewer)`.
+Verification then lists the record as acknowledged and no longer exits 2.
+
+## Chain starts
+
+The first seal of a chain leaves a signed start record, listed under `starts`
+with its date. Verification warns when the oldest sealed entry of the chain is
+more than 65 minutes older than that first seal. That happens when the scheduler
+did not run for a while, and also when the seal state of a chain was rebuilt.
+Compare such a chain with
+protected backups or exports and with the scheduler logs.
 
 ## Overdue unsealed rows
 
@@ -133,7 +147,8 @@ key ID in each stored tag to select the active or a previous key.
    purge has run: give it the moment it stopped signing as `valid_until`, an
    ISO 8601 date with an offset. In `AUDIT_CHAIN_PREVIOUS_KEYS` write
    `base64:<key>@2026-12-31T12:00:00Z`; in a published config write
-   `['key' => ..., 'valid_until' => '2026-12-31T12:00:00Z']`. The key then
+   `['key' => ..., 'valid_until' => '2026-12-31T12:00:00Z']`. Boot refuses a
+   date that does not exist, and a key listed twice keeps its earliest date. The key then
    verifies only entries whose signed date is not after that moment, so a copy
    of it cannot sign entries dated later. The date compares with the date the
    entry signs, so it does not stop an entry backdated before it. APP_KEY-derived

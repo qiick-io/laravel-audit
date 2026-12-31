@@ -55,6 +55,12 @@ final class Audit
         ActivityChainService::acknowledgeHistoricalGaps($organisationId, $firstPositions, $reason, $reviewer);
     }
 
+    /** Acknowledge one evidence initialisation listed by `audit:verify --json` after a trusted operator reviews the chain. */
+    public static function acknowledgeChainInitialisation(?string $organisationId, int $sequence, string $reason, Model $reviewer): void
+    {
+        ActivityChainService::acknowledgeChainInitialisation($organisationId, $sequence, $reason, $reviewer);
+    }
+
     /** Acknowledge a migration-recorded break after a trusted operator preserves and reviews the evidence. */
     public static function acknowledgeHistoricalBreak(?string $organisationId, int $position, string $reason, Model $reviewer): void
     {

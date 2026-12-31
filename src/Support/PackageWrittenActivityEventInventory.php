@@ -24,6 +24,7 @@ final class PackageWrittenActivityEventInventory
             ActivityChainService::GAP_REVIEW_EVENT,
             ActivityChainService::BREAK_REVIEW_EVENT,
             ActivityChainService::EVIDENCE_INITIALISED_EVENT,
+            ActivityChainService::INITIALISATION_REVIEW_EVENT,
             'created',
             'updated',
             'cleared',

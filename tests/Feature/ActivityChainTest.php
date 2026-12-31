@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
 use Qiick\Audit\Audit;
 use Qiick\Audit\AuditContext;
+use Qiick\Audit\Console\Commands\VerifyActivityChainCommand;
 use Qiick\Audit\Contracts\AuditAnonymiserContract;
 use Qiick\Audit\Contracts\OrganisationResolverContract;
 use Qiick\Audit\Data\AnonymisationReportData;
@@ -45,6 +46,8 @@ uses(DatabaseMigrations::class);
 
 const ORGANISATION_A = '0193a3b0-7c1d-7000-8000-0000000000aa';
 const ORGANISATION_B = '0193a3b0-7c1d-7000-8000-0000000000bb';
+/** Chain start and initialisation records live above every seal position. */
+const CHAIN_RECORD_FLOOR = 4611686018427387904;
 const CHAIN_EVIDENCE_PAYLOAD_FIELDS = ['activity_table', 'chain_partition', 'first_position', 'last_position', 'previous_hash', 'content_hash', 'created_at', 'kind', 'holds_digest'];
 
 beforeEach(function (): void {
@@ -81,6 +84,15 @@ function verifyChains(): array
 function gapReviewer(): AuthenticatableRecord
 {
     return AuthenticatableRecord::query()->create(['name' => 'Reviewer']);
+}
+
+/** Acknowledges every evidence initialisation awaiting review, as an operator does after a reviewed upgrade. */
+function acknowledgeInitialisations(): void
+{
+    foreach (DB::table('audit_chain_evidence')->where('kind', 'chain-initialisation')->get() as $record) {
+        Audit::acknowledgeChainInitialisation($record->chain_partition === '' ? null : $record->chain_partition,
+            (int) $record->first_position - CHAIN_RECORD_FLOOR, 'Compared with the archived export', gapReviewer());
+    }
 }
 
 function sealChains(): int
@@ -380,11 +392,12 @@ it('fails verification and sealing when a sealed partition lacks its checkpoint'
     DB::table('audit_chain_evidence')->where('first_position', 0)->delete();
     DB::table('activity_log')->where('id', $tail)->delete();
     $candidate = chainRow(ORGANISATION_A);
+    $evidence = DB::table('audit_chain_evidence')->get()->all();
 
     expect(verifyChains()['exit'])->toBe(1)
         ->and(app(ActivityChainService::class)->seal())->toBe(['sealed' => 0, 'failed_chains' => [ORGANISATION_A]])
         ->and(DB::table('activity_log')->where('id', $candidate)->value('content_hash'))->toBeNull()
-        ->and(DB::table('audit_chain_evidence')->count())->toBe(0);
+        ->and(DB::table('audit_chain_evidence')->get()->all())->toEqual($evidence);
 });
 
 it('requires authenticated hold state before pruning a sealed row', function (): void {
@@ -464,7 +477,7 @@ it('preserves chain continuity across pruning and sealing when every old row exp
         ->and(DB::table('activity_log')->whereIn('id', [$first, $second])->exists())->toBeFalse()
         ->and(verifyChains()['output'])->toContain('Verified 0 rows; 1 gaps');
 
-    $receipt = DB::table('audit_chain_evidence')->where('first_position', '>', 0)->sole();
+    $receipt = DB::table('audit_chain_evidence')->where('first_position', '>', 0)->where('first_position', '<', CHAIN_RECORD_FLOOR)->sole();
     expect((int) $receipt->first_position)->toBe(1)
         ->and((int) $receipt->last_position)->toBe(2)
         ->and($receipt->content_hash)->toBe($lastHash);
@@ -599,7 +612,7 @@ it('rolls back a retention deletion when its receipt cannot commit', function ()
 
     expect(fn () => $purger->purge(0))->toThrow(RuntimeException::class, 'Simulated retention receipt failure.')
         ->and(DB::table('activity_log')->where('id', $expired)->exists())->toBeTrue()
-        ->and(DB::table('audit_chain_evidence')->count())->toBe(1)
+        ->and(DB::table('audit_chain_evidence')->count())->toBe(2)
         ->and($purger->purge(0)->securityRows)->toBe(1)
         ->and(verifyChains()['exit'])->toBe(0);
 });
@@ -638,6 +651,7 @@ it('initialises a checkpoint and retention state for pre-upgrade sealed rows in 
         }
     });
     $migration->up();
+    acknowledgeInitialisations();
 
     expect($lockedFirstRow)->toBeTrue()
         ->and(DB::table('audit_chain_evidence')->where('first_position', 0)->exists())->toBeTrue()
@@ -795,9 +809,10 @@ it('acknowledges a historical break and seals new rows while preserving the orig
         expect((clone $checkpoint)->value('content_hash'))->toBe($break->value('digest'));
     }
 
-    // The new row, the signed review entry and, after a damaged head, the initialisation entry.
+    acknowledgeInitialisations();
+    // The new row, both signed review entries and, after a damaged head, the initialisation entry.
     $this->travel(ActivityChainService::SEAL_DELAY_MINUTES + 1)->minutes();
-    expect(sealChains())->toBe($isTail ? 3 : 2)
+    expect(sealChains())->toBe($isTail ? 4 : 3)
         ->and(DB::table('activity_log')->where('event', ActivityChainService::BREAK_REVIEW_EVENT)->sole())
         ->toMatchObject(['log_name' => 'audit', 'organisation_id' => ORGANISATION_A, 'causer_type' => (new AuthenticatableRecord)->getMorphClass()])
         ->and(verifyChains()['exit'])->toBe(0)
@@ -841,14 +856,14 @@ it('waits for acknowledgements of every adjacent historical break', function ():
 
     Audit::acknowledgeHistoricalBreak(null, 1, 'Reviewed', gapReviewer());
     $initialisedAt = now('UTC')->format('Y-m-d\\TH:i:s\\Z');
+    acknowledgeInitialisations();
     $this->travel(ActivityChainService::SEAL_DELAY_MINUTES + 1)->minutes();
-    // The initialisation entry waited behind the damaged head, then the new row and both review entries.
-    expect(sealChains())->toBe(4)
+    // The initialisation entry waited behind the damaged head, then the new row and the three review entries.
+    expect(sealChains())->toBe(5)
         ->and(Artisan::call('audit:verify', ['--json' => true]))->toBe(0)
         ->and(json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR))->toMatchArray([
-            'initialisations' => ['instance' => [['organisation_id' => null, 'seal_position' => 3, 'created_at' => $initialisedAt]]],
+            'initialisations' => ['instance' => [['organisation_id' => null, 'sequence' => 1, 'created_at' => $initialisedAt, 'is_acknowledged' => true]]],
             'warnings' => [
-                "chain instance: chain evidence initialised by the migration at {$initialisedAt} (seal position 3)",
                 'chain instance: acknowledged historical break at seal position 1',
                 'chain instance: acknowledged historical break at seal position 2',
             ],
@@ -891,7 +906,8 @@ it('retries the evidence migration when the schema exists and the backfill rolle
 
     expect(DB::table('activity_log')->where('id', $sealed)->value('retention_digest'))->toBeString()
         ->and(DB::table('activity_log')->where('event', ActivityChainService::EVIDENCE_INITIALISED_EVENT)->count())->toBe(1)
-        ->and(verifyChains()['exit'])->toBe(0);
+        ->and(DB::table('audit_chain_evidence')->where('kind', 'chain-initialisation')->count())->toBe(1)
+        ->and(verifyChains()['exit'])->toBe(VerifyActivityChainCommand::PENDING_INITIALISATION);
 });
 
 it('seals one initialisation entry onto each chain the evidence migration signs, before its checkpoint', function (): void {
@@ -901,23 +917,35 @@ it('seals one initialisation entry onto each chain the evidence migration signs,
     $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
     $migration->down();
     $migration->up();
-    $initialisedAt = now('UTC')->format('Y-m-d\\TH:i:s\\Z');
+    $initialisedAt = now('UTC')->format('Y-m-d\TH:i:s\Z');
     $entries = DB::table('activity_log')->where('event', ActivityChainService::EVIDENCE_INITIALISED_EVENT)->orderBy('chain_partition')->get();
     $instanceEntry = $entries->firstWhere('chain_partition', '');
+    $record = DB::table('audit_chain_evidence')->where('chain_partition', '')->where('kind', 'chain-initialisation')->sole();
     $report = verifyReport();
 
     expect($entries)->toHaveCount(2)
         ->and($instanceEntry)->toMatchObject(['log_name' => 'audit', 'chain_position' => 3, 'causer_type' => null, 'organisation_id' => null])
         ->and($instanceEntry->previous_hash)->toBe(DB::table('activity_log')->where('id', $instanceRows[1])->value('content_hash'))
         ->and(json_decode($instanceEntry->properties, true))->toBe(['organisation_id' => null, 'rows' => 2, 'head_position' => 2])
+        ->and([(int) $record->first_position, (int) $record->last_position])->toBe([CHAIN_RECORD_FLOOR + 1, 2])
         ->and(DB::table('audit_chain_evidence')->where('chain_partition', '')->where('first_position', 0)->value('last_position'))->toBe(3)
-        ->and($report['exit'])->toBe(0)
+        ->and($report['exit'])->toBe(VerifyActivityChainCommand::PENDING_INITIALISATION)
         ->and($report['verified'])->toBe(5)
         ->and($report['initialisations'])->toBe([
-            'instance' => [['organisation_id' => null, 'seal_position' => 3, 'created_at' => $initialisedAt]],
-            ORGANISATION_A => [['organisation_id' => ORGANISATION_A, 'seal_position' => 2, 'created_at' => $initialisedAt]],
+            'instance' => [['organisation_id' => null, 'sequence' => 1, 'created_at' => $initialisedAt, 'is_acknowledged' => false]],
+            ORGANISATION_A => [['organisation_id' => ORGANISATION_A, 'sequence' => 1, 'created_at' => $initialisedAt, 'is_acknowledged' => false]],
         ])
-        ->and(verifyChains()['output'])->toContain("chain instance: chain evidence initialised by the migration at {$initialisedAt} (seal position 3)");
+        ->and(verifyChains()['output'])->toContain("chain instance: chain evidence initialised at {$initialisedAt} (sequence 1) awaits review");
+
+    Audit::acknowledgeChainInitialisation(null, 1, 'Upgrade from the release before chain evidence', gapReviewer());
+    expect(verifyReport()['exit'])->toBe(VerifyActivityChainCommand::PENDING_INITIALISATION);
+    Audit::acknowledgeChainInitialisation(ORGANISATION_A, 1, 'Upgrade from the release before chain evidence', gapReviewer());
+    $acknowledged = verifyReport();
+
+    expect($acknowledged['exit'])->toBe(0)
+        ->and($acknowledged['initialisations']['instance'][0]['is_acknowledged'])->toBeTrue()
+        ->and(DB::table('activity_log')->where('event', ActivityChainService::INITIALISATION_REVIEW_EVENT)->count())->toBe(2)
+        ->and(fn () => Audit::acknowledgeChainInitialisation(null, 1, 'Again', gapReviewer()))->toThrow(RuntimeException::class);
 
     DB::table('activity_log')->where('id', $instanceEntry->id)->delete();
 
@@ -925,17 +953,38 @@ it('seals one initialisation entry onto each chain the evidence migration signs,
         ->and(verifyChains()['output'])->toContain('chain instance: the end of the chain does not match its seal checkpoint');
 });
 
-it('reports a re-run of the evidence migration over a log rebuilt by a database writer', function (bool $hasEarlierInitialisation): void {
+it('requires a reason, a stored reviewer and an authentic record to acknowledge a chain initialisation', function (): void {
+    chainRow(null);
+    sealChains();
+    $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
+    $migration->down();
+    $migration->up();
+    $record = DB::table('audit_chain_evidence')->where('kind', 'chain-initialisation');
+
+    expect(fn () => Audit::acknowledgeChainInitialisation(null, 1, ' ', gapReviewer()))->toThrow(InvalidArgumentException::class, 'requires a reason and a stored reviewer')
+        ->and(fn () => Audit::acknowledgeChainInitialisation(null, 0, 'Reviewed', gapReviewer()))->toThrow(InvalidArgumentException::class)
+        ->and(fn () => Audit::acknowledgeChainInitialisation('not-a-uuid', 1, 'Reviewed', gapReviewer()))->toThrow(InvalidArgumentException::class)
+        ->and(fn () => Audit::acknowledgeChainInitialisation(null, 2, 'Reviewed', gapReviewer()))->toThrow(RuntimeException::class);
+
+    (clone $record)->update(['created_at' => '2000-01-01 00:00:00']);
+
+    expect(fn () => Audit::acknowledgeChainInitialisation(null, 1, 'Reviewed', gapReviewer()))->toThrow(RuntimeException::class)
+        ->and(verifyChains())->toMatchArray(['exit' => 1])
+        ->and(DB::table('activity_log')->where('event', ActivityChainService::INITIALISATION_REVIEW_EVENT)->exists())->toBeFalse();
+});
+
+it('reports a re-run of the evidence migration over a log rebuilt by a database writer', function (bool $hasEarlierInitialisation, bool $damagesHead): void {
     $held = chainRow(null, 'held evidence', minutesAgo: 60 * 24 * 800);
-    chainRow(null, 'middle', minutesAgo: 60 * 24 * 10);
+    $middle = chainRow(null, 'middle', minutesAgo: 60 * 24 * 10);
     $tail = chainRow(null, 'tail', minutesAgo: 10);
     sealChains();
     $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
 
     if ($hasEarlierInitialisation) {
-        // An install upgraded from a release without chain evidence.
+        // An install upgraded from a release without chain evidence, reviewed after the upgrade.
         $migration->down();
         $migration->up();
+        acknowledgeInitialisations();
     }
 
     Audit::placeLegalHold([DB::table('activity_log')->where('id', $held)->value('public_id')], now('UTC')->addYears(5));
@@ -946,20 +995,71 @@ it('reports a re-run of the evidence migration over a log rebuilt by a database 
     DB::table('audit_chain_evidence')->delete();
     DB::table('activity_log')->where('id', '>=', $tail)->delete();
     DB::table('activity_log')->update(['retention_digest' => null, 'retain_until' => null]);
+
+    if ($damagesHead) {
+        DB::table('activity_log')->where('id', $middle)->update(['event' => 'changed']);
+    }
+
     expect(verifyChains()['exit'])->toBe(1);
 
     $migration->up();
-    $rebuiltAt = now('UTC')->format('Y-m-d\\TH:i:s\\Z');
+    $rebuiltAt = now('UTC')->format('Y-m-d\TH:i:s\Z');
+
+    if ($damagesHead) {
+        // The unsealed entry goes too, and a single review of the break would have hidden the rebuild.
+        DB::table('activity_log')->where('event', ActivityChainService::EVIDENCE_INITIALISED_EVENT)->delete();
+        Audit::acknowledgeHistoricalBreak(null, 2, 'Reviewed', gapReviewer());
+    }
+
     $report = verifyReport();
 
-    expect(collect($report['initialisations']['instance'] ?? [])->pluck('created_at')->last())->toBe($rebuiltAt)
-        ->and($report['warnings'])->toContain("chain instance: chain evidence initialised by the migration at {$rebuiltAt} (seal position 3)")
-        ->and(verifyChains()['output'])->toContain("chain evidence initialised by the migration at {$rebuiltAt}");
+    expect($report['exit'])->toBe(VerifyActivityChainCommand::PENDING_INITIALISATION)
+        ->and($report['initialisations']['instance'])->toBe([['organisation_id' => null, 'sequence' => 1, 'created_at' => $rebuiltAt, 'is_acknowledged' => false]])
+        ->and($report['warnings'])->toContain("chain instance: chain evidence initialised at {$rebuiltAt} (sequence 1) awaits review");
 
-    // Removing the record of the rebuild breaks the signed chain.
-    DB::table('activity_log')->where('event', ActivityChainService::EVIDENCE_INITIALISED_EVENT)->delete();
+    // Removing the signed record of the rebuild breaks the checkpoint.
+    DB::table('audit_chain_evidence')->where('kind', 'chain-initialisation')->delete();
+    expect(verifyChains())->toMatchArray(['exit' => 1])
+        ->and(verifyChains()['output'])->toContain('chain instance: the end of the chain does not match its seal checkpoint');
+})->with([
+    'fresh install' => [false, false],
+    'upgraded install' => [true, false],
+    'damaged head' => [false, true],
+]);
+
+it('reports a chain the seal restarts after every seal column and its evidence were cleared', function (): void {
+    $held = chainRow(null, 'held evidence', minutesAgo: 60 * 24 * 800);
+    chainRow(null, 'middle', minutesAgo: 60 * 24 * 10);
+    $tail = chainRow(null, 'tail', minutesAgo: 30);
+    $this->travelTo(now('UTC')->subDays(800)->addMinutes(10));
+    expect(sealChains())->toBe(1);
+    $this->travelBack();
+    $this->travelTo(now('UTC')->setDate(2026, 12, 1)->setTime(12, 0));
+    expect(sealChains())->toBe(2);
+    $start = DB::table('audit_chain_evidence')->where('kind', 'chain-start')->sole();
+    Audit::placeLegalHold([DB::table('activity_log')->where('id', $held)->value('public_id')], now('UTC')->addYears(5));
+    $report = verifyReport();
+
+    expect($report['exit'])->toBe(0)
+        ->and($report['starts'])->toBe(['instance' => [['organisation_id' => null, 'sequence' => 1, 'created_at' => Carbon\Carbon::parse($start->created_at, 'UTC')->format('Y-m-d\TH:i:s\Z')]]])
+        ->and($report['warnings'])->toBe([]);
+
+    // Database write access only: the start record cannot go alone.
+    DB::table('audit_chain_evidence')->where('kind', 'chain-start')->delete();
     expect(verifyChains()['exit'])->toBe(1);
-})->with(['fresh install' => false, 'upgraded install' => true]);
+
+    // Every seal column and all evidence go, and the next seal signs the rows as a new chain.
+    $this->travel(1)->hour();
+    DB::table('audit_chain_evidence')->delete();
+    DB::table('activity_log')->where('id', $tail)->delete();
+    DB::table('activity_log')->update(array_fill_keys(['chain_position', 'content_hash', 'previous_hash', 'previous_created_at', 'personal_salt', 'personal_digest', 'retention_digest', 'retain_until'], null));
+    expect(sealChains())->toBe(2);
+    $restartedAt = now('UTC')->format('Y-m-d\TH:i:s\Z');
+    $restarted = verifyReport();
+
+    expect($restarted['starts']['instance'])->toBe([['organisation_id' => null, 'sequence' => 1, 'created_at' => $restartedAt]])
+        ->and($restarted['warnings'])->toContain('chain instance: first sealed at '.$restartedAt.', after entries dated from '.now('UTC')->subHour()->subDays(800)->format('Y-m-d\TH:i:s\Z'));
+});
 
 it('resumes the evidence migration after the backfill committed and the migration was not recorded', function (?string $organisationId): void {
     foreach (range(1, 8) as $entry) {
@@ -969,6 +1069,7 @@ it('resumes the evidence migration after the backfill committed and the migratio
     $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
     $migration->down();
     $migration->up();
+    acknowledgeInitialisations();
     $evidence = DB::table('audit_chain_evidence')->orderBy('chain_partition')->orderBy('first_position')->get()->all();
 
     $migration->up();
@@ -1027,7 +1128,8 @@ it('refuses to resume the evidence migration when a partition holds receipts wit
     DB::table('activity_log')->where('chain_key', ORGANISATION_A)->delete();
     DB::table('audit_chain_evidence')->where('chain_partition', ORGANISATION_A)->where('first_position', 0)->delete();
 
-    expect(DB::table('audit_chain_evidence')->where('chain_partition', ORGANISATION_A)->count())->toBe(1)
+    // The historical gap and the initialisation record.
+    expect(DB::table('audit_chain_evidence')->where('chain_partition', ORGANISATION_A)->count())->toBe(2)
         ->and(fn () => $migration->up())->toThrow(RuntimeException::class, 'chain '.ORGANISATION_A.': the seal checkpoint is missing');
 });
 
@@ -1207,6 +1309,7 @@ it('reports a pre-upgrade purge gap at the chain start for review and verifies a
     // The purge before the evidence table removed the oldest rows without a receipt.
     DB::table('activity_log')->whereIn('id', array_slice($ids, 0, 10))->delete();
     $migration->up();
+    acknowledgeInitialisations();
     $chainName = $organisationId ?? 'instance';
     $report = verifyReport();
 
@@ -1346,6 +1449,7 @@ it('counts reviewed historical gaps apart from retention gaps', function (): voi
     $migration->down();
     DB::table('activity_log')->where('id', $missing)->delete();
     $migration->up();
+    acknowledgeInitialisations();
     Audit::acknowledgeHistoricalGap(ORGANISATION_A, 1, 'Reviewed', gapReviewer());
     RetentionPurgeService::fromConfig(config())->purge(365);
 
@@ -1392,6 +1496,7 @@ it('classifies the checkpoint interval like the row walk after a purge empties a
     $migration->down();
     DB::table('activity_log')->where('id', $ids[0])->delete();
     $migration->up();
+    acknowledgeInitialisations();
     Audit::acknowledgeHistoricalGap($organisationId, 1, 'Reviewed', gapReviewer());
     expect(verifyReport())->toMatchArray(['exit' => 0, 'gaps' => 0, 'historical_gaps' => 1]);
 
@@ -1410,6 +1515,7 @@ it('counts a purged tail as retention when an earlier gap of the chain was revie
     $migration->down();
     DB::table('activity_log')->where('id', $missing)->delete();
     $migration->up();
+    acknowledgeInitialisations();
     Audit::acknowledgeHistoricalGap(null, 1, 'Reviewed', gapReviewer());
     RetentionPurgeService::fromConfig(config())->purge(365);
 
@@ -1460,6 +1566,7 @@ it('keeps verifying and sealing after a later purge removes the rest of a review
 
     expect(RetentionPurgeService::fromConfig(config())->purge(365)->failedChains)->toBe([$organisationId ?? 'instance']);
 
+    acknowledgeInitialisations();
     Audit::acknowledgeHistoricalGap($organisationId, 1, 'Reviewed', gapReviewer());
     $purge = RetentionPurgeService::fromConfig(config())->purge(365);
     $added = chainRow($organisationId, minutesAgo: 10, attributes: ['log_name' => 'general']);
@@ -1490,6 +1597,7 @@ it('skips a chain with an unacknowledged historical gap during the retention pur
         ->and(DB::table('activity_log')->where('id', $old)->exists())->toBeTrue()
         ->and(DB::table('activity_log')->where('id', $otherOld)->exists())->toBeFalse();
 
+    acknowledgeInitialisations();
     Audit::acknowledgeHistoricalGap(ORGANISATION_A, 2, 'Reviewed', gapReviewer());
     RetentionPurgeService::fromConfig(config())->purge(365);
 
@@ -1519,6 +1627,7 @@ it('records the reviewer and reason of a historical break acknowledgement in the
     $migration->down();
     DB::table('activity_log')->whereIn('id', $rows)->update(['event' => 'changed']);
     $migration->up();
+    acknowledgeInitialisations();
     $reviewer = gapReviewer();
 
     Audit::acknowledgeHistoricalBreak(ORGANISATION_A, 1, 'Matches the archived row.', $reviewer);
@@ -1821,13 +1930,15 @@ it('signs the retention and checkpoint fields in the canonical order', function 
     Audit::placeLegalHold([$row->value('public_id')], now('UTC')->addDay());
 
     $held = $row->sole();
-    $checkpoint = DB::table('audit_chain_evidence')->where('chain_partition', ORGANISATION_A)->sole();
+    $checkpoint = DB::table('audit_chain_evidence')->where('chain_partition', ORGANISATION_A)->where('first_position', 0)->sole();
+    $start = DB::table('audit_chain_evidence')->where('chain_partition', ORGANISATION_A)->where('kind', 'chain-start')->sole();
+    $startRecord = expectedEvidencePayload($start, CHAIN_EVIDENCE_PAYLOAD_FIELDS)."\n".expectedPayloadLine('digest', $start->digest);
     $retention = expectedEvidencePayload($held, ['id', 'public_id', 'chain_key', 'chain_position', 'content_hash', 'log_name', 'created_at', 'is_erasure_record', 'retain_until']);
     $hold = expectedEvidencePayload($held, ['id', 'public_id', 'retain_until', 'retention_digest']);
     $evidence = expectedEvidencePayload($checkpoint, CHAIN_EVIDENCE_PAYLOAD_FIELDS);
 
     expect($held->retention_digest)->toBe('sha256:v1:'.hash('sha256', "audit-retention:v1\n{$retention}"))
-        ->and($checkpoint->holds_digest)->toBe('sha256:v1:'.hash('sha256', "audit-holds:v1\n{$hold}\n"))
+        ->and($checkpoint->holds_digest)->toBe('sha256:v1:'.hash('sha256', "audit-holds:v1\n{$hold}\naudit-chain-evidence:v1\n{$startRecord}\n"))
         ->and($checkpoint->digest)->toBe('sha256:v1:'.hash('sha256', "audit-chain-evidence:v1\n{$evidence}"));
 });
 
@@ -2139,7 +2250,11 @@ it('reports verification results as structured JSON without changing its exit st
         ->and($report['verified'])->toBe(1)
         ->and($report['gaps'])->toBe(0)
         ->and($report['breaks'][ORGANISATION_B])->toContain('personal data changed')
-        ->and($report['warnings'])->toBe(['chain instance: 1 unsealed rows older than 65 minutes']);
+        ->and($report['warnings'])->toBe([
+            'chain instance: 1 unsealed rows older than 65 minutes',
+            'chain '.ORGANISATION_A.': first sealed at 2026-12-01T12:00:00Z, after entries dated from 2026-12-01T10:54:00Z',
+            'chain '.ORGANISATION_B.': first sealed at 2026-12-01T12:00:00Z, after entries dated from 2026-12-01T10:54:00Z',
+        ]);
 });
 
 it('verifies a retention gap when a late commit expires before its seal predecessor', function (): void {
