@@ -850,6 +850,26 @@ trusted. The application's database credentials are trusted with the table.
 - Authorization of who may read the log, and escaping when it is rendered.
 - Externa 1.x's backfill and dual write (A12).
 
+**Known limits.**
+
+- **Deleted sealed entries.** With the keyed chain (the default),
+  `audit:verify` reports a deleted sealed entry whatever its log and age: it
+  accepts a gap only with a retention receipt that the purge signed after it
+  checked the entry's signed log name and retention inputs. A security entry
+  deleted between `audit.retention_days` and `audit.security_retention_days`
+  is therefore a break. With `audit.chain.keyed = false` a database writer can
+  recompute every digest and receipt, so verification proves nothing against
+  that writer.
+- **Buffered logging outside production.** An entry the database refuses
+  stays in the activity buffer, and every later flush of that process fails
+  with the same `AuditWriteException` until the process ends. Production
+  refuses the buffer at boot, so this affects only local, test and staging
+  processes that turn it on.
+- **Verification memory.** `audit:verify` keeps one digest per erased entry
+  in memory, about 0.65 KiB each. See the
+  [verification runbook](./docs/runbooks/audit-verification.md) for the
+  measured numbers and how to raise the limit.
+
 How each standard the design names is met: [docs/standards-traceability.md](./docs/standards-traceability.md).
 
 ## Deprecation policy
