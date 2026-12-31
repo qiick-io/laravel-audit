@@ -162,9 +162,11 @@ key ID in each stored tag to select the active or a previous key.
    entry signs, so it does not stop an entry backdated before it. APP_KEY-derived
    previous keys take no date.
 
-Rotation does not revoke a key. A previous key verifies every tag that carries
-its key ID, whenever the tag was written. After a key leak, whoever holds the
-key and can write to the audit database can sign entries that verify. Rotate,
+Rotation does not revoke a key. A previous key without `valid_until` verifies
+every tag that carries its key ID, whenever the tag was written; with
+`valid_until` it still verifies every entry dated up to that moment. After a key
+leak, whoever holds the key and can write to the audit database can sign
+entries that verify. Rotate,
 then compare the entries signed with the leaked key against independent
 evidence before relying on them.
 
