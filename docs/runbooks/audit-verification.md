@@ -88,11 +88,14 @@ Verification then lists the record as acknowledged and no longer exits 2.
 ## Chain starts
 
 The first seal of a chain leaves a signed start record, listed under `starts`
-with its date. Verification warns when the oldest sealed entry of the chain is
-more than 65 minutes older than that first seal. That happens when the scheduler
-did not run for a while, and also when the seal state of a chain was rebuilt.
-Compare such a chain with
-protected backups or exports and with the scheduler logs.
+with its date. When the oldest entry of that first seal is more than 65 minutes
+old, the record is an initialisation instead and awaits review, with exit 2.
+That happens when the scheduler did not run for a while, and also when the seal
+state of a chain was rebuilt. Compare such a chain with protected backups or
+exports and with the scheduler logs, then acknowledge it as above.
+
+While an initialisation of a chain awaits review, the retention job leaves that
+chain alone and reports it as a failed chain.
 
 ## Overdue unsealed rows
 

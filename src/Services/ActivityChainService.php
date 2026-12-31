@@ -631,6 +631,7 @@ final class ActivityChainService
     private function sealChunk(ConnectionInterface $connection, string $table, ?string $chainKey, Carbon $cutoff, ActivityHashService $hashes, ?string $afterId): ?array
     {
         $progress = ['sealed' => 0, 'skipped' => 0, 'after_id' => null];
+        $oldestSealed = null;
         $evidence = self::evidence($connection, $table)->where('chain_partition', $chainKey ?? '');
         $checkpoint = (clone $evidence)->where('first_position', self::CHECKPOINT_POSITION)->lockForUpdate()->first();
         $head = self::head($connection, $table, $chainKey);
@@ -696,13 +697,17 @@ final class ActivityChainService
             self::sealRow($connection, $table, $row, $previousHash, $previousCreatedAt, ++$chainPosition, $hashes);
             $previousHash = $row->content_hash;
             $previousCreatedAt = $row->created_at;
+            $oldestSealed = $oldestSealed === null ? self::utc($row->created_at) : $oldestSealed->min(self::utc($row->created_at));
             $progress['sealed']++;
         }
 
         if ($chainPosition > $checkpointPosition) {
             if ($checkpoint === null) {
-                // The first seal of a chain leaves a signed, dated start record that verification reports.
-                self::recordChain($connection, $table, $chainKey ?? '', self::CHAIN_START, $chainPosition, self::text($previousHash), Carbon::now('UTC')->format('Y-m-d H:i:s'), $hashes);
+                // The first seal of a chain leaves a signed, dated start record. When the entries it signs waited
+                // longer than an hourly seal allows, the chain may have been reset, so the start awaits review.
+                $now = Carbon::now('UTC');
+                $isLate = $oldestSealed?->isBefore($now->copy()->subMinutes(self::UNSEALED_WARNING_MINUTES)) ?? false;
+                self::recordChain($connection, $table, $chainKey ?? '', $isLate ? self::INITIALISATION : self::CHAIN_START, $chainPosition, self::text($previousHash), $now->format('Y-m-d H:i:s'), $hashes);
             }
 
             self::saveCheckpoint($connection, $table, $chainKey ?? '', $chainPosition, self::text($previousHash), self::text($previousCreatedAt), $hashes);
@@ -837,11 +842,6 @@ final class ActivityChainService
 
                 if ($record->kind === self::CHAIN_START) {
                     $report['starts'][$chainName][] = $entry;
-                    $earliest = (clone $positionedChain)->whereNotNull('chain_position')->min('created_at');
-
-                    if ($earliest !== null && self::utc($earliest)->isBefore($createdAt->copy()->subMinutes(self::UNSEALED_WARNING_MINUTES))) {
-                        $report['warnings'][] = "chain {$chainName}: first sealed at {$entry['created_at']}, after entries dated from ".self::utc($earliest)->format('Y-m-d\\TH:i:s\\Z');
-                    }
 
                     continue;
                 }
@@ -1106,13 +1106,13 @@ final class ActivityChainService
 
     /**
      * Partitions the retention job leaves alone until a trusted review: a recorded
-     * historical break, or a historical gap that has not been acknowledged.
+     * historical break, or a historical gap or chain initialisation that has not been acknowledged.
      *
      * @return array<string, true>
      */
     public static function blockedPartitions(ConnectionInterface $connection, string $table): array
     {
-        $partitions = self::evidence($connection, $table)->whereIn('kind', [self::HISTORICAL_BREAK, self::HISTORICAL_GAP])
+        $partitions = self::evidence($connection, $table)->whereIn('kind', [self::HISTORICAL_BREAK, self::HISTORICAL_GAP, self::INITIALISATION])
             ->distinct()->pluck('chain_partition')->map(self::text(...))->all();
 
         return array_fill_keys($partitions, true);

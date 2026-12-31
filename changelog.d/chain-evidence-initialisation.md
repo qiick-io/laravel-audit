@@ -2,7 +2,7 @@
 
 - **Retired chain keys.** An entry of `audit.chain.previous_keys` can carry a `valid_until` date (`['key' => ..., 'valid_until' => '2026-12-31T12:00:00Z']`, or `base64:<key>@<date>` in `AUDIT_CHAIN_PREVIOUS_KEYS`). The retired key then verifies only entries whose signed date is not after it. Boot refuses a malformed entry or a date that does not exist, and a key listed twice keeps its earliest date.
 - **Evidence initialisations.** `audit:verify --json` lists the signed initialisation records of the evidence migration under a new `initialisations` key. While one awaits review, `audit:verify` exits 2. `Audit::acknowledgeChainInitialisation($organisationId, $sequence, $reason, $reviewer)` records the review and writes a `chain-initialisation-acknowledged` audit entry.
-- **Chain starts.** The first seal of a chain leaves a signed start record, listed under `starts` in `audit:verify --json`, and verification warns when the chain's oldest entry predates that first seal by more than 65 minutes.
+- **Chain starts.** The first seal of a chain leaves a signed start record, listed under `starts` in `audit:verify --json`. When the oldest entry of that first seal is more than 65 minutes old, the record awaits review like an initialisation.
 
 ### Changed
 
@@ -11,7 +11,7 @@
 
 ### Security
 
-- **Evidence migration.** When the evidence migration signs existing sealed rows, it writes a signed initialisation record for each chain that the checkpoint covers, and seals a `chain-evidence-initialised` audit entry onto the chain, in the same transaction, so every initialisation stays visible and awaits review. See [UPGRADING.md](UPGRADING.md#from-100-rc16-to-100-rc17).
+- **Evidence migration.** When the evidence migration signs existing sealed rows, it writes a signed initialisation record for each chain that the checkpoint covers, and seals a `chain-evidence-initialised` audit entry onto the chain, in the same transaction, so every initialisation stays visible and awaits review. The retention job leaves a chain alone while an initialisation of it awaits review. See [UPGRADING.md](UPGRADING.md#from-100-rc16-to-100-rc17).
 
 ### Upgrade notes
 

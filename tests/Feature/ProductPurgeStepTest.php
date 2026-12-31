@@ -45,7 +45,7 @@ it('clears the keys of the selected entries and keeps the chain verifiable', fun
     $cleared = invitationRow(731);
     $otherEvent = invitationRow(731, ['event' => 'updated']);
     $otherBatch = invitationRow(731);
-    $this->artisan('audit:seal')->assertSuccessful();
+    sealAsScheduled();
 
     expect(Audit::clearExpiredContext(DB::table('activity_log')->where('event', 'invited'), [$cleared, $otherEvent], ['email']))->toBe(1);
 

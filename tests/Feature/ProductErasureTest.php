@@ -81,7 +81,7 @@ it('erases in batches exactly what one erasure would, with a proof for each batc
     erasableRow(['causer_id' => '8', 'schema_version' => 1, 'description' => 'Somebody else']);
     $mine[] = erasableRow();
     $other = erasableRow(['causer_id' => '7']);
-    $this->artisan('audit:seal')->assertSuccessful();
+    sealAsScheduled();
     $anonymiser = app(ActivityAnonymiser::class);
 
     $first = $anonymiser->anonymiseBatch(batchSubject(), [strtoupper(BATCH_PUBLIC_ID)], limit: 2);
@@ -218,7 +218,7 @@ it('tells whether an entry concerns a person', function (array $attributes, arra
 it('records an erasure the product did itself', function (): void {
     $ids = [erasableRow(['causer_id' => '7']), erasableRow(['causer_id' => '7', 'retain_until' => now('UTC')])];
     $untouched = erasableRow(['causer_id' => '7']);
-    $this->artisan('audit:seal')->assertSuccessful();
+    sealAsScheduled();
     $publicIds = array_map(publicIdOf(...), $ids);
 
     DB::transaction(function () use ($ids, $publicIds): void {

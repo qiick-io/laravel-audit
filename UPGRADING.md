@@ -53,7 +53,24 @@ a `chain-initialisation-acknowledged` audit entry in the same transaction.
 - An install that upgrades from 1.0.0-rc.13 or earlier gets one record per chain
   that has sealed rows. A retry after a failed first run, for example when MySQL
   committed the schema change and the data step rolled back, also leaves one.
-  Review and acknowledge them after the deploy.
+  Review and acknowledge them after the deploy. A product with many
+  organisations can record the reviews from the report in one maintenance
+  command, once the operator has compared the chains:
+
+  ```php
+  Artisan::call('audit:verify', ['--json' => true]);
+  $report = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
+
+  foreach ($report['initialisations'] as $records) {
+      foreach ($records as $record) {
+          if (! $record['is_acknowledged']) {
+              Audit::acknowledgeChainInitialisation($record['organisation_id'], $record['sequence'], $reason, $reviewer);
+          }
+      }
+  }
+  ```
+
+  Acknowledge only records dated at that deploy.
 - An install that already ran the migration in 1.0.0-rc.14 to 1.0.0-rc.16 gets
   none, because the migration does not run again.
 - Any other record means the migration signed the chain again. Treat it as an
@@ -69,8 +86,19 @@ should tell the two apart. Add the event labels
 
 The first `audit:seal` of a new chain writes a signed start record that the
 checkpoint covers. `audit:verify --json` lists it under a new `starts` key with
-its date, and warns when the chain's oldest sealed entry is more than 65 minutes
-older than that first seal. Chains that already existed have no start record.
+its date. When the oldest entry of that first seal is more than 65 minutes old,
+for example after a scheduler outage, the record is an initialisation instead:
+it awaits review like one from the migration, with exit 2, until
+`Audit::acknowledgeChainInitialisation()` records the review. Chains that
+already existed have no start record.
+
+### The retention job waits for initialisation reviews
+
+`audit:prune`, `activitylog:clean` and `Audit::clearExpiredContext()` leave a
+chain alone while an initialisation of it awaits review, as they already do for
+historical gaps and breaks, and report it as a failed chain. After an upgrade
+from 1.0.0-rc.13 or earlier, the purge of each chain resumes with its
+acknowledgement.
 
 ### `audit.security_log_names` extends the built-in `auth` log
 
