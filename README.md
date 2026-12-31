@@ -167,6 +167,11 @@ not logged at all. Description placeholders read only attributes and
 relations already loaded on the model, never call a model method, and stay as
 written for a secret or a non-scalar value.
 
+The trait logs every changed attribute, also those in the model's `$hidden`.
+Hiding an attribute from serialisation does not keep it out of the log. Leave
+it out with `logExcept()`, or add its name to `audit.sensitive_attributes` to
+store `[redacted]`.
+
 The write path also applies the floor to caller-supplied `properties` before
 adding server attribution. A key containing a secret name part can still hold
 a number, boolean or null. Strings such as a `token_id` or `token_name` are
@@ -860,6 +865,15 @@ trusted. The application's database credentials are trusted with the table.
   is therefore a break. With `audit.chain.keyed = false` a database writer can
   recompute every digest and receipt, so verification proves nothing against
   that writer.
+- **Rollback.** A database writer who puts a chain and its rows in
+  `audit_chain_evidence` back to an earlier signed state passes
+  `audit:verify`, because every signature of that state is valid. The entries
+  sealed after it are then missing without a break. Only evidence kept outside
+  the database shows it (see "Independent audit evidence" above).
+- **Entries before sealing.** An entry is protected from the moment
+  `audit:seal` links it, five minutes to one hour after it was written. The
+  seal signs the entry as stored, with its `created_at`. An entry that a
+  database writer inserts with an old date is sealed at the end of its chain.
 - **Buffered logging outside production.** An entry the database refuses
   stays in the activity buffer, and every later flush of that process fails
   with the same `AuditWriteException` until the process ends. Production

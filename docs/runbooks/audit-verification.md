@@ -114,6 +114,12 @@ key ID in each stored tag to select the active or a previous key.
    digests, erasure proofs, checkpoints or retention receipts. Erasure records are excluded from pruning.
    Treat old signing keys as sensitive for the lifetime of those records.
 
+Rotation does not revoke a key. A previous key verifies every tag that carries
+its key ID, whenever the tag was written. After a key leak, whoever holds the
+key and can write to the audit database can sign entries that verify. Rotate,
+then compare the entries signed with the leaked key against independent
+evidence before relying on them.
+
 Switching from APP_KEY derivation to a dedicated key changes the key source.
 To preserve verified history, include the former **derived signing keys** as
 previous dedicated keys. Dedicated mode takes its verification keys only
