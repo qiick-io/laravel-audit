@@ -3,6 +3,131 @@
 This guide covers the pre-release sequence and the transition to the first
 release candidate. See the [changelog](./CHANGELOG.md) for all changes.
 
+## From 1.0.0-rc.16 to 1.0.0-rc.17
+
+The package has no new migration. The evidence migration of 1.0.0-rc.14 changed
+its behaviour, and two settings changed their shape or meaning.
+
+### Breaking: break acknowledgement requires a reason and a reviewer
+
+`Audit::acknowledgeHistoricalBreak()` now takes a required reason and the stored
+model of the reviewer, like the gap acknowledgement since 1.0.0-rc.16:
+
+```php
+// Before
+Audit::acknowledgeHistoricalBreak($organisationId, $position);
+
+// After
+Audit::acknowledgeHistoricalBreak($organisationId, $position, $reason, $reviewer);
+```
+
+The call writes an audit entry with the event `historical-break-acknowledged`,
+the position, the reason and the reviewer as causer in the same transaction, or
+rolls back. Update product maintenance commands and runbooks that call it, and
+add the event label `activity.events.historical-break-acknowledged` in every
+locale.
+
+### The evidence migration records each initialisation, and it awaits review
+
+When the evidence migration signs existing sealed rows, it now writes a signed
+initialisation record for each chain into `audit_chain_evidence` and covers it
+with the chain's checkpoint, in the same transaction. It also seals one audit
+entry with the event `chain-evidence-initialised` onto the chain, holding the
+number of rows it signed and the position of the old head. If the head was
+damaged, that entry waits unsealed until the reviewed acknowledgement of the
+break; the signed record is written either way.
+
+`audit:verify` lists every record under a new `initialisations` key of
+`--json`, with its `sequence`, date and `is_acknowledged`. While one awaits
+review and nothing else fails, `audit:verify` exits **2** and prints a warning.
+Breaks and gaps awaiting review still exit 1. After comparing the chain with
+protected backups or exports, record the review once per record:
+
+```php
+Audit::acknowledgeChainInitialisation($organisationId, $sequence, $reason, $reviewer);
+```
+
+The call requires a reason and a stored reviewer, re-signs the record and writes
+a `chain-initialisation-acknowledged` audit entry in the same transaction.
+
+- An install that upgrades from 1.0.0-rc.13 or earlier gets one record per chain
+  that has sealed rows. A retry after a failed first run, for example when MySQL
+  committed the schema change and the data step rolled back, also leaves one.
+  Review and acknowledge them after the deploy. A product with many
+  organisations can record the reviews from the report in one maintenance
+  command, once the operator has compared the chains:
+
+  ```php
+  Artisan::call('audit:verify', ['--json' => true]);
+  $report = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
+
+  foreach ($report['initialisations'] as $records) {
+      foreach ($records as $record) {
+          if (! $record['is_acknowledged']) {
+              Audit::acknowledgeChainInitialisation($record['organisation_id'], $record['sequence'], $reason, $reviewer);
+          }
+      }
+  }
+  ```
+
+  Acknowledge only records dated at that deploy.
+- An install that already ran the migration in 1.0.0-rc.14 to 1.0.0-rc.16 gets
+  none, because the migration does not run again.
+- Any other record means the migration signed the chain again. Treat it as an
+  incident: compare the chain with protected backups or exports, and check the
+  deploy log and the `migrations` table before acknowledging it.
+
+Update monitoring that treats every non-zero exit of `audit:verify` alike if it
+should tell the two apart. Add the event labels
+`activity.events.chain-evidence-initialised` and
+`activity.events.chain-initialisation-acknowledged` in every locale.
+
+### The first seal of a chain leaves a signed start record
+
+The first `audit:seal` of a new chain writes a signed start record that the
+checkpoint covers. `audit:verify --json` lists it under a new `starts` key with
+its date. When the oldest entry of that first seal is more than 65 minutes old,
+for example after a scheduler outage, the record is an initialisation instead:
+it awaits review like one from the migration, with exit 2, until
+`Audit::acknowledgeChainInitialisation()` records the review. A later seal that
+signs an entry dated more than 65 minutes before the chain's first seal, such as
+a backdated import, records one pending initialisation the same way. Chains that
+already existed have no start record.
+
+### The retention job waits for initialisation reviews
+
+`audit:prune`, `activitylog:clean` and `Audit::clearExpiredContext()` leave a
+chain alone while an initialisation of it awaits review, as they already do for
+historical gaps and breaks, and report it as a failed chain. After an upgrade
+from 1.0.0-rc.13 or earlier, the purge of each chain resumes with its
+acknowledgement.
+
+### `audit.security_log_names` extends the built-in `auth` log
+
+The `auth` log is always a security log now. `audit.security_log_names` adds
+logs to it instead of replacing it, like `audit.sensitive_attributes`. An empty
+list is valid and keeps `auth` alone. A config that listed other logs without
+`auth` now keeps `auth` entries for `audit.security_retention_days` too, so the
+purge removes fewer rows.
+
+### Retired chain keys can carry a valid-until date
+
+An entry of `audit.chain.previous_keys` can now be an array with `key` and
+`valid_until`, an ISO 8601 date with an explicit offset. The retired key then
+verifies only entries whose signed date is not after that moment. A plain key
+string keeps working and verifies without a limit. In the environment, append
+the date to a `base64:` key:
+
+```dotenv
+AUDIT_CHAIN_PREVIOUS_KEYS=base64:<old key>@2026-12-31T12:00:00Z
+```
+
+Boot refuses a malformed entry or a date that does not exist, such as
+`2026-02-31`. A key listed twice keeps its earliest date. Use the moment the key stopped signing, after
+the last seal and receipt with that key. See the
+[key rotation runbook](docs/runbooks/audit-verification.md#key-rotation). If you
+published the configuration, copy the new parsing of `AUDIT_CHAIN_PREVIOUS_KEYS`.
+
 ## From 1.0.0-rc.15 to 1.0.0-rc.16
 
 The package has no new migration and no configuration change.

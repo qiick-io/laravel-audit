@@ -70,7 +70,7 @@ In an application with Laravel Boost, run `php artisan boost:install` and select
 | `audit.erasure_tombstone` | `erased` | one fleet erasure replacement shared by all people |
 | `audit.user_agent_max_length` | `512` | stored user agent length |
 | `audit.retention_days` | `365` | general retention floor |
-| `audit.security_log_names` | `auth`, `security`, `access`, `api-keys` | the security logs, kept longer |
+| `audit.security_log_names` | `auth`, `security`, `access`, `api-keys` | the security logs, kept longer, on top of the built-in `auth` log |
 | `audit.security_retention_days` | `730` | security logs retention floor |
 | `audit.retention.keep_latest` | `10000` | newest activity rows protected per log |
 | `audit.retention.max_age_days` | `null` | default age limit for all logs. `null` uses each log's floor |
@@ -166,6 +166,11 @@ logged by name (`owner`, `owner.owner`) and any value that holds a model are
 not logged at all. Description placeholders read only attributes and
 relations already loaded on the model, never call a model method, and stay as
 written for a secret or a non-scalar value.
+
+The trait logs every changed attribute, also those in the model's `$hidden`.
+Hiding an attribute from serialisation does not keep it out of the log. Leave
+it out with `logExcept()`, or add its name to `audit.sensitive_attributes` to
+store `[redacted]`.
 
 The write path also applies the floor to caller-supplied `properties` before
 adding server attribution. A key containing a secret name part can still hold
@@ -561,7 +566,9 @@ source. Both sources accept
 Laravel’s `base64:` representation. During rotation, retain previous
 application keys in `APP_PREVIOUS_KEYS` or previous dedicated keys in
 `AUDIT_CHAIN_PREVIOUS_KEYS`, respectively. Keep them available as long as
-any retained row or erasure proof uses them. See the [verification
+any retained row or erasure proof uses them. A previous dedicated key can carry
+a `valid_until` date (`base64:<key>@<ISO 8601 date>`), after which it verifies
+no newer entry. See the [verification
 runbook](docs/runbooks/audit-verification.md#key-rotation) for the rotation order.
 
 `audit.chain.keyed = false` explicitly selects the weaker unkeyed format.
@@ -849,6 +856,35 @@ trusted. The application's database credentials are trusted with the table.
   run, application logs, queues, replicas and backups ("Erasure perimeter").
 - Authorization of who may read the log, and escaping when it is rendered.
 - Externa 1.x's backfill and dual write (A12).
+
+**Known limits.**
+
+- **Deleted sealed entries.** With the keyed chain (the default),
+  `audit:verify` reports a deleted sealed entry whatever its log and age: it
+  accepts a gap only with a retention receipt that the purge signed after it
+  checked the entry's signed log name and retention inputs. A security entry
+  deleted between `audit.retention_days` and `audit.security_retention_days`
+  is therefore a break. With `audit.chain.keyed = false` a database writer can
+  recompute every digest and receipt, so verification proves nothing against
+  that writer.
+- **Rollback.** A database writer who puts a chain and its rows in
+  `audit_chain_evidence` back to an earlier signed state passes
+  `audit:verify`, because every signature of that state is valid. The entries
+  sealed after it are then missing without a break. Only evidence kept outside
+  the database shows it (see "Independent audit evidence" above).
+- **Entries before sealing.** An entry is protected from the moment
+  `audit:seal` links it, five minutes to one hour after it was written. The
+  seal signs the entry as stored, with its `created_at`. An entry that a
+  database writer inserts with an old date is sealed at the end of its chain.
+- **Buffered logging outside production.** An entry the database refuses
+  stays in the activity buffer, and every later flush of that process fails
+  with the same `AuditWriteException` until the process ends. Production
+  refuses the buffer at boot, so this affects only local, test and staging
+  processes that turn it on.
+- **Verification memory.** `audit:verify` keeps one digest per erased entry
+  in memory, about 0.65 KiB each. See the
+  [verification runbook](./docs/runbooks/audit-verification.md) for the
+  measured numbers and how to raise the limit.
 
 How each standard the design names is met: [docs/standards-traceability.md](./docs/standards-traceability.md).
 

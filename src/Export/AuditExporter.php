@@ -239,13 +239,19 @@ final class AuditExporter
         $columns = $isOwnRow ? self::ownColumns() : self::referenceColumns();
 
         foreach ($columns as $columnName) {
+            // The wire names are fixed. A product that renamed the morph id columns stores the ids there.
+            $stored = $row[match ($columnName) {
+                'subject_id', 'causer_id' => Activity::idColumn($columnName),
+                default => $columnName,
+            }] ?? null;
+
             $exported[$columnName] = match ($columnName) {
-                'attribute_changes' => self::redactJsonColumn($row[$columnName] ?? null),
-                'properties' => self::redactJsonColumn($row[$columnName] ?? null, $isForeignActor ? self::actorContextKeys() : []),
-                'causer_id', 'actor_principal_public_id', 'owner_principal_public_id' => $isForeignActor ? null : self::scalarValue($row[$columnName] ?? null),
-                'schema_version' => self::schemaVersion($row[$columnName] ?? null),
-                'created_at', 'updated_at', 'anonymised_at', 'retain_until' => self::utcTimestamp($row[$columnName] ?? null),
-                default => self::scalarValue($row[$columnName] ?? null),
+                'attribute_changes' => self::redactJsonColumn($stored),
+                'properties' => self::redactJsonColumn($stored, $isForeignActor ? self::actorContextKeys() : []),
+                'causer_id', 'actor_principal_public_id', 'owner_principal_public_id' => $isForeignActor ? null : self::scalarValue($stored),
+                'schema_version' => self::schemaVersion($stored),
+                'created_at', 'updated_at', 'anonymised_at', 'retain_until' => self::utcTimestamp($stored),
+                default => self::scalarValue($stored),
             };
         }
 

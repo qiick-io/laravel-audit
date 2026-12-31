@@ -8,6 +8,7 @@ use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Qiick\Audit\Services\RetentionPurgeService;
 
 /*
  * Retention: every log is kept 365 days, the
@@ -97,7 +98,7 @@ it('keeps a security log written in another case or with spaces (review)', funct
     expect(DB::table('activity_log')->count())->toBe(2);
 });
 
-it('reads the floors and the security log name from the config', function (): void {
+it('reads the floors and the security log names from the config and keeps the built-in auth log', function (): void {
     config()->set('audit.retention_days', 30);
     config()->set('audit.security_retention_days', 800);
     config()->set('audit.security_log_names', ['Security']);
@@ -109,8 +110,8 @@ it('reads the floors and the security log name from the config', function (): vo
 
     $this->artisan('audit:prune')->assertSuccessful();
 
-    expect(remainingActivityIds())->toBe([$default29, $securityWithinFloor])
-        ->and(remainingActivityIds())->not->toContain($default31, $securityPastFloor, $auth31);
+    expect(remainingActivityIds())->toBe([$default29, $securityWithinFloor, $auth31])
+        ->and(remainingActivityIds())->not->toContain($default31, $securityPastFloor);
 });
 
 it('deletes in chunks and reports both passes', function (): void {
@@ -169,13 +170,28 @@ it('refuses retention settings that would purge early or never', function (strin
     ['audit.retention_days', '365', 'audit.retention_days must be an integer between 1 and 365000 days.'],
     ['audit.security_retention_days', -1, 'audit.security_retention_days must be an integer between 730 and 365000 days.'],
     ['audit.security_retention_days', 300, 'audit.security_retention_days must be an integer between 730 and 365000 days.'],
-    ['audit.security_log_names', [], 'audit.security_log_names must be a non-empty list of log names.'],
-    ['audit.security_log_names', ['auth', ''], 'audit.security_log_names must be a non-empty list of log names.'],
-    ['audit.security_log_names', ['auth', 7], 'audit.security_log_names must be a non-empty list of log names.'],
-    ['audit.security_log_names', 'auth', 'audit.security_log_names must be a non-empty list of log names.'],
-    ['audit.security_log_names', null, 'audit.security_log_names must be a non-empty list of log names.'],
+    ['audit.security_log_names', ['auth', ''], 'audit.security_log_names must be a list of log names.'],
+    ['audit.security_log_names', ['auth', 7], 'audit.security_log_names must be a list of log names.'],
+    ['audit.security_log_names', ['logs' => 'auth'], 'audit.security_log_names must be a list of log names.'],
+    ['audit.security_log_names', 'auth', 'audit.security_log_names must be a list of log names.'],
+    ['audit.security_log_names', null, 'audit.security_log_names must be a list of log names.'],
     ['audit.prune.chunk_size', 0, 'audit.prune.chunk_size must be a positive integer.'],
 ]);
+
+it('lists each security log once, the built-in auth log first', function (): void {
+    config()->set('audit.security_log_names', ['Security', 'auth', 'security']);
+
+    expect(RetentionPurgeService::fromConfig(config())->securityLogNames)->toBe(['auth', 'security']);
+});
+
+it('keeps the auth log a security log when the config lists no security logs', function (): void {
+    config()->set('audit.security_log_names', []);
+    $auth = insertActivityRow('auth', 400);
+
+    $this->artisan('audit:prune')->assertSuccessful();
+
+    expect(remainingActivityIds())->toBe([$auth]);
+});
 
 it('accepts equal floors and the smallest values', function (): void {
     config()->set('audit.retention_days', 730);

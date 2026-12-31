@@ -8,6 +8,8 @@
 | Latest `1.0.0` pre-release | Fixed in the next release candidate or in `1.0.0` (not a supported line) | none |
 | `0.1.0-beta.*`, untagged `develop` | No: upgrade to the latest release candidate | ended |
 
+> **Maintainers:** When a new major ships, add a row for the previous one with "Yes, security fixes only" and its end date (`YYYY-MM-DD`).
+
 One major line supports several Laravel versions for as long as that is easy:
 today Laravel 12 and 13. Laravel 14 is added in a minor release when it ships.
 When keeping the oldest Laravel version becomes a burden, a new major version

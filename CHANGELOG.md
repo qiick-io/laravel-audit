@@ -8,6 +8,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.17] - 2026-12-31
+
+### Added
+
+- **Retired chain keys.** An entry of `audit.chain.previous_keys` can carry a `valid_until` date (`['key' => ..., 'valid_until' => '2026-12-31T12:00:00Z']`, or `base64:<key>@<date>` in `AUDIT_CHAIN_PREVIOUS_KEYS`). The retired key then verifies only entries whose signed date is not after it. Boot refuses a malformed entry or a date that does not exist, and a key listed twice keeps its earliest date (#174).
+- **Evidence initialisations.** `audit:verify --json` lists the signed initialisation records of the evidence migration under a new `initialisations` key. While one awaits review, `audit:verify` exits 2. `Audit::acknowledgeChainInitialisation($organisationId, $sequence, $reason, $reviewer)` records the review and writes a `chain-initialisation-acknowledged` audit entry (#174).
+- **Chain starts.** The first seal of a chain leaves a signed start record, listed under `starts` in `audit:verify --json`. When the oldest entry of that first seal is more than 65 minutes old, or a later seal signs an entry dated more than 65 minutes before the first seal, an initialisation record awaits review instead (#174).
+
+### Changed
+
+- **Breaking: required reviewer.** `Audit::acknowledgeHistoricalBreak()` now requires a reason and the stored reviewer model, and writes a `historical-break-acknowledged` audit entry in the same transaction, like the gap acknowledgement (#174).
+- **Project governance.** The governance and contribution guides document maintainer responsibilities and private reporting. The code of conduct includes the full Contributor Covenant 2.1 (#167).
+- **Security logs.** `audit.security_log_names` extends the built-in `auth` log instead of replacing it, like `audit.sensitive_attributes`. An empty list is valid (#174).
+- **Instituta indexing.** Pin app-ui to the standards release with visible managed-file markers (app-ui #526), re-sync fleet-managed agent and check files, and replace HTML comment placeholders in `SECURITY.md` and `CODE_OF_CONDUCT.md` (#168).
+- **Known limits in the threat model.** The README threat model now lists the known limits: a deleted sealed entry is reported in the keyed chain whatever its log, while the unkeyed mode proves nothing against a database writer; outside production, one entry the database refuses blocks the activity buffer of that process; and `audit:verify` keeps one digest per erased entry in memory (#171).
+- **Measured verification memory.** The [verification runbook](docs/runbooks/audit-verification.md) replaces the memory estimate with measured numbers (8.7 MiB for 10,000 erased entries, 67.7 MiB for 100,000, 649 MiB for 1,000,000, on MySQL and SQLite) and the command to measure your own database (#171).
+- Document every activity log `event` value this package writes, including default `qiick/laravel-settings` operations (`created`, `updated`, `cleared`), and add an architecture test that keeps the inventory and `docs/public-api.md` in sync for adopters shipping `activity.events.*` labels in every locale (#169).
+- **More known limits in the threat model.** The README now says that `audit:verify` cannot see a rollback of a chain together with its evidence table, that an entry is protected only once `audit:seal` has linked it, and that `LogsActivityTrait` also logs attributes in a model's `$hidden`. The [verification runbook](docs/runbooks/audit-verification.md#key-rotation) says that rotating a key does not revoke it (#173).
+
+### Fixed
+
+- **Export with renamed morph columns.** With `audit.columns` pointing at other columns, `AuditExporter::export()` now reads `subject_id` and `causer_id` of a person's own entries from the configured columns. It read the columns of those names, so the export held the values of the old columns, or nothing (#172).
+
+### Security
+
+- **Evidence migration.** When the evidence migration signs existing sealed rows, it writes a signed initialisation record for each chain that the checkpoint covers, and seals a `chain-evidence-initialised` audit entry onto the chain, in the same transaction, so every initialisation stays visible and awaits review. The retention job leaves a chain alone while an initialisation of it awaits review. See [UPGRADING.md](UPGRADING.md#from-100-rc16-to-100-rc17) (#174).
+
+### Upgrade notes
+
+- Add the event labels `activity.events.chain-evidence-initialised`, `activity.events.chain-initialisation-acknowledged` and `activity.events.historical-break-acknowledged` in every locale. After an upgrade from 1.0.0-rc.13 or earlier, review and acknowledge each listed initialisation; `audit:verify` exits 2 until then (#174).
+
 ## [1.0.0-rc.16] - 2026-12-28
 
 ### Added
@@ -769,7 +800,8 @@ First pre-release. Before `1.0.0` any minor version may break the public API
   `composer.json` `require` entry with constraint rationale, usage,
   maintainer, license, known risk and an in-package exit plan.
 
-[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.16...HEAD
+[Unreleased]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.17...HEAD
+[1.0.0-rc.17]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.16...v1.0.0-rc.17
 [1.0.0-rc.16]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.15...v1.0.0-rc.16
 [1.0.0-rc.15]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.14...v1.0.0-rc.15
 [1.0.0-rc.14]: https://github.com/qiick-io/laravel-audit/compare/v1.0.0-rc.13...v1.0.0-rc.14

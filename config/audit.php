@@ -88,10 +88,19 @@ return [
         // HMAC with a dedicated key or one derived from Laravel's APP_KEY.
         'keyed' => true,
         'key' => env('AUDIT_CHAIN_KEY'),
-        'previous_keys' => array_values(array_filter(
-            array_map('trim', explode(',', (string) env('AUDIT_CHAIN_PREVIOUS_KEYS', ''))),
-            static fn (string $key): bool => $key !== '',
-        )),
+        /*
+         * Verification-only keys, comma-separated. `base64:<key>@<ISO 8601 date>`
+         * retires a key: it then verifies only entries dated up to that moment.
+         */
+        'previous_keys' => array_map(
+            static fn (string $key): string|array => str_starts_with($key, 'base64:') && str_contains($key, '@')
+                ? array_combine(['key', 'valid_until'], explode('@', $key, 2))
+                : $key,
+            array_values(array_filter(
+                array_map('trim', explode(',', (string) env('AUDIT_CHAIN_PREVIOUS_KEYS', ''))),
+                static fn (string $key): bool => $key !== '',
+            )),
+        ),
     ],
 
     'prune' => [

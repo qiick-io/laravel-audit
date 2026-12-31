@@ -127,12 +127,22 @@ the instance chain for `null`. Logging settings, a bound credential and the
 organisation resolver do not change it. If the entry cannot be written, the
 acknowledgement rolls back.
 
-`Audit::acknowledgeHistoricalBreak(?string $organisationId, int $position): void`
+`Audit::acknowledgeHistoricalBreak(?string $organisationId, int $position, string $reason, Model $reviewer): void`
 signs the review of one damaged position recorded by the evidence migration.
-The original row stays in place. Once all recorded breaks in the partition are
+Like the gap methods, it requires a non-blank reason and a stored reviewer, and
+writes an audit entry with the event `historical-break-acknowledged` in the same
+transaction. The entry holds the position and the reason, and names the reviewer
+as causer. The original row stays in place. Once all recorded breaks in the partition are
 acknowledged, sealing can continue. At a damaged tail the signed acknowledgement
 provides the new checkpoint anchor. Verification reports the acknowledged break
 and continues checking the surrounding history and new entries.
+
+`Audit::acknowledgeChainInitialisation(?string $organisationId, int $sequence, string $reason, Model $reviewer): void`
+signs the review of one evidence initialisation that `audit:verify --json`
+listed under `initialisations` with that `sequence`. It requires a non-blank
+reason and a stored reviewer, and writes a `chain-initialisation-acknowledged`
+audit entry in the same transaction. It fails without changes when the record
+does not await review or does not verify.
 
 `Audit::withStatementLimits(Closure $work): mixed` runs a product's own purge
 step with the lock and statement timeouts of `audit.prune` and returns its result.
@@ -231,7 +241,7 @@ Every key sits in `config/audit.php`, which documents each one:
 - `audit.erasure_tombstone`
 - `audit.user_agent_max_length`
 - `audit.retention_days`
-- `audit.security_log_names`
+- `audit.security_log_names` (extends the built-in `auth` security log)
 - `audit.security_retention_days`
 - `audit.retention.keep_latest`
 - `audit.retention.max_age_days`
@@ -241,7 +251,7 @@ Every key sits in `config/audit.php`, which documents each one:
 - `audit.chain.schedule`
 - `audit.chain.keyed` (default `true`, explicit `false` enables unkeyed mode)
 - `audit.chain.key` (optional dedicated key from `AUDIT_CHAIN_KEY`)
-- `audit.chain.previous_keys` (verification-only dedicated keys from `AUDIT_CHAIN_PREVIOUS_KEYS`)
+- `audit.chain.previous_keys` (verification-only dedicated keys from `AUDIT_CHAIN_PREVIOUS_KEYS`; each a key string or `['key' => ..., 'valid_until' => <ISO 8601 date>]`)
 - `audit.prune.schedule`
 - `audit.prune.time`
 - `audit.prune.chunk_size`
@@ -290,6 +300,31 @@ package removes a caller's value and writes none yet. When it does, it will be
 the impersonating principal's public id, and erasure will clear it like
 `api_key_created_by`.
 
+## Activity log event labels
+
+Fleet products label every `activity_log.event` for the UI and enforce coverage
+with `ActivityEventLabelsTest` and the Feature-suite label guard (app-ui
+`standards/rules/backend.md`, "Logging and audit"). Adopters must ship a
+human-readable `activity.events.<event>` string in **every** shipped locale
+(`en`, `de`, `it`, and any others the product exposes). Use the same spelling
+as the stored `event` value.
+
+This package writes the event names in the table below. When
+`qiick/laravel-settings` is installed, `SettingsChangeLogService` records each
+settings write in log `settings` with the operation name from
+`SettingsWriter` (`created`, `updated`, `cleared`).
+
+| `event` value | When the package writes it |
+| --- | --- |
+| `anonymised` | An erasure proof row in log `audit` after batch or direct anonymisation. |
+| `historical-gaps-acknowledged` | A trusted review of inventoried chain gaps (`Audit::acknowledgeHistoricalGap(s)`). |
+| `historical-break-acknowledged` | A trusted review of a recorded chain break (`Audit::acknowledgeHistoricalBreak`). |
+| `chain-evidence-initialised` | The evidence migration signed the existing rows of a chain, once per chain. |
+| `chain-initialisation-acknowledged` | A trusted review of a chain evidence initialisation (`Audit::acknowledgeChainInitialisation`). |
+| `created` | A new setting value through `SettingsChangeLogService` (default settings integration). |
+| `updated` | A changed setting value through `SettingsChangeLogService`. |
+| `cleared` | A removed setting value through `SettingsChangeLogService`. |
+
 ## Events
 
 - `Qiick\Audit\Events\ActivityAnonymisedEvent` after a direct `AuditAnonymiserContract::anonymise()` call commits, with the anonymised row count `rows`.
@@ -318,8 +353,10 @@ the impersonating principal's public id, and erasure will clear it like
   organisation (`docs/reference-schema.md`, "Hash chain"). It seals healthy
   chains, reports each chain blocked by a failed head check and exits non-zero
   if any head check fails.
-- `audit:verify`: walks every chain end to end; exits non-zero on the first
-  break of any chain and warns about unsealed rows older than 65 minutes.
+- `audit:verify`: walks every chain end to end; exits 1 on the first break of
+  any chain or a gap awaiting review, exits 2 when the chains verify but an
+  evidence initialisation awaits review, and warns about unsealed rows older
+  than 65 minutes.
   `--json` emits the report documented in the [verification runbook](runbooks/audit-verification.md).
 
 ## Publish tags

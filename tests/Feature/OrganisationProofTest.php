@@ -33,7 +33,7 @@ function sealedOrganisationEntries(): void
         ]);
     }
 
-    test()->artisan('audit:seal')->assertSuccessful();
+    sealAsScheduled();
 }
 
 it('proves changed entries in their own organisation on a NOT NULL column', function (Closure $change): void {
@@ -50,7 +50,7 @@ it('proves changed entries in their own organisation on a NOT NULL column', func
 
     $this->artisan('audit:verify')->assertSuccessful();
     $this->travel(10)->minutes();
-    $this->artisan('audit:seal')->assertSuccessful();
+    sealAsScheduled();
     $this->artisan('audit:verify')->assertSuccessful();
 })->with([
     'audit:prune clears expired context' => [fn () => test()->artisan('audit:prune')->assertSuccessful()],

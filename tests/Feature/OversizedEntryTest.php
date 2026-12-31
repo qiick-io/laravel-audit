@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Qiick\Audit\Audit;
 use Qiick\Audit\Export\AuditExporter;
+use Qiick\Audit\Services\ActivityChainService;
 use Qiick\Audit\Services\ActivityPageService;
 use Qiick\Audit\Services\RetentionPurgeService;
 use Qiick\Audit\Tests\Support\Models\AuthenticatableRecord;
@@ -67,9 +68,11 @@ function scanPeak(Closure $work): int
 
 it('seals and verifies oversized entries within a bounded peak memory', function (): void {
     foreach (range(1, LARGE_ENTRIES) as $entry) {
-        insertLargeEntry();
+        insertLargeEntry(ageInDays: 0);
     }
 
+    // The hourly seal starts the chain soon after its entries, so the start needs no review.
+    $this->travel(ActivityChainService::SEAL_DELAY_MINUTES + 1)->minutes();
     $sealPeak = scanPeak(fn () => $this->artisan('audit:seal')->assertSuccessful());
     expect(DB::table('activity_log')->whereNotNull('content_hash')->count())->toBe(LARGE_ENTRIES);
 
