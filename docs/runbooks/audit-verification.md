@@ -18,11 +18,30 @@ busiest hours: the open snapshot delays the cleanup of old row versions on
 MySQL, MariaDB and PostgreSQL, and can make writers wait on SQLite without WAL.
 Inside a transaction of the caller, that transaction's isolation level applies.
 
-The run keeps the proof of every erased entry in memory, about 1 kB each. That
-counts every entry an erasure anonymised or the purge cleared of its expired
-context, for as long as its proof exists. About 130,000 of them fit in a PHP
-memory limit of 128 MB: beyond that, run it with a higher limit, for example
-`php -d memory_limit=1G artisan audit:verify --json`.
+The run keeps the proof of every erased entry in memory, about 0.65 KiB each.
+That counts every entry an erasure anonymised or the purge cleared of its
+expired context, for as long as its proof exists. Measured peak memory of the
+run above the application's own, the same on MySQL 8.4 and SQLite:
+
+| Erased entries | Peak memory |
+| --- | --- |
+| 10,000 | 8.7 MiB |
+| 100,000 | 67.7 MiB |
+| 1,000,000 | 649 MiB |
+
+With the default PHP memory limit of 128 MB, plan for about 150,000 erased
+entries, less what the application itself uses. Beyond that, run it with a
+higher limit, for example `php -d memory_limit=1G artisan audit:verify --json`
+for about 1.5 million. To measure on your own database, run the package's
+opt-in test from a checkout of this repository:
+
+```bash
+AUDIT_MEASURE_ERASED_ROWS=100000 php -d memory_limit=-1 vendor/bin/pest tests/Feature/VerifyErasedDigestMemoryTest.php
+```
+
+Add `DB_CONNECTION`, `DB_DATABASE` and the other connection variables of the
+test suite to run it on MySQL, MariaDB or PostgreSQL. The test writes the
+entries to that database, so use a disposable test database.
 
 ## Historical gaps awaiting review
 
