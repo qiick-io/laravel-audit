@@ -97,7 +97,8 @@ function acknowledgeInitialisations(): void
 
 function sealChains(): int
 {
-    return sealAsScheduled();
+    // Chain tests assert refused chains themselves.
+    return sealAsScheduled(shouldRequireEveryChain: false);
 }
 
 it('stamps the organisation as chain key on every logged row', function (): void {
@@ -1080,6 +1081,46 @@ it('holds a chain the seal restarts after every seal column and its evidence wer
         ->and($reviewed['warnings'])->toBe([])
         ->and(RetentionPurgeService::fromConfig(config())->purge(0)->failedChains)->toBe([])
         ->and(DB::table('activity_log')->where('id', $held)->exists())->toBeFalse();
+});
+
+it('holds a reset chain for review when young rows in front delay the old ones past the first seal', function (): void {
+    $held = chainRow(null, 'held evidence', minutesAgo: 60 * 24 * 800);
+    chainRow(null, 'middle', minutesAgo: 60 * 24 * 10);
+    expect(sealChains())->toBe(2);
+    Audit::placeLegalHold([DB::table('activity_log')->where('id', $held)->value('public_id')], now('UTC')->addYears(5));
+    $this->travel(1)->hour();
+
+    // Database write access only: clear the chain, then put two young rows in front of the old ones.
+    $columns = ['chain_position', 'content_hash', 'previous_hash', 'previous_created_at', 'personal_salt', 'personal_digest', 'retention_digest', 'retain_until'];
+    DB::table('audit_chain_evidence')->delete();
+    DB::table('activity_log')->update(array_fill_keys($columns, null));
+    $old = DB::table('activity_log')->orderBy('id')->get()->map(fn (stdClass $row): array => (array) $row)->all();
+    DB::table('activity_log')->delete();
+    chainRow(null, 'front', minutesAgo: 10);
+    chainRow(null, 'fresh', minutesAgo: 1);
+
+    foreach ($old as $row) {
+        unset($row['id'], $row['chain_partition']);
+        DB::table('activity_log')->insert($row);
+    }
+
+    // The first seal stops at the young row and records an ordinary start.
+    expect(app(ActivityChainService::class)->seal()['sealed'])->toBe(1)
+        ->and(DB::table('audit_chain_evidence')->where('kind', 'chain-start')->exists())->toBeTrue();
+
+    $this->travel(1)->hour();
+    expect(app(ActivityChainService::class)->seal()['sealed'])->toBe(3);
+    $report = verifyReport();
+
+    expect($report['exit'])->toBe(VerifyActivityChainCommand::PENDING_INITIALISATION)
+        ->and($report['initialisations']['instance'][0]['is_acknowledged'])->toBeFalse()
+        ->and(RetentionPurgeService::fromConfig(config())->purge(0)->failedChains)->toBe(['instance'])
+        ->and(DB::table('activity_log')->where('description', 'held evidence')->exists())->toBeTrue();
+
+    // Further seals add no second pending record while one awaits review.
+    chainRow(null, 'later', minutesAgo: 60 * 24);
+    expect(app(ActivityChainService::class)->seal()['sealed'])->toBe(1)
+        ->and(DB::table('audit_chain_evidence')->where('kind', 'chain-initialisation')->count())->toBe(1);
 });
 
 it('starts a chain without review when its first seal follows the oldest entry in time', function (): void {
@@ -2292,8 +2333,11 @@ it('verifies a retention gap when a late commit expires before its seal predeces
     expect(sealChains())->toBe(1);
     $lateId = chainRow(ORGANISATION_A, minutesAgo: 60 * 24 * 366, attributes: ['log_name' => 'general']);
     $lastId = chainRow(ORGANISATION_A);
+    // An entry dated before the chain's first seal awaits review before the purge may touch the chain.
     expect(sealChains())->toBe(2)
-        ->and(RetentionPurgeService::fromConfig(config())->purge(0))->toEqual(new RetentionPurgeResultData(1, 0, false, []))
+        ->and(verifyReport()['exit'])->toBe(VerifyActivityChainCommand::PENDING_INITIALISATION);
+    acknowledgeInitialisations();
+    expect(RetentionPurgeService::fromConfig(config())->purge(0))->toEqual(new RetentionPurgeResultData(1, 0, false, []))
         ->and(DB::table('activity_log')->where('id', $lateId)->exists())->toBeFalse()
         ->and(DB::table('activity_log')->where('id', $lastId)->exists())->toBeTrue()
         ->and(verifyChains()['output'])->toContain('Verified 2 rows; 1 gaps');

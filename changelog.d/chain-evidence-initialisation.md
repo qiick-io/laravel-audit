@@ -2,7 +2,7 @@
 
 - **Retired chain keys.** An entry of `audit.chain.previous_keys` can carry a `valid_until` date (`['key' => ..., 'valid_until' => '2026-12-31T12:00:00Z']`, or `base64:<key>@<date>` in `AUDIT_CHAIN_PREVIOUS_KEYS`). The retired key then verifies only entries whose signed date is not after it. Boot refuses a malformed entry or a date that does not exist, and a key listed twice keeps its earliest date.
 - **Evidence initialisations.** `audit:verify --json` lists the signed initialisation records of the evidence migration under a new `initialisations` key. While one awaits review, `audit:verify` exits 2. `Audit::acknowledgeChainInitialisation($organisationId, $sequence, $reason, $reviewer)` records the review and writes a `chain-initialisation-acknowledged` audit entry.
-- **Chain starts.** The first seal of a chain leaves a signed start record, listed under `starts` in `audit:verify --json`. When the oldest entry of that first seal is more than 65 minutes old, the record awaits review like an initialisation.
+- **Chain starts.** The first seal of a chain leaves a signed start record, listed under `starts` in `audit:verify --json`. When the oldest entry of that first seal is more than 65 minutes old, or a later seal signs an entry dated more than 65 minutes before the first seal, an initialisation record awaits review instead.
 
 ### Changed
 

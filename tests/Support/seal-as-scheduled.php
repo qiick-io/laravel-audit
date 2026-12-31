@@ -11,10 +11,23 @@ use Qiick\Audit\Services\ActivityChainService;
  * chains soon after its oldest entry, so seal there first, then at the current
  * time. A first seal long after the entries awaits review (see the chain tests).
  */
-function sealAsScheduled(): int
+function sealAsScheduled(bool $shouldRequireEveryChain = true): int
 {
+    $testNow = Carbon::getTestNow();
     $now = Carbon::now('UTC');
     $sealed = 0;
+    $seal = function () use ($shouldRequireEveryChain, &$sealed): int {
+        $result = app(ActivityChainService::class)->seal();
+
+        // Like `audit:seal` failing: a chain the seal refuses fails the calling test.
+        if ($shouldRequireEveryChain && $result['failed_chains'] !== []) {
+            throw new RuntimeException('audit:seal refused chains: '.implode(', ', $result['failed_chains']));
+        }
+
+        $sealed += $result['sealed'];
+
+        return $result['sealed'];
+    };
 
     try {
         while (true) {
@@ -29,16 +42,16 @@ function sealAsScheduled(): int
             }
 
             Carbon::setTestNow(Carbon::parse((string) $oldest, 'UTC')->addMinutes(ActivityChainService::SEAL_DELAY_MINUTES + 1));
-            $sealedThen = app(ActivityChainService::class)->seal()['sealed'];
-            $sealed += $sealedThen;
 
-            if ($sealedThen === 0) {
+            if ($seal() === 0) {
                 break;
             }
         }
     } finally {
-        Carbon::setTestNow($now);
+        Carbon::setTestNow($testNow);
     }
 
-    return $sealed + app(ActivityChainService::class)->seal()['sealed'];
+    $seal();
+
+    return $sealed;
 }

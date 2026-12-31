@@ -89,7 +89,9 @@ checkpoint covers. `audit:verify --json` lists it under a new `starts` key with
 its date. When the oldest entry of that first seal is more than 65 minutes old,
 for example after a scheduler outage, the record is an initialisation instead:
 it awaits review like one from the migration, with exit 2, until
-`Audit::acknowledgeChainInitialisation()` records the review. Chains that
+`Audit::acknowledgeChainInitialisation()` records the review. A later seal that
+signs an entry dated more than 65 minutes before the chain's first seal, such as
+a backdated import, records one pending initialisation the same way. Chains that
 already existed have no start record.
 
 ### The retention job waits for initialisation reviews

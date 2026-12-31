@@ -90,6 +90,8 @@ Verification then lists the record as acknowledged and no longer exits 2.
 The first seal of a chain leaves a signed start record, listed under `starts`
 with its date. When the oldest entry of that first seal is more than 65 minutes
 old, the record is an initialisation instead and awaits review, with exit 2.
+A later seal that signs an entry dated more than 65 minutes before the chain's
+first seal records one too.
 That happens when the scheduler did not run for a while, and also when the seal
 state of a chain was rebuilt. Compare such a chain with protected backups or
 exports and with the scheduler logs, then acknowledge it as above.

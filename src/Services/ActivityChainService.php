@@ -708,6 +708,14 @@ final class ActivityChainService
                 $now = Carbon::now('UTC');
                 $isLate = $oldestSealed?->isBefore($now->copy()->subMinutes(self::UNSEALED_WARNING_MINUTES)) ?? false;
                 self::recordChain($connection, $table, $chainKey ?? '', $isLate ? self::INITIALISATION : self::CHAIN_START, $chainPosition, self::text($previousHash), $now->format('Y-m-d H:i:s'), $hashes);
+            } elseif ($oldestSealed !== null && ! (clone $evidence)->where('kind', self::INITIALISATION)->exists()) {
+                // A later seal must not sign entries that predate the chain's first seal either: honest writes
+                // never do, a reset that sets old rows aside or a backdated import does, so it awaits review.
+                $startedAt = (clone $evidence)->whereIn('kind', self::CHAIN_RECORD_KINDS)->min('created_at');
+
+                if ($startedAt !== null && $oldestSealed->isBefore(self::utc($startedAt)->subMinutes(self::UNSEALED_WARNING_MINUTES))) {
+                    self::recordChain($connection, $table, $chainKey ?? '', self::INITIALISATION, $chainPosition, self::text($previousHash), Carbon::now('UTC')->format('Y-m-d H:i:s'), $hashes);
+                }
             }
 
             self::saveCheckpoint($connection, $table, $chainKey ?? '', $chainPosition, self::text($previousHash), self::text($previousCreatedAt), $hashes);
