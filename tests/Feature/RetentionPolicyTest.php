@@ -800,13 +800,13 @@ it('leaves capped chains and their retained erasure proofs verifiable', function
     $purged = retentionRow('projects', 400);
     $kept = retentionRow('projects', 30);
     $keptPublicId = DB::table('activity_log')->where('id', $kept)->value('public_id');
-    $this->artisan('audit:seal')->assertSuccessful();
+    sealAsScheduled();
 
     ActivityChainService::recordErasure(DB::connection(), 'activity_log', config(), [$keptPublicId]);
     $proof = (int) DB::table('activity_log')->where('is_erasure_record', true)->value('id');
     $this->travel(731)->days();
 
-    $this->artisan('audit:seal')->assertSuccessful();
+    sealAsScheduled();
     $this->artisan('audit:prune')->assertSuccessful();
     $this->artisan('audit:verify')->expectsOutputToContain('Verified 2 rows; 1 gaps')->assertSuccessful();
 

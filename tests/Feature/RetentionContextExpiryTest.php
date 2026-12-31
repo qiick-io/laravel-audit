@@ -59,7 +59,7 @@ it('leaves the context of a chain the purge reports as skipped', function (): vo
     $organisation = '0193a3b0-7c1d-7000-8000-000000000001';
     $skipped = contextRow('auth', 731, attributes: ['organisation_id' => $organisation, 'chain_key' => $organisation]);
     $cleared = contextRow('auth', 731);
-    $this->artisan('audit:seal')->assertSuccessful();
+    sealAsScheduled();
     // An unacknowledged historical gap holds the chain back from every retention write.
     DB::table('audit_chain_evidence')->insert([
         'activity_table' => 'activity_log', 'chain_partition' => $organisation, 'first_position' => 5, 'last_position' => 5,
@@ -76,7 +76,7 @@ it('leaves the context of a chain the purge reports as skipped', function (): vo
 it('leaves a chain awaiting review unchanged when the product clears expired context', function (): void {
     $organisation = '0193a3b0-7c1d-7000-8000-000000000001';
     $skipped = contextRow('auth', 731, attributes: ['organisation_id' => $organisation, 'chain_key' => $organisation]);
-    $this->artisan('audit:seal')->assertSuccessful();
+    sealAsScheduled();
     DB::table('audit_chain_evidence')->insert([
         'activity_table' => 'activity_log', 'chain_partition' => $organisation, 'first_position' => 5, 'last_position' => 5,
         'content_hash' => 'sha256:v1:'.str_repeat('a', 64), 'created_at' => now('UTC'), 'kind' => 'historical-gap', 'digest' => 'unchecked',
@@ -91,7 +91,7 @@ it('leaves a chain awaiting review unchanged when the product clears expired con
 it('clears the context of kept entries of every log and keeps the chain verifiable', function (): void {
     $expired = [contextRow('auth', 731), contextRow('projects', 731), contextRow(null, 731)];
     $exact = contextRow('auth', 730);
-    $this->artisan('audit:seal')->assertSuccessful();
+    sealAsScheduled();
 
     $this->artisan('audit:prune', ['--dry-run' => true])
         ->expectsOutput('Would clear the identifying context of 3 expired rows that keep_latest keeps.')
@@ -116,7 +116,7 @@ it('clears the context of kept entries of every log and keeps the chain verifiab
     // A second run finds nothing, and the proof joins the chain.
     $this->artisan('audit:prune')->doesntExpectOutputToContain('identifying context')->assertSuccessful();
     $this->travel(10)->minutes();
-    $this->artisan('audit:seal')->assertSuccessful();
+    sealAsScheduled();
     $this->artisan('audit:verify')->assertSuccessful();
     expect(DB::table('activity_log')->where('is_erasure_record', true)->count())->toBe(1);
 });
@@ -296,10 +296,11 @@ it('verifies the chain while another session clears context', function (): void 
         $this->markTestSkipped('Needs two sessions on a server engine.');
     }
 
+    // Written in date order, so the scheduled seal starts the chain without a review.
     foreach (range(1, 3) as $row) {
-        contextRow('auth', 900 + $row);
+        contextRow('auth', 904 - $row);
     }
-    $this->artisan('audit:seal')->assertSuccessful();
+    sealAsScheduled();
     $connectionName = DB::getDefaultConnection();
     config()->set('database.connections.second_session', config("database.connections.{$connectionName}"));
     $cleared = null;
@@ -387,7 +388,7 @@ it('rolls a batch back when the deadline passes before its proof is written', fu
     config()->set('audit.prune.chunk_size', 1);
     contextRow('auth', 900);
     $second = contextRow('auth', 890);
-    $this->artisan('audit:seal')->assertSuccessful();
+    sealAsScheduled();
     $hasDelayed = false;
     Event::listen(QueryExecuted::class, function (QueryExecuted $query) use ($second, &$hasDelayed): void {
         if (! $hasDelayed && str_starts_with($query->sql, 'update') && in_array($second, $query->bindings, true)) {

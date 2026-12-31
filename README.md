@@ -70,7 +70,7 @@ In an application with Laravel Boost, run `php artisan boost:install` and select
 | `audit.erasure_tombstone` | `erased` | one fleet erasure replacement shared by all people |
 | `audit.user_agent_max_length` | `512` | stored user agent length |
 | `audit.retention_days` | `365` | general retention floor |
-| `audit.security_log_names` | `auth`, `security`, `access`, `api-keys` | the security logs, kept longer |
+| `audit.security_log_names` | `auth`, `security`, `access`, `api-keys` | the security logs, kept longer, on top of the built-in `auth` log |
 | `audit.security_retention_days` | `730` | security logs retention floor |
 | `audit.retention.keep_latest` | `10000` | newest activity rows protected per log |
 | `audit.retention.max_age_days` | `null` | default age limit for all logs. `null` uses each log's floor |
@@ -566,7 +566,9 @@ source. Both sources accept
 Laravel’s `base64:` representation. During rotation, retain previous
 application keys in `APP_PREVIOUS_KEYS` or previous dedicated keys in
 `AUDIT_CHAIN_PREVIOUS_KEYS`, respectively. Keep them available as long as
-any retained row or erasure proof uses them. See the [verification
+any retained row or erasure proof uses them. A previous dedicated key can carry
+a `valid_until` date (`base64:<key>@<ISO 8601 date>`), after which it verifies
+no newer entry. See the [verification
 runbook](docs/runbooks/audit-verification.md#key-rotation) for the rotation order.
 
 `audit.chain.keyed = false` explicitly selects the weaker unkeyed format.

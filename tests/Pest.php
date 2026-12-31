@@ -9,6 +9,7 @@ require __DIR__.'/mutant-process.php';
 
 // Before any purge runs: PHP keeps the function it resolves first.
 require_once __DIR__.'/Support/purge-clock.php';
+require_once __DIR__.'/Support/seal-as-scheduled.php';
 
 /*
  * Fleet conformance under tests/Conformance is app-scoped (needs a product
