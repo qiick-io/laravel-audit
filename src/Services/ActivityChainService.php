@@ -487,7 +487,7 @@ final class ActivityChainService
         $organisationId = $partition === '' ? null : $partition;
         $now = $activity->fromDateTime(Carbon::now('UTC'));
 
-        return (int) $connection->table($activity->getTable())->insertGetId([
+        return $connection->table($activity->getTable())->insertGetId([
             'public_id' => Str::uuid7()->toString(),
             'log_name' => self::ERASURE_LOG_NAME,
             'event' => $event,
@@ -706,7 +706,7 @@ final class ActivityChainService
                 // The first seal of a chain leaves a signed, dated start record. When the entries it signs waited
                 // longer than an hourly seal allows, the chain may have been reset, so the start awaits review.
                 $now = Carbon::now('UTC');
-                $isLate = $oldestSealed?->isBefore($now->copy()->subMinutes(self::UNSEALED_WARNING_MINUTES)) ?? false;
+                $isLate = $oldestSealed !== null && $oldestSealed->isBefore($now->copy()->subMinutes(self::UNSEALED_WARNING_MINUTES));
                 self::recordChain($connection, $table, $chainKey ?? '', $isLate ? self::INITIALISATION : self::CHAIN_START, $chainPosition, self::text($previousHash), $now->format('Y-m-d H:i:s'), $hashes);
             } elseif ($oldestSealed !== null && ! (clone $evidence)->where('kind', self::INITIALISATION)->exists()) {
                 // A later seal must not sign entries that predate the chain's first seal either: honest writes
@@ -1533,16 +1533,10 @@ final class ActivityChainService
         }
     }
 
-    /** The date an entry signs. Without one, a retired key fails closed. */
-    private static function signedAt(stdClass $entry): ?Carbon
+    /** The date an entry signs. A missing one reads as now, after every past retirement of a key. */
+    private static function signedAt(stdClass $entry): Carbon
     {
-        $createdAt = $entry->created_at ?? null;
-
-        try {
-            return is_string($createdAt) && $createdAt !== '' ? self::utc($createdAt) : null;
-        } catch (InvalidFormatException) {
-            return null;
-        }
+        return self::utc($entry->created_at ?? null);
     }
 
     private static function utc(mixed $value): Carbon

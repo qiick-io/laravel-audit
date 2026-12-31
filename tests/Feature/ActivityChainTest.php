@@ -945,8 +945,11 @@ it('seals one initialisation entry onto each chain the evidence migration signs,
 
     Audit::acknowledgeChainInitialisation(null, 1, 'Upgrade from the release before chain evidence', gapReviewer());
     expect(verifyReport()['exit'])->toBe(VerifyActivityChainCommand::PENDING_INITIALISATION);
-    Audit::acknowledgeChainInitialisation(ORGANISATION_A, 1, 'Upgrade from the release before chain evidence', gapReviewer());
+    Audit::acknowledgeChainInitialisation(strtoupper(ORGANISATION_A), 1, 'Upgrade from the release before chain evidence', gapReviewer());
     $acknowledged = verifyReport();
+    $review = DB::table('activity_log')->where('event', ActivityChainService::INITIALISATION_REVIEW_EVENT)->where('chain_key', ORGANISATION_A)->sole();
+
+    expect(json_decode($review->properties, true))->toEqual(['organisation_id' => ORGANISATION_A, 'sequence' => 1, 'reason' => 'Upgrade from the release before chain evidence']);
 
     expect($acknowledged['exit'])->toBe(0)
         ->and($acknowledged['initialisations']['instance'][0]['is_acknowledged'])->toBeTrue()
@@ -971,6 +974,12 @@ it('requires a reason, a stored reviewer and an authentic record to acknowledge 
         ->and(fn () => Audit::acknowledgeChainInitialisation(null, 0, 'Reviewed', gapReviewer()))->toThrow(InvalidArgumentException::class)
         ->and(fn () => Audit::acknowledgeChainInitialisation('not-a-uuid', 1, 'Reviewed', gapReviewer()))->toThrow(InvalidArgumentException::class)
         ->and(fn () => Audit::acknowledgeChainInitialisation(null, 2, 'Reviewed', gapReviewer()))->toThrow(RuntimeException::class);
+
+    $checkpoint = DB::table('audit_chain_evidence')->where('first_position', 0);
+    $digest = (clone $checkpoint)->value('digest');
+    (clone $checkpoint)->update(['digest' => 'invalid']);
+    expect(fn () => Audit::acknowledgeChainInitialisation(null, 1, 'Reviewed', gapReviewer()))->toThrow(RuntimeException::class, 'no authenticated chain initialisation');
+    (clone $checkpoint)->update(['digest' => $digest]);
 
     (clone $record)->update(['created_at' => '2000-01-01 00:00:00']);
 
@@ -1121,6 +1130,19 @@ it('holds a reset chain for review when young rows in front delay the old ones p
     chainRow(null, 'later', minutesAgo: 60 * 24);
     expect(app(ActivityChainService::class)->seal()['sealed'])->toBe(1)
         ->and(DB::table('audit_chain_evidence')->where('kind', 'chain-initialisation')->count())->toBe(1);
+});
+
+it('keeps listing later chain records after one of them fails verification', function (): void {
+    chainRow(null);
+    expect(app(ActivityChainService::class)->seal()['sealed'])->toBe(1);
+    // A backdated entry after the start leaves a pending initialisation as the second record.
+    chainRow(null, minutesAgo: 60 * 24);
+    expect(app(ActivityChainService::class)->seal()['sealed'])->toBe(1);
+    DB::table('audit_chain_evidence')->where('kind', 'chain-start')->update(['created_at' => '2000-01-01 00:00:00']);
+    $report = verifyReport();
+
+    expect($report['breaks'])->toBe(['instance' => 'the chain start or initialisation record does not verify'])
+        ->and(array_column($report['initialisations']['instance'], 'sequence'))->toBe([2]);
 });
 
 it('keeps an empty initialisation map a JSON object', function (): void {
