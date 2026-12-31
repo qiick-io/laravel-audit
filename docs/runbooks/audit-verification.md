@@ -99,6 +99,9 @@ exports and with the scheduler logs, then acknowledge it as above.
 While an initialisation of a chain awaits review, the retention job leaves that
 chain alone and reports it as a failed chain.
 
+Keep the dates of the start records as a monitoring baseline, and treat a new
+start record for a chain that already existed as an incident.
+
 ## Overdue unsealed rows
 
 Check whether `audit:seal` ran successfully in the last hour. Confirm the
