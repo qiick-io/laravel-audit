@@ -8,9 +8,12 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
+use Qiick\Audit\Export\AuditExporter;
 use Qiick\Audit\Models\Activity;
 use Qiick\Audit\Tests\Support\CreatesKeyedRecordTables;
 use Qiick\Audit\Tests\Support\Models\AuditedIntegerRecord;
+use Qiick\Audit\Tests\Support\Models\AuthenticatableRecord;
 use Qiick\Audit\Tests\Support\Models\IntegerKeyedRecord;
 use Qiick\Audit\Tests\Support\Models\UuidKeyedRecord;
 use Qiick\Audit\Tests\Support\PackageTestCase;
@@ -70,6 +73,27 @@ final class RenamedMorphColumnsTest extends PackageTestCase
         $this->assertTrue($activity->causer?->is($causer));
         $this->assertSame(1, Activity::query()->forSubject($subject)->count());
         $this->assertSame(1, Activity::query()->causedBy($causer)->count());
+    }
+
+    public function test_the_export_reads_the_configured_columns(): void
+    {
+        config()->set('auth.providers.users.model', AuthenticatableRecord::class);
+        $userType = (new AuthenticatableRecord)->getMorphClass();
+        $row = [
+            'log_name' => 'default', 'description' => 'profile updated', 'schema_version' => 2,
+            'subject_type' => $userType, 'subject_ref' => '420000', 'subject_id' => '777',
+            'causer_type' => $userType, 'causer_id' => '888',
+            'properties' => '{}', 'created_at' => now('UTC'),
+        ];
+        DB::table('activity_log')->insert([...$row, 'public_id' => (string) Str::uuid7(), 'causer_ref' => '420000']);
+        DB::table('activity_log')->insert([...$row, 'public_id' => (string) Str::uuid7(), 'causer_ref' => '999']);
+
+        $rows = app(AuditExporter::class)->export('420000', 'ada0e476-6b5d-4c30-9d49-aa1e7f5e9b91')['activity_log']['rows']->all();
+
+        // The legacy columns hold 777 and 888. Another person's causer id stays out.
+        $this->assertSame(['own', 'own'], array_column($rows, 'scope'));
+        $this->assertSame(['420000', '420000'], array_column($rows, 'subject_id'));
+        $this->assertSame(['420000', null], array_column($rows, 'causer_id'));
     }
 
     public function test_the_trait_relation_reads_the_configured_column(): void
