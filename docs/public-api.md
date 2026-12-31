@@ -127,9 +127,12 @@ the instance chain for `null`. Logging settings, a bound credential and the
 organisation resolver do not change it. If the entry cannot be written, the
 acknowledgement rolls back.
 
-`Audit::acknowledgeHistoricalBreak(?string $organisationId, int $position): void`
+`Audit::acknowledgeHistoricalBreak(?string $organisationId, int $position, string $reason, Model $reviewer): void`
 signs the review of one damaged position recorded by the evidence migration.
-The original row stays in place. Once all recorded breaks in the partition are
+Like the gap methods, it requires a non-blank reason and a stored reviewer, and
+writes an audit entry with the event `historical-break-acknowledged` in the same
+transaction. The entry holds the position and the reason, and names the reviewer
+as causer. The original row stays in place. Once all recorded breaks in the partition are
 acknowledged, sealing can continue. At a damaged tail the signed acknowledgement
 provides the new checkpoint anchor. Verification reports the acknowledged break
 and continues checking the surrounding history and new entries.
@@ -231,7 +234,7 @@ Every key sits in `config/audit.php`, which documents each one:
 - `audit.erasure_tombstone`
 - `audit.user_agent_max_length`
 - `audit.retention_days`
-- `audit.security_log_names`
+- `audit.security_log_names` (extends the built-in `auth` security log)
 - `audit.security_retention_days`
 - `audit.retention.keep_latest`
 - `audit.retention.max_age_days`
@@ -241,7 +244,7 @@ Every key sits in `config/audit.php`, which documents each one:
 - `audit.chain.schedule`
 - `audit.chain.keyed` (default `true`, explicit `false` enables unkeyed mode)
 - `audit.chain.key` (optional dedicated key from `AUDIT_CHAIN_KEY`)
-- `audit.chain.previous_keys` (verification-only dedicated keys from `AUDIT_CHAIN_PREVIOUS_KEYS`)
+- `audit.chain.previous_keys` (verification-only dedicated keys from `AUDIT_CHAIN_PREVIOUS_KEYS`; each a key string or `['key' => ..., 'valid_until' => <ISO 8601 date>]`)
 - `audit.prune.schedule`
 - `audit.prune.time`
 - `audit.prune.chunk_size`
@@ -308,6 +311,8 @@ settings write in log `settings` with the operation name from
 | --- | --- |
 | `anonymised` | An erasure proof row in log `audit` after batch or direct anonymisation. |
 | `historical-gaps-acknowledged` | A trusted review of inventoried chain gaps (`Audit::acknowledgeHistoricalGap(s)`). |
+| `historical-break-acknowledged` | A trusted review of a recorded chain break (`Audit::acknowledgeHistoricalBreak`). |
+| `chain-evidence-initialised` | The evidence migration signed the existing rows of a chain, once per chain. |
 | `created` | A new setting value through `SettingsChangeLogService` (default settings integration). |
 | `updated` | A changed setting value through `SettingsChangeLogService`. |
 | `cleared` | A removed setting value through `SettingsChangeLogService`. |

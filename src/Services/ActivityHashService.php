@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Qiick\Audit\Services;
 
+use DateTimeImmutable;
+use DateTimeInterface;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use InvalidArgumentException;
 use Qiick\Audit\Enums\ActivityHashFormatEnum;
@@ -11,7 +13,9 @@ use SensitiveParameter;
 
 /**
  * Resolves the audit key ring for a single operation. Only the current key
- * signs, and previous keys validate old evidence after a rotation.
+ * signs, and previous keys validate old evidence after a rotation. A retired
+ * dedicated key can carry a `valid_until` date: it then verifies only entries
+ * whose signed date is not after it.
  *
  * @internal
  */
@@ -21,8 +25,14 @@ final readonly class ActivityHashService
 
     private const int KEY_BYTES = 32;
 
-    /** @param array<string, string> $keysById Current key first, followed by verification-only keys. */
-    private function __construct(#[SensitiveParameter] private array $keysById) {}
+    /** ISO 8601 with an explicit offset, so no host time zone changes the retirement. */
+    private const string VALID_UNTIL_FORMAT = '!Y-m-d\\TH:i:sP';
+
+    /**
+     * @param  array<string, string>  $keysById  Current key first, followed by verification-only keys.
+     * @param  array<string, DateTimeImmutable>  $validUntilById  Retirement dates of previous keys.
+     */
+    private function __construct(#[SensitiveParameter] private array $keysById, private array $validUntilById = []) {}
 
     /** @throws InvalidArgumentException when the selected signing configuration is unusable */
     public static function fromConfig(ConfigRepository $config): self
@@ -31,7 +41,10 @@ final readonly class ActivityHashService
             return new self([]);
         }
 
-        return new self(self::configuredKeys($config, usesAppKey: $config->get('audit.chain.key') === null, shouldAllowMissingCurrentKey: false));
+        $validUntilById = [];
+        $keysById = self::configuredKeys($config, usesAppKey: $config->get('audit.chain.key') === null, shouldAllowMissingCurrentKey: false, validUntilById: $validUntilById);
+
+        return new self($keysById, $validUntilById);
     }
 
     /** Laravel must boot before its key:generate command can provision APP_KEY. */
@@ -56,8 +69,11 @@ final readonly class ActivityHashService
         return $isKeyed;
     }
 
-    /** @return array<string, string> */
-    private static function configuredKeys(ConfigRepository $config, bool $usesAppKey, bool $shouldAllowMissingCurrentKey): array
+    /**
+     * @param  array<string, DateTimeImmutable>  $validUntilById
+     * @return array<string, string>
+     */
+    private static function configuredKeys(ConfigRepository $config, bool $usesAppKey, bool $shouldAllowMissingCurrentKey, array &$validUntilById = []): array
     {
         $currentPath = $usesAppKey ? 'app.key' : 'audit.chain.key';
         $previousPath = $usesAppKey ? 'app.previous_keys' : 'audit.chain.previous_keys';
@@ -76,12 +92,40 @@ final readonly class ActivityHashService
             }
 
             $path = $position === 0 ? $currentPath : $previousPath;
+            $validUntil = null;
+
+            // Laravel reads app.previous_keys itself, so only dedicated previous keys take a retirement date.
+            if ($position > 0 && ! $usesAppKey && is_array($configuredKey)) {
+                [$configuredKey, $validUntil] = self::retiredKey($configuredKey, $path);
+            }
+
             $key = self::keyBytes($configuredKey, $path, $usesAppKey);
             $keyId = hash('sha256', $key);
-            $keysById[$keyId] = $key;
+
+            if ($validUntil !== null && $keyId !== array_key_first($keysById)) {
+                $validUntilById[$keyId] = $validUntil;
+            }
+
+            $keysById[$keyId] ??= $key;
         }
 
         return $keysById;
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $configuredKey
+     * @return array{mixed, DateTimeImmutable}
+     */
+    private static function retiredKey(#[SensitiveParameter] array $configuredKey, string $path): array
+    {
+        $validUntil = $configuredKey['valid_until'] ?? null;
+        $validUntil = is_string($validUntil) ? DateTimeImmutable::createFromFormat(self::VALID_UNTIL_FORMAT, $validUntil) : false;
+
+        if (array_keys($configuredKey) !== ['key', 'valid_until'] || $validUntil === false) {
+            throw new InvalidArgumentException("{$path} entries must be a key or a key with an ISO 8601 valid_until date.");
+        }
+
+        return [$configuredKey['key'], $validUntil];
     }
 
     /** A dedicated key isolates the chain from changes to Laravel's encryption keys. */
@@ -114,8 +158,11 @@ final readonly class ActivityHashService
         return ActivityHashFormatEnum::HmacSha256V1->hash($canonicalPayload, $this->keysById[$currentKeyId], $currentKeyId);
     }
 
-    /** @param string|iterable<string> $canonicalPayload */
-    public function verifies(string $storedHash, string|iterable $canonicalPayload): bool
+    /**
+     * @param  string|iterable<string>  $canonicalPayload
+     * @param  ?DateTimeInterface  $signedAt  The date the payload signs; a retired key fails closed without it.
+     */
+    public function verifies(string $storedHash, string|iterable $canonicalPayload, ?DateTimeInterface $signedAt = null): bool
     {
         if ($this->keysById === []) {
             return hash_equals(ActivityHashFormatEnum::Sha256V1->hash($canonicalPayload), $storedHash);
@@ -129,6 +176,11 @@ final readonly class ActivityHashService
 
         [, , $keyId] = $parts;
         $key = $this->keysById[$keyId] ?? null;
+        $validUntil = $this->validUntilById[$keyId] ?? null;
+
+        if ($validUntil !== null && ($signedAt === null || $signedAt > $validUntil)) {
+            return false;
+        }
 
         return $key !== null && hash_equals(ActivityHashFormatEnum::HmacSha256V1->hash($canonicalPayload, $key, $keyId), $storedHash);
     }

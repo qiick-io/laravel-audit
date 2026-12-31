@@ -28,7 +28,7 @@ final class VerifyActivityChainCommand extends Command
         $status = $report['breaks'] === [] && $report['reviews'] === [] ? self::SUCCESS : self::FAILURE;
 
         if ($this->option('json')) {
-            $this->output->writeln(json_encode([...$report, 'breaks' => (object) $report['breaks'], 'reviews' => (object) $report['reviews']], JSON_THROW_ON_ERROR));
+            $this->output->writeln(json_encode([...$report, 'breaks' => (object) $report['breaks'], 'reviews' => (object) $report['reviews'], 'initialisations' => (object) $report['initialisations']], JSON_THROW_ON_ERROR));
 
             return $status;
         }

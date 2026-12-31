@@ -56,9 +56,9 @@ final class Audit
     }
 
     /** Acknowledge a migration-recorded break after a trusted operator preserves and reviews the evidence. */
-    public static function acknowledgeHistoricalBreak(?string $organisationId, int $position): void
+    public static function acknowledgeHistoricalBreak(?string $organisationId, int $position, string $reason, Model $reviewer): void
     {
-        ActivityChainService::acknowledgeHistoricalBreak($organisationId, $position);
+        ActivityChainService::acknowledgeHistoricalBreak($organisationId, $position, $reason, $reviewer);
     }
 
     /** Read the effective retention settings without querying the activity table. */

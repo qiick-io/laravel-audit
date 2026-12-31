@@ -50,6 +50,9 @@ final readonly class RetentionPurgeService
 {
     private const SECURITY_RETENTION_FLOOR = 730;
 
+    /** The built-in security log: configured names extend it and never replace it. */
+    private const string BUILT_IN_SECURITY_LOG = 'auth';
+
     // Keep UTC DATETIME cutoffs portable and below the date library's overflow range.
     private const MAXIMUM_AGE_DAYS = 365000;
 
@@ -829,13 +832,13 @@ final readonly class RetentionPurgeService
     /** @return non-empty-list<string> */
     private static function logNames(mixed $configuredNames): array
     {
-        $message = 'audit.security_log_names must be a non-empty list of log names.';
+        $message = 'audit.security_log_names must be a list of log names.';
 
-        if (! is_array($configuredNames) || $configuredNames === []) {
+        if (! is_array($configuredNames) || ! array_is_list($configuredNames)) {
             throw new InvalidArgumentException($message);
         }
 
-        $logNames = [];
+        $logNames = [self::BUILT_IN_SECURITY_LOG];
 
         foreach ($configuredNames as $configuredName) {
             if (! is_string($configuredName) || self::normaliseLogName($configuredName) === '') {
@@ -845,7 +848,7 @@ final readonly class RetentionPurgeService
             $logNames[] = self::normaliseLogName($configuredName);
         }
 
-        return $logNames;
+        return array_values(array_unique($logNames));
     }
 
     /** @return list<string> */
