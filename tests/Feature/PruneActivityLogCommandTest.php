@@ -8,6 +8,7 @@ use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Qiick\Audit\Services\RetentionPurgeService;
 
 /*
  * Retention: every log is kept 365 days, the
@@ -176,6 +177,12 @@ it('refuses retention settings that would purge early or never', function (strin
     ['audit.security_log_names', null, 'audit.security_log_names must be a list of log names.'],
     ['audit.prune.chunk_size', 0, 'audit.prune.chunk_size must be a positive integer.'],
 ]);
+
+it('lists each security log once, the built-in auth log first', function (): void {
+    config()->set('audit.security_log_names', ['Security', 'auth', 'security']);
+
+    expect(RetentionPurgeService::fromConfig(config())->securityLogNames)->toBe(['auth', 'security']);
+});
 
 it('keeps the auth log a security log when the config lists no security logs', function (): void {
     config()->set('audit.security_log_names', []);

@@ -19,7 +19,7 @@ use Qiick\Audit\Services\ActivityChainService;
 final class VerifyActivityChainCommand extends Command
 {
     /** The chains verify, but an evidence initialisation awaits a reviewed acknowledgement. */
-    public const int PENDING_INITIALISATION = 2;
+    public const int PENDING_INITIALISATION = self::INVALID;
 
     protected $signature = 'audit:verify {--json : Output a machine-readable verification report}';
 

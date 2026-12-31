@@ -932,7 +932,7 @@ it('seals one initialisation entry onto each chain the evidence migration signs,
     expect($entries)->toHaveCount(2)
         ->and($instanceEntry)->toMatchObject(['log_name' => 'audit', 'chain_position' => 3, 'causer_type' => null, 'organisation_id' => null])
         ->and($instanceEntry->previous_hash)->toBe(DB::table('activity_log')->where('id', $instanceRows[1])->value('content_hash'))
-        ->and(json_decode($instanceEntry->properties, true))->toBe(['organisation_id' => null, 'rows' => 2, 'head_position' => 2])
+        ->and(json_decode($instanceEntry->properties, true))->toEqual(['organisation_id' => null, 'rows' => 2, 'head_position' => 2])
         ->and([(int) $record->first_position, (int) $record->last_position])->toBe([CHAIN_RECORD_FLOOR + 1, 2])
         ->and(DB::table('audit_chain_evidence')->where('chain_partition', '')->where('first_position', 0)->value('last_position'))->toBe(3)
         ->and($report['exit'])->toBe(VerifyActivityChainCommand::PENDING_INITIALISATION)
@@ -1121,6 +1121,14 @@ it('holds a reset chain for review when young rows in front delay the old ones p
     chainRow(null, 'later', minutesAgo: 60 * 24);
     expect(app(ActivityChainService::class)->seal()['sealed'])->toBe(1)
         ->and(DB::table('audit_chain_evidence')->where('kind', 'chain-initialisation')->count())->toBe(1);
+});
+
+it('keeps an empty initialisation map a JSON object', function (): void {
+    chainRow(null);
+    sealChains();
+    Artisan::call('audit:verify', ['--json' => true]);
+
+    expect(Artisan::output())->toContain('"initialisations":{}')->toContain('"starts":{"instance":[');
 });
 
 it('starts a chain without review when its first seal follows the oldest entry in time', function (): void {
@@ -1399,7 +1407,7 @@ it('reports a pre-upgrade purge gap at the chain start for review and verifies a
     $report = verifyReport();
     Artisan::call('audit:verify', ['--json' => true]);
     // Empty maps stay JSON objects for monitoring parsers.
-    expect(Artisan::output())->toContain('"breaks":{},"reviews":{}');
+    expect(Artisan::output())->toContain('"breaks":{},"reviews":{}')->toContain('"starts":{}');
 
     expect([$report['exit'], $report['verified'], $report['gaps'], $report['historical_gaps'], $report['breaks'], $report['reviews']])->toBe([0, 111, 0, 1, [], []])
         ->and(DB::table('activity_log')->where('event', 'historical-gaps-acknowledged')->sole())
@@ -1710,7 +1718,7 @@ it('records the reviewer and reason of a historical break acknowledgement in the
 
     expect($entry)->toMatchObject(['log_name' => 'audit', 'chain_key' => ORGANISATION_A, 'organisation_id' => ORGANISATION_A, 'causer_type' => $reviewer->getMorphClass()])
         ->and((string) $entry->causer_id)->toBe((string) $reviewer->getKey())
-        ->and($properties)->toBe(['organisation_id' => ORGANISATION_A, 'position' => 1, 'reason' => 'Matches the archived row.']);
+        ->and($properties)->toEqual(['organisation_id' => ORGANISATION_A, 'position' => 1, 'reason' => 'Matches the archived row.']);
 
     Audit::acknowledgeHistoricalBreak(ORGANISATION_A, 2, 'Pasted from the old log: Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123', $reviewer);
     $redacted = json_decode((string) DB::table('activity_log')->where('event', ActivityChainService::BREAK_REVIEW_EVENT)->orderByDesc('id')->value('properties'), true);

@@ -112,7 +112,7 @@ it('never retires the current key through a previous entry', function (): void {
     $key = str_repeat('a', 32);
     $hashes = ActivityHashService::fromConfig(new Repository(['audit' => ['chain' => [
         'key' => $key,
-        'previous_keys' => [['key' => $key, 'valid_until' => '2000-01-01T00:00:00Z']],
+        'previous_keys' => [str_repeat('o', 32), ['key' => $key, 'valid_until' => '2000-01-01T00:00:00Z']],
     ]]]));
 
     expect($hashes->verifies($hashes->hash(CANONICAL_PAYLOAD), CANONICAL_PAYLOAD, new DateTimeImmutable('2030-01-01T00:00:00Z')))->toBeTrue();
@@ -128,6 +128,7 @@ it('rejects a malformed retired key entry', function (mixed $entry, string $mess
     'date only' => [['key' => str_repeat('a', 32), 'valid_until' => '2026-12-31'], 'audit.chain.previous_keys entries must be a key or a key with an ISO 8601 valid_until date.'],
     'impossible day' => [['key' => str_repeat('a', 32), 'valid_until' => '2026-02-31T12:00:00Z'], 'audit.chain.previous_keys entries must be a key or a key with an ISO 8601 valid_until date.'],
     'month 13' => [['key' => str_repeat('a', 32), 'valid_until' => '2026-13-01T12:00:00Z'], 'audit.chain.previous_keys entries must be a key or a key with an ISO 8601 valid_until date.'],
+    'numeric date' => [['key' => str_repeat('a', 32), 'valid_until' => 20261231], 'audit.chain.previous_keys entries must be a key or a key with an ISO 8601 valid_until date.'],
     'hour 25' => [['key' => str_repeat('a', 32), 'valid_until' => '2026-12-01T25:00:00Z'], 'audit.chain.previous_keys entries must be a key or a key with an ISO 8601 valid_until date.'],
     'missing date' => [['key' => str_repeat('a', 32)], 'audit.chain.previous_keys entries must be a key or a key with an ISO 8601 valid_until date.'],
     'unknown field' => [['key' => str_repeat('a', 32), 'valid_until' => '2026-12-31T00:00:00Z', 'note' => 'x'], 'audit.chain.previous_keys entries must be a key or a key with an ISO 8601 valid_until date.'],
@@ -140,6 +141,21 @@ it('accepts a Laravel AES-128 key for HKDF', function (): void {
     $hashes = ActivityHashService::fromConfig(new Repository(['app' => ['key' => $configuredKey]]));
 
     expect($hashes->hash(CANONICAL_PAYLOAD))->toBe('hmac-sha256:v1:'.hash('sha256', $derived).':'.hash_hmac('sha256', CANONICAL_PAYLOAD, $derived));
+});
+
+it('takes a retirement date only for previous dedicated keys', function (string $path, mixed $value, string $message): void {
+    $config = new Repository(['app' => ['key' => str_repeat('a', 32)], 'audit' => ['chain' => ['key' => str_repeat('b', 32)]]]);
+    $config->set($path, $value);
+
+    expect(fn () => ActivityHashService::fromConfig($config))->toThrow(InvalidArgumentException::class, $message);
+})->with([
+    'current dedicated key' => ['audit.chain.key', ['key' => str_repeat('c', 32), 'valid_until' => '2026-12-31T00:00:00Z'], 'audit.chain.key must supply 32 key bytes.'],
+]);
+
+it('takes no retirement date for previous application keys', function (): void {
+    $config = new Repository(['app' => ['key' => str_repeat('a', 32), 'previous_keys' => [['key' => str_repeat('c', 32), 'valid_until' => '2026-12-31T00:00:00Z']]]]);
+
+    expect(fn () => ActivityHashService::fromConfig($config))->toThrow(InvalidArgumentException::class, 'app.previous_keys must supply 16 or 32 key bytes.');
 });
 
 it('rejects invalid key configuration without echoing key material', function (string $path, mixed $value, string $message): void {

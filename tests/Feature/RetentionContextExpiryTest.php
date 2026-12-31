@@ -296,8 +296,9 @@ it('verifies the chain while another session clears context', function (): void 
         $this->markTestSkipped('Needs two sessions on a server engine.');
     }
 
+    // Written in date order, so the scheduled seal starts the chain without a review.
     foreach (range(1, 3) as $row) {
-        contextRow('auth', 900 + $row);
+        contextRow('auth', 904 - $row);
     }
     sealAsScheduled();
     $connectionName = DB::getDefaultConnection();

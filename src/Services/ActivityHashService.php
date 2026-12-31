@@ -107,7 +107,7 @@ final readonly class ActivityHashService
                 $validUntilById[$keyId] = min($validUntilById[$keyId] ?? $validUntil, $validUntil);
             }
 
-            $keysById[$keyId] ??= $key;
+            $keysById[$keyId] = $key;
         }
 
         return $keysById;
@@ -119,17 +119,21 @@ final readonly class ActivityHashService
      */
     private static function retiredKey(#[SensitiveParameter] array $configuredKey, string $path): array
     {
+        $message = "{$path} entries must be a key or a key with an ISO 8601 valid_until date.";
         $validUntil = $configuredKey['valid_until'] ?? null;
-        $validUntil = is_string($validUntil) ? DateTimeImmutable::createFromFormat(self::VALID_UNTIL_FORMAT, $validUntil) : false;
-        // PHP rolls 2026-02-31 or hour 25 over into a later date and reports it only as a warning.
-        $parseErrors = DateTimeImmutable::getLastErrors();
 
-        if (array_keys($configuredKey) !== ['key', 'valid_until'] || $validUntil === false
-            || ($parseErrors !== false && ($parseErrors['warning_count'] > 0 || $parseErrors['error_count'] > 0))) {
-            throw new InvalidArgumentException("{$path} entries must be a key or a key with an ISO 8601 valid_until date.");
+        if (array_keys($configuredKey) !== ['key', 'valid_until'] || ! is_string($validUntil)) {
+            throw new InvalidArgumentException($message);
         }
 
-        return [$configuredKey['key'], $validUntil];
+        $parsed = DateTimeImmutable::createFromFormat(self::VALID_UNTIL_FORMAT, $validUntil);
+
+        // PHP rolls 2026-02-31 or hour 25 over into a later date, so the date and time must read back unchanged.
+        if ($parsed === false || $parsed->format('Y-m-d\\TH:i:s') !== substr($validUntil, 0, 19)) {
+            throw new InvalidArgumentException($message);
+        }
+
+        return [$configuredKey['key'], $parsed];
     }
 
     /** A dedicated key isolates the chain from changes to Laravel's encryption keys. */
