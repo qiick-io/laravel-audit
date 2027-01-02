@@ -136,8 +136,11 @@ it('pages distinct values and keeps a null log name in engine order', function (
     boundedActivity(['log_name' => null]);
 
     $pages = iterator_to_array(ActivityPageService::distinctPages(DB::table('activity_log'), 'log_name'), false);
+    $expectedPages = DB::connection()->getDriverName() === 'pgsql'
+        ? [['alpha', 'beta'], ['gamma'], [null]]
+        : [[null], ['alpha', 'beta'], ['gamma']];
 
-    expect($pages)->toBe([[null], ['alpha', 'beta'], ['gamma']])
+    expect($pages)->toBe($expectedPages)
         ->and(max(array_map(count(...), $pages)))->toBeLessThanOrEqual(BOUNDED_PAGE_SIZE);
 });
 
