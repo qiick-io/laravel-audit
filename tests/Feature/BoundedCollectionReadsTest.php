@@ -174,6 +174,7 @@ it('drops the held-row snapshot after a product anonymiser run', function (): vo
     bindPagingReplacementAnonymiser(changesHeldRow: false);
 
     app(AuditEraser::class)->erase('42', (string) Str::uuid(), AuditEraser::ANONYMISE);
+    app(AuditEraser::class)->erase('42', (string) Str::uuid(), AuditEraser::ANONYMISE);
 
     expect(fn () => DB::table('audit_erasure_held_digests')->count())->toThrow(QueryException::class);
 });
@@ -197,7 +198,7 @@ it('still detects a held row changed past the first snapshot page', function ():
         ->toThrow(LogicException::class, 'The audit anonymiser changed or deleted a row under legal hold: the erasure was rolled back.')
         ->and(DB::table('activity_log')->where('id', $firstHeld)->value('description'))->toBe('held first')
         ->and(DB::table('activity_log')->where('id', $heldPastFirstPage)->value('description'))->toBe('held last')
-        ->and($digestPageQueries)->not->toBeEmpty()
+        ->and($digestPageQueries)->toHaveCount(2)
         ->and(collect($digestPageQueries)->every(fn (string $sql): bool => str_contains($sql, 'limit')))->toBeTrue()
         ->and(collect($digestPageQueries)->contains(fn (string $sql): bool => str_contains($sql, '>') || str_contains($sql, 'id >')))->toBeTrue();
 });

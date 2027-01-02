@@ -163,7 +163,7 @@ final class AuditEraser
                 $storedId = $storedRow->id;
                 $storedDigest = $storedRow->digest;
 
-                if (! is_int($storedId) && ! is_string($storedId)) {
+                if (! is_numeric($storedId)) {
                     throw new RuntimeException('The held-row snapshot stored an unreadable digest.');
                 }
 
@@ -171,7 +171,7 @@ final class AuditEraser
                     throw new RuntimeException('The held-row snapshot stored an unreadable digest.');
                 }
 
-                $storedDigests[$storedId] = $storedDigest;
+                $storedDigests[(string) $storedId] = $storedDigest;
             }
 
             if ($storedDigests === []) {
@@ -258,11 +258,11 @@ final class AuditEraser
                 foreach ($rows as $row) {
                     $id = $row->id;
 
-                    if (! is_int($id) && ! is_string($id)) {
+                    if (! is_numeric($id)) {
                         throw new RuntimeException('An audit row id could not be read for the held-row snapshot.');
                     }
 
-                    $digests[$id] = hash('sha256', serialize($row));
+                    $digests[(string) $id] = hash('sha256', serialize($row));
                 }
             }
         }
