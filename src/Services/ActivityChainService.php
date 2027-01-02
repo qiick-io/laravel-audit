@@ -583,13 +583,11 @@ final class ActivityChainService
         $skippedRows = 0;
         $failedChains = [];
 
-        $chainKeys = $connection->table($table)->useWritePdo()
-            ->whereNull('content_hash')->where('created_at', '<=', $activityModel->fromDateTime($cutoff))
-            ->distinct()->pluck('chain_key')->all();
-        $missingKeys = self::withoutCheckpoint($connection, $table)->distinct()->pluck('chain_key')->all();
+        $unsealedRows = $connection->table($table)->useWritePdo()
+            ->whereNull('content_hash')->where('created_at', '<=', $activityModel->fromDateTime($cutoff));
+        $missingCheckpointRows = self::withoutCheckpoint($connection, $table);
 
-        foreach (array_unique([...$chainKeys, ...$missingKeys], SORT_REGULAR) as $chainKey) {
-            $chainKey = is_string($chainKey) ? $chainKey : null;
+        foreach (self::chainPartitionsToSeal($unsealedRows, $missingCheckpointRows) as $chainKey) {
             $afterId = null;
 
             try {
@@ -774,15 +772,14 @@ final class ActivityChainService
         $hashes = ActivityHashService::fromConfig($config);
         // Missing rows of any log were protected at least until the longest minimum age.
         $longestRetentionFloor = $now->copy()->subDays(RetentionPurgeService::fromConfig($config)->securityRetentionDays);
+        // shortcut: the verify report maps grow with breaks, reviews and starts, upgrade when a partition can report more findings than fit in memory.
         $report = ['verified' => 0, 'gaps' => 0, 'historical_gaps' => 0, 'breaks' => [], 'reviews' => [], 'initialisations' => [], 'starts' => [], 'warnings' => []];
         $erasedRowDigests = $this->erasedRowDigests($connection, $table, $hashes, $report['breaks']);
 
-        $chainKeys = $connection->table($table)->useWritePdo()->distinct()->pluck('chain_key')->map(self::text(...))->all();
+        $activityRows = $connection->table($table)->useWritePdo();
         $evidence = self::evidence($connection, $table);
-        $checkpointKeys = (clone $evidence)->distinct()->pluck('chain_partition')->map(self::text(...))->all();
 
-        foreach (array_unique([...$chainKeys, ...$checkpointKeys]) as $chainKey) {
-            $chainKey = $chainKey === '' ? null : $chainKey;
+        foreach (self::chainPartitionsToVerify($activityRows, $evidence) as $chainKey) {
             $chainName = $chainKey ?? 'instance';
             $previous = null;
             $chainEvidence = (clone $evidence)->where('chain_partition', $chainKey ?? '');
@@ -838,7 +835,7 @@ final class ActivityChainService
             }
 
             // An upgrade from a release without chain evidence initialises each chain once; any other one rebuilt its evidence.
-            foreach ((clone $chainEvidence)->whereIn('kind', self::CHAIN_RECORD_KINDS)->orderBy('first_position')->get() as $record) {
+            foreach ((clone $chainEvidence)->whereIn('kind', self::CHAIN_RECORD_KINDS)->lazyById(ActivityPageService::maxRows(), 'first_position') as $record) {
                 if (! self::hasAuthenticReceipt($record, $hashes)) {
                     $report['breaks'][$chainName] ??= 'the chain start or initialisation record does not verify';
 
@@ -915,7 +912,10 @@ final class ActivityChainService
 
             // A signed migration inventory that links on both sides awaits a trusted review: it is reported apart from breaks.
             $range = (clone $evidence)->whereBetween('first_position', [$expectedPosition, $position - 1]);
-            array_push($pendingGaps, ...(clone $range)->where('kind', self::HISTORICAL_GAP)->orderBy('first_position')->get()->all());
+
+            foreach ((clone $range)->where('kind', self::HISTORICAL_GAP)->lazyById(ActivityPageService::maxRows(), 'first_position') as $gap) {
+                $pendingGaps[] = $gap;
+            }
 
             self::countGap($range, $gaps, $historicalGaps);
         }
@@ -1089,6 +1089,7 @@ final class ActivityChainService
         $logKey = $logName ?? "\0";
 
         if (! array_key_exists($logKey, $cutoffs)) {
+            // shortcut: keep_latest witnesses are bounded by the configured keep count, upgrade if that setting can exceed a safe page.
             $witnesses = self::withoutHistoricalRows($connection->table($table)->useWritePdo(), $table)
                 ->whereNotIn('chain_partition', array_keys($failedPartitions))->where('log_name', $logName)
                 ->whereNotNull('chain_position')->whereNotNull('content_hash')->where('is_erasure_record', false)
@@ -1120,10 +1121,16 @@ final class ActivityChainService
      */
     public static function blockedPartitions(ConnectionInterface $connection, string $table): array
     {
-        $partitions = self::evidence($connection, $table)->whereIn('kind', [self::HISTORICAL_BREAK, self::HISTORICAL_GAP, self::INITIALISATION])
-            ->distinct()->pluck('chain_partition')->map(self::text(...))->all();
+        // shortcut: the blocked partition map grows with historical evidence, upgrade when the public return can no longer hold every partition.
+        $partitions = [];
 
-        return array_fill_keys($partitions, true);
+        foreach (ActivityPageService::distinctPages(self::evidence($connection, $table)->whereIn('kind', [self::HISTORICAL_BREAK, self::HISTORICAL_GAP, self::INITIALISATION]), 'chain_partition') as $page) {
+            foreach ($page as $partition) {
+                $partitions[self::text($partition)] = true;
+            }
+        }
+
+        return $partitions;
     }
 
     /** Preserve damaged rows, including after their signed acknowledgement. */
@@ -1382,6 +1389,7 @@ final class ActivityChainService
      */
     private function erasedRowDigests(ConnectionInterface $connection, string $table, ActivityHashService $hashes, array &$breaks): array
     {
+        // shortcut: the erasure-proof digest map grows with erased public ids, upgrade when verification can no longer hold every proved row.
         $erasedRowDigests = [];
         $records = ActivityPageService::rows($connection->table($table)->useWritePdo()->where('is_erasure_record', true), self::personalColumns());
 
@@ -1548,5 +1556,63 @@ final class ActivityChainService
     {
         // A non-scalar (only ever null here) reads as the empty string.
         return (string) (is_scalar($value) ? $value : null);
+    }
+
+    /**
+     * Unsealed partitions first, then partitions that still lack a checkpoint.
+     * Each source is read in distinct pages so a large tenant set never lands
+     * in one PHP collection.
+     *
+     * @return Generator<int, string|null>
+     */
+    private static function chainPartitionsToSeal(Builder $unsealedRows, Builder $missingCheckpointRows): Generator
+    {
+        foreach (ActivityPageService::distinctPages($unsealedRows, 'chain_partition') as $page) {
+            foreach ($page as $partition) {
+                yield $partition === '' || $partition === null ? null : $partition;
+            }
+        }
+
+        foreach (ActivityPageService::distinctPages($missingCheckpointRows, 'chain_partition') as $page) {
+            foreach ($page as $partition) {
+                $chainKey = $partition === '' || $partition === null ? null : $partition;
+                $stillUnsealed = (clone $unsealedRows);
+
+                if ($chainKey === null) {
+                    $stillUnsealed->whereNull('chain_key');
+                } else {
+                    $stillUnsealed->where('chain_key', $chainKey);
+                }
+
+                // The first source already sealed this partition, or left it failed and unsealed.
+                if (! $stillUnsealed->exists()) {
+                    yield $chainKey;
+                }
+            }
+        }
+    }
+
+    /**
+     * Activity partitions first, then evidence partitions whose rows are gone.
+     *
+     * @return Generator<int, string|null>
+     */
+    private static function chainPartitionsToVerify(Builder $activityRows, Builder $evidence): Generator
+    {
+        foreach (ActivityPageService::distinctPages($activityRows, 'chain_partition') as $page) {
+            foreach ($page as $partition) {
+                yield $partition === '' || $partition === null ? null : $partition;
+            }
+        }
+
+        foreach (ActivityPageService::distinctPages($evidence, 'chain_partition') as $page) {
+            foreach ($page as $partition) {
+                $chainPartition = self::text($partition);
+
+                if (! (clone $activityRows)->where('chain_partition', $chainPartition)->exists()) {
+                    yield $chainPartition === '' ? null : $chainPartition;
+                }
+            }
+        }
     }
 }

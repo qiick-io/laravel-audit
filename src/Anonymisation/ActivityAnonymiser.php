@@ -347,6 +347,13 @@ final class ActivityAnonymiser implements AuditAnonymiserContract
             if ($rowCounts['anonymised'] === 1 && is_string($scanned->public_id)) {
                 $anonymisedPublicIds[] = $scanned->public_id;
             }
+
+            // One proof covers at most ERASED_ROWS_PER_RECORD ids, the same
+            // chunks recordErasure() would cut from the full list.
+            if (! $isDryRun && count($anonymisedPublicIds) === ActivityChainService::ERASED_ROWS_PER_RECORD) {
+                ActivityChainService::recordErasure($activityModel->getConnection(), $activityModel->getTable(), app(ConfigRepository::class), $anonymisedPublicIds, $organisationId);
+                $anonymisedPublicIds = [];
+            }
         }
 
         // The proof authenticates what survives after the personal salt is gone.
