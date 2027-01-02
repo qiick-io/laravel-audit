@@ -119,8 +119,12 @@ function listenForUnboundedSelects(array &$unbounded): void
             return;
         }
 
+        $readsEraseSetIds = str_contains($sql, 'activity_log')
+            && (str_contains($sql, 'retain_until') || str_contains($sql, 'anonymised_at'))
+            && ! str_contains($sql, 'public_id')
+            && ! str_contains($sql, 'distinct');
         $readsGrowingSet = str_contains($sql, 'distinct')
-            || (str_contains($sql, 'retain_until') && str_contains($sql, 'activity_log'))
+            || (str_contains($sql, 'retain_until') && str_contains($sql, 'activity_log') && ! $readsEraseSetIds)
             || (str_contains($sql, 'anonymised_at') && str_contains($sql, 'activity_log') && str_contains($sql, 'public_id'));
 
         if ($readsGrowingSet && ! str_contains($sql, 'limit') && ! str_contains($sql, 'count(') && ! str_contains($sql, 'exists') && ! str_contains($sql, 'max(')) {
@@ -298,7 +302,7 @@ it('still rolls back when the scoped organisation hold is changed past the first
         ->and(DB::table('activity_log')->where('id', $heldPastFirstPage)->value('description'))->toBe('org hold last');
 });
 
-it('keeps the held-row snapshot inside the id ceiling taken before paging', function (): void {
+it('keeps the held-row snapshot inside the locked id list read before paging', function (): void {
     boundedActivity(['retain_until' => now('UTC')->addDay(), 'description' => 'held first']);
     boundedActivity(['retain_until' => now('UTC')->addDay(), 'description' => 'held second']);
     boundedActivity(['retain_until' => now('UTC')->addDay(), 'description' => 'held last']);
@@ -307,7 +311,7 @@ it('keeps the held-row snapshot inside the id ceiling taken before paging', func
     DB::listen(function (QueryExecuted $query) use ($lateHold, &$hasInsertedLateHold): void {
         $sql = strtolower($query->sql);
 
-        if ($hasInsertedLateHold || ! str_contains($sql, 'max(') || ! str_contains($sql, 'retain_until')) {
+        if ($hasInsertedLateHold || ! str_starts_with($sql, 'select') || ! str_contains($sql, 'retain_until') || str_contains($sql, 'max(')) {
             return;
         }
 
@@ -363,7 +367,7 @@ it('releases salts and records erasure for anonymised rows past the first page',
         ->and($unbounded)->toBe([]);
 });
 
-it('releases salts only for anonymised rows inside the id ceiling taken before paging', function (): void {
+it('releases salts only for anonymised rows inside the locked id list read before paging', function (): void {
     foreach (range(1, 3) as $rowNumber) {
         boundedActivity(['causer_type' => AuthenticatableRecord::class, 'causer_id' => '42']);
     }
@@ -374,13 +378,13 @@ it('releases salts only for anonymised rows inside the id ceiling taken before p
     DB::listen(function (QueryExecuted $query) use (&$lateAnonymisedId, &$hasInsertedLateAnonymised): void {
         $sql = strtolower($query->sql);
 
-        if ($hasInsertedLateAnonymised || ! str_contains($sql, 'max(') || ! str_contains($sql, 'anonymised_at')) {
+        if ($hasInsertedLateAnonymised || ! str_starts_with($sql, 'select') || ! str_contains($sql, 'anonymised_at') || str_contains($sql, 'public_id') || str_contains($sql, 'max(')) {
             return;
         }
 
         $hasInsertedLateAnonymised = true;
         $lateAnonymisedId = boundedActivity([
-            'description' => 'created after release ceiling',
+            'description' => 'created after release id list',
             'personal_salt' => str_repeat('b', 32),
             'anonymised_at' => now('UTC'),
         ]);

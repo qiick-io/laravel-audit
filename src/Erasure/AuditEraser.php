@@ -38,9 +38,9 @@ final class AuditEraser
     public const string ANONYMISE = 'anonymise';
 
     /**
-     * Session table of the held-row snapshot. A temporary table keeps the
-     * original id set without loading every held id into PHP, and without a
-     * schema migration.
+     * Session table of the held-row snapshot. The erase set is the locked id
+     * list read once; the table keeps those digests without holding every
+     * full row in PHP, and without a schema migration.
      */
     private const string HELD_DIGEST_TABLE = 'audit_erasure_held_digests';
 
@@ -118,26 +118,20 @@ final class AuditEraser
      * must leave them. The package anonymiser skips them itself; this guard
      * holds a product replacement to the same rule.
      *
-     * The id ceiling is taken once so later pages cannot pick up a hold
-     * committed by another session after the snapshot started.
+     * The held ids are read once, locked and ordered, so later pages cannot
+     * pick up a hold committed after the snapshot started.
      */
     private function snapshotHeldRowDigests(ConnectionInterface $connection, Activity $activityModel, ?string $organisationId): void
     {
         $this->prepareHeldDigestTable($connection, $activityModel);
-        $heldRows = $this->heldRowsQuery($connection, $activityModel, $organisationId);
-        $qualifiedKey = $activityModel->getQualifiedKeyName();
-        $ceiling = (clone $heldRows)->max($qualifiedKey);
+        $heldIds = $this->lockedEraseSetIds($this->heldRowsQuery($connection, $activityModel, $organisationId), $activityModel);
 
-        if ($ceiling === null) {
+        if ($heldIds === []) {
             return;
         }
 
-        $heldRows->where($qualifiedKey, '<=', $ceiling);
-
-        // Read unlocked, then lock by primary key only: a locking range scan
-        // would block unrelated writers on InnoDB for the whole erasure.
-        foreach ($this->heldIdPages($heldRows, $qualifiedKey, $activityModel) as $heldIds) {
-            foreach ($this->rowDigests($connection, $activityModel, $heldIds, shouldLock: true) as [$id, $digest]) {
+        foreach (array_chunk($heldIds, ActivityPageService::maxRows()) as $heldIdPage) {
+            foreach ($this->rowDigests($connection, $activityModel, $heldIdPage, shouldLock: true) as [$id, $digest]) {
                 $connection->table(self::HELD_DIGEST_TABLE)->insert(['id' => $id, 'digest' => $digest]);
             }
         }
@@ -189,7 +183,7 @@ final class AuditEraser
         } while (count($storedPairs) === ActivityPageService::maxRows());
     }
 
-    /** @return Builder held rows of the erasure scope, without an id ceiling */
+    /** @return Builder held rows of the erasure scope */
     private function heldRowsQuery(ConnectionInterface $connection, Activity $activityModel, ?string $organisationId): Builder
     {
         $table = $activityModel->getTable();
@@ -200,27 +194,19 @@ final class AuditEraser
     }
 
     /**
-     * @return \Generator<int, non-empty-list<int|string>>
+     * One locked, ordered read of the erase-set ids. A later max() ceiling
+     * would be a new snapshot under repeatable read and could miss or add rows.
+     *
+     * @return list<int|string>
      */
-    private function heldIdPages(Builder $heldRows, string $qualifiedKey, Activity $activityModel): \Generator
+    private function lockedEraseSetIds(Builder $rows, Activity $activityModel): array
     {
-        $lastId = null;
+        $qualifiedKey = $activityModel->getQualifiedKeyName();
 
-        do {
-            $page = (clone $heldRows)->orderBy($qualifiedKey)->limit(ActivityPageService::maxRows());
+        /** @var list<int|string> $ids */
+        $ids = $rows->orderBy($qualifiedKey)->lockForUpdate()->pluck($activityModel->getKeyName())->all();
 
-            if ($lastId !== null) {
-                $page->where($qualifiedKey, '>', $lastId);
-            }
-
-            /** @var list<int|string> $heldIds */
-            $heldIds = $page->pluck($activityModel->getKeyName())->all();
-
-            if ($heldIds !== []) {
-                yield $heldIds;
-                $lastId = $heldIds[array_key_last($heldIds)];
-            }
-        } while (count($heldIds) === ActivityPageService::maxRows());
+        return $ids;
     }
 
     private function prepareHeldDigestTable(ConnectionInterface $connection, Activity $activityModel): void
@@ -285,16 +271,14 @@ final class AuditEraser
         $releasedRows = $connection->table($table)
             ->where($table.'.anonymised_at', '>=', $activityModel->fromDateTime($startedAt))
             ->when($organisationId !== null, fn (Builder $query) => $query->where($table.'.organisation_id', $organisationId));
-        $ceiling = (clone $releasedRows)->max($qualifiedKey);
+        $releasedIds = $this->lockedEraseSetIds($releasedRows, $activityModel);
 
-        if ($ceiling === null) {
+        if ($releasedIds === []) {
             return;
         }
 
-        $releasedRows->where($qualifiedKey, '<=', $ceiling);
-
-        foreach ($this->heldIdPages($releasedRows, $qualifiedKey, $activityModel) as $releasedIds) {
-            $pageRows = $connection->table($table)->whereIn($qualifiedKey, $releasedIds)->orderBy($qualifiedKey)->get([$qualifiedKey, $table.'.public_id']);
+        foreach (array_chunk($releasedIds, ActivityPageService::maxRows()) as $releasedIdPage) {
+            $pageRows = $connection->table($table)->whereIn($qualifiedKey, $releasedIdPage)->orderBy($qualifiedKey)->get([$qualifiedKey, $table.'.public_id']);
             /** @var list<string> $pagePublicIds public_id is a non-null uuid column */
             $pagePublicIds = $pageRows->pluck('public_id')->all();
 
