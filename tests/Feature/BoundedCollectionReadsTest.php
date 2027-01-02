@@ -169,6 +169,22 @@ it('accepts a page of one row and restores the production size afterwards', func
     expect(ActivityPageService::maxRows())->toBe(1000);
 });
 
+it('reads a bound test page size and rejects a bound size below one row', function (): void {
+    ActivityPageService::overrideMaxRowsForTests(null);
+    app()->instance(ActivityPageService::class.'.maxRows', 2);
+
+    expect(ActivityPageService::maxRows())->toBe(2);
+
+    app()->instance(ActivityPageService::class.'.maxRows', 0);
+
+    expect(fn () => ActivityPageService::maxRows())
+        ->toThrow(InvalidArgumentException::class, 'A page holds at least one row.');
+
+    app()->forgetInstance(ActivityPageService::class.'.maxRows');
+
+    expect(ActivityPageService::maxRows())->toBe(1000);
+});
+
 it('drops the held-row snapshot after a product anonymiser run', function (): void {
     boundedActivity(['causer_type' => AuthenticatableRecord::class, 'causer_id' => '42']);
     bindPagingReplacementAnonymiser(changesHeldRow: false);
