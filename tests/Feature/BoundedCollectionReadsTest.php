@@ -1,0 +1,228 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Foundation\Testing\DatabaseMigrations;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use Qiick\Audit\Contracts\AuditAnonymiserContract;
+use Qiick\Audit\Data\AnonymisationReportData;
+use Qiick\Audit\Data\ErasureSubjectData;
+use Qiick\Audit\Erasure\AuditEraser;
+use Qiick\Audit\Erasure\ErasureReport;
+use Qiick\Audit\Models\Activity;
+use Qiick\Audit\Services\ActivityPageService;
+use Qiick\Audit\Services\RetentionPurgeService;
+use Qiick\Audit\Tests\Support\Models\AuthenticatableRecord;
+use Qiick\Audit\Tests\Support\PurgeClock;
+
+/*
+ * Growing audit collections are read in keyset pages. These tests shrink the
+ * page size so a decisive row sits past the first page, and they refuse any
+ * query that still loads the whole set.
+ */
+
+uses(DatabaseMigrations::class);
+
+const BOUNDED_PAGE_SIZE = 2;
+const ORGANISATION_PAGE_A = '0193a3b0-7c1d-7000-8000-0000000000a1';
+const ORGANISATION_PAGE_B = '0193a3b0-7c1d-7000-8000-0000000000b2';
+const ORGANISATION_PAGE_C = '0193a3b0-7c1d-7000-8000-0000000000c3';
+
+beforeEach(function (): void {
+    config()->set('auth.providers.users.model', AuthenticatableRecord::class);
+    config()->set('audit.retention.keep_latest', 0);
+    ActivityPageService::overrideMaxRowsForTests(BOUNDED_PAGE_SIZE);
+    PurgeClock::reset();
+});
+
+afterEach(function (): void {
+    ActivityPageService::overrideMaxRowsForTests(null);
+});
+
+/** @param  array<string, mixed>  $attributes */
+function boundedActivity(array $attributes = []): int
+{
+    return (int) DB::table('activity_log')->insertGetId([
+        'public_id' => (string) Str::uuid7(),
+        'log_name' => 'default',
+        'event' => 'updated',
+        'description' => 'ada@example.test signed in',
+        'created_at' => now('UTC')->subDays(800),
+        ...$attributes,
+    ]);
+}
+
+function bindPagingReplacementAnonymiser(bool $changesHeldRow): void
+{
+    app()->instance(AuditAnonymiserContract::class, new class($changesHeldRow) implements AuditAnonymiserContract
+    {
+        public function __construct(private readonly bool $changesHeldRow) {}
+
+        public function anonymise(ErasureSubjectData $subject): AnonymisationReportData
+        {
+            return new AnonymisationReportData(0);
+        }
+
+        public function anonymiseForErasure(Activity $activityModel, ErasureSubjectData $subject, array $publicIds, ?string $organisationId, string $mode, bool $isDryRun): ErasureReport
+        {
+            if (! $isDryRun) {
+                $rows = DB::table('activity_log')->where('is_erasure_record', false);
+
+                if (! $this->changesHeldRow) {
+                    $rows->where(function ($query): void {
+                        $query->whereNull('retain_until')->orWhere('retain_until', '<=', now('UTC'));
+                    });
+                }
+
+                $rows->update(['description' => 'scrubbed', 'anonymised_at' => now('UTC')]);
+
+                if (! $this->changesHeldRow) {
+                    DB::table('activity_log')->insert([
+                        'public_id' => (string) Str::uuid7(),
+                        'log_name' => 'default',
+                        'event' => 'updated',
+                        'description' => 'created during erasure',
+                        'personal_salt' => str_repeat('a', 32),
+                        'anonymised_at' => now('UTC'),
+                        'created_at' => now('UTC'),
+                    ]);
+                }
+            }
+
+            return new ErasureReport('qiick/laravel-audit', $mode, $isDryRun, []);
+        }
+
+        public function ownedRowsForExport(Activity $activityModel, ErasureSubjectData $subject, array $publicIds, ?string $organisationId): array
+        {
+            return [];
+        }
+    });
+    app()->forgetInstance(AuditEraser::class);
+}
+
+/** @param  list<string>  $unbounded */
+function listenForUnboundedSelects(array &$unbounded): void
+{
+    DB::listen(function (QueryExecuted $query) use (&$unbounded): void {
+        $sql = strtolower($query->sql);
+
+        if (! str_starts_with($sql, 'select')) {
+            return;
+        }
+
+        $readsGrowingSet = str_contains($sql, 'distinct')
+            || (str_contains($sql, 'retain_until') && str_contains($sql, 'activity_log'))
+            || (str_contains($sql, 'anonymised_at') && str_contains($sql, 'activity_log') && str_contains($sql, 'public_id'));
+
+        if ($readsGrowingSet && ! str_contains($sql, 'limit') && ! str_contains($sql, 'count(') && ! str_contains($sql, 'exists') && ! str_contains($sql, 'max(')) {
+            $unbounded[] = $query->sql;
+        }
+    });
+}
+
+it('pages distinct values and keeps a null log name in engine order', function (): void {
+    boundedActivity(['log_name' => 'alpha']);
+    boundedActivity(['log_name' => 'beta']);
+    boundedActivity(['log_name' => 'gamma']);
+    boundedActivity(['log_name' => null]);
+
+    $pages = iterator_to_array(ActivityPageService::distinctPages(DB::table('activity_log'), 'log_name'), false);
+    $values = array_merge(...$pages);
+
+    expect(max(array_map(count(...), $pages)))->toBeLessThanOrEqual(BOUNDED_PAGE_SIZE)
+        ->and($values)->toContain('alpha', 'beta', 'gamma', null)
+        ->and(count($pages))->toBeGreaterThan(1);
+});
+
+it('rejects a page size below one row', function (): void {
+    expect(fn () => ActivityPageService::overrideMaxRowsForTests(0))
+        ->toThrow(InvalidArgumentException::class, 'A page holds at least one row.');
+});
+
+it('still detects a held row changed past the first snapshot page', function (): void {
+    boundedActivity(['retain_until' => now('UTC')->addDay()]);
+    boundedActivity(['retain_until' => now('UTC')->addDay()]);
+    $heldPastFirstPage = boundedActivity(['retain_until' => now('UTC')->addDay(), 'description' => 'held last']);
+    bindPagingReplacementAnonymiser(changesHeldRow: true);
+
+    expect(fn () => app(AuditEraser::class)->erase('42', (string) Str::uuid(), AuditEraser::ANONYMISE))
+        ->toThrow(LogicException::class, 'The audit anonymiser changed or deleted a row under legal hold: the erasure was rolled back.')
+        ->and(DB::table('activity_log')->where('id', $heldPastFirstPage)->value('description'))->toBe('held last');
+});
+
+it('releases salts and records erasure for anonymised rows past the first page', function (): void {
+    foreach (range(1, 3) as $rowNumber) {
+        boundedActivity(['causer_type' => AuthenticatableRecord::class, 'causer_id' => '42']);
+    }
+
+    bindPagingReplacementAnonymiser(changesHeldRow: false);
+    $unbounded = [];
+    listenForUnboundedSelects($unbounded);
+
+    app(AuditEraser::class)->erase('42', (string) Str::uuid(), AuditEraser::ANONYMISE);
+
+    expect(DB::table('activity_log')->where('description', 'scrubbed')->whereNotNull('personal_salt')->exists())->toBeFalse()
+        ->and(DB::table('activity_log')->where('description', 'created during erasure')->whereNotNull('personal_salt')->exists())->toBeFalse()
+        ->and(DB::table('activity_log')->where('event', 'anonymised')->count())->toBe(1)
+        ->and($unbounded)->toBe([]);
+});
+
+it('seals and verifies every chain when partitions span more than one page', function (): void {
+    foreach ([ORGANISATION_PAGE_A, ORGANISATION_PAGE_B, ORGANISATION_PAGE_C] as $organisationId) {
+        boundedActivity([
+            'organisation_id' => $organisationId,
+            'chain_key' => $organisationId,
+            'created_at' => now('UTC')->subMinutes(10),
+        ]);
+    }
+
+    $unbounded = [];
+    listenForUnboundedSelects($unbounded);
+    $this->artisan('audit:seal')->assertSuccessful();
+    $this->artisan('audit:verify')->assertSuccessful();
+
+    expect(DB::table('activity_log')->whereNull('content_hash')->where('is_erasure_record', false)->count())->toBe(0)
+        ->and($unbounded)->toBe([]);
+});
+
+it('reports a historical gap that sits past the first evidence page', function (): void {
+    boundedActivity(['created_at' => now('UTC')->subDays(801), 'chain_key' => null]);
+    boundedActivity(['created_at' => now('UTC')->subDays(800), 'chain_key' => null]);
+    boundedActivity(['created_at' => now('UTC')->subDays(799), 'chain_key' => null]);
+    boundedActivity(['created_at' => now('UTC')->subDays(798), 'chain_key' => null]);
+    boundedActivity(['created_at' => now('UTC')->subDays(797), 'chain_key' => null]);
+    boundedActivity(['created_at' => now('UTC')->subDays(796), 'chain_key' => null]);
+    boundedActivity(['created_at' => now('UTC')->subDays(795), 'chain_key' => null]);
+    $this->artisan('audit:seal')->assertSuccessful();
+
+    $migration = require __DIR__.'/../../database/migrations/2026_12_27_000000_create_audit_chain_evidence_table.php';
+    $migration->down();
+    $ids = DB::table('activity_log')->orderBy('id')->pluck('id')->all();
+    DB::table('activity_log')->whereIn('id', [$ids[1], $ids[3], $ids[5]])->delete();
+    $migration->up();
+
+    expect(DB::table('audit_chain_evidence')->where('kind', 'historical-gap')->count())->toBe(3);
+
+    $report = Artisan::call('audit:verify');
+    $output = Artisan::output();
+
+    expect($report)->toBe(1)
+        ->and($output)->toContain('3 historical gaps');
+});
+
+it('purges a log whose name sits past the first distinct-name page', function (): void {
+    boundedActivity(['log_name' => 'alpha']);
+    boundedActivity(['log_name' => 'beta']);
+    $decisive = boundedActivity(['log_name' => 'zeta']);
+    $unbounded = [];
+    listenForUnboundedSelects($unbounded);
+
+    $result = RetentionPurgeService::fromConfig(config())->purge(365);
+
+    expect($result->generalRows)->toBe(3)
+        ->and(DB::table('activity_log')->where('id', $decisive)->exists())->toBeFalse()
+        ->and($unbounded)->toBe([]);
+});

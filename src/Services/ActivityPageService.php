@@ -7,7 +7,9 @@ namespace Qiick\Audit\Services;
 use Generator;
 use Illuminate\Database\MySqlConnection;
 use Illuminate\Database\Query\Builder;
+use InvalidArgumentException;
 use Qiick\Audit\Anonymisation\AuditRowBytesExpression;
+use Qiick\Audit\Models\Activity;
 use stdClass;
 
 /**
@@ -20,13 +22,49 @@ use stdClass;
 final class ActivityPageService
 {
     /**
+     * Test-only page size. Bound in the container so Octane workers do not
+     * keep a static override after the test request ends.
+     */
+    private const string MAX_ROWS_BINDING = self::class.'.maxRows';
+
+    /**
      * The limits are methods because the mutation gate can only prove executed lines.
      *
      * @return positive-int
      */
     public static function maxRows(): int
     {
-        return 1000;
+        if (! app()->bound(self::MAX_ROWS_BINDING)) {
+            return 1000;
+        }
+
+        /** @var positive-int $maxRows */
+        $maxRows = app(self::MAX_ROWS_BINDING);
+
+        return $maxRows;
+    }
+
+    /**
+     * Lets a focused test force several pages without inserting a thousand rows.
+     * Production never calls this; the default stays 1,000.
+     *
+     * @internal
+     *
+     * @param  positive-int|null  $maxRows
+     */
+    public static function overrideMaxRowsForTests(?int $maxRows): void
+    {
+        if ($maxRows !== null && $maxRows < 1) {
+            throw new InvalidArgumentException('A page holds at least one row.');
+        }
+
+        if ($maxRows === null) {
+            app()->forgetInstance(self::MAX_ROWS_BINDING);
+
+            return;
+        }
+
+        app()->instance(self::MAX_ROWS_BINDING, $maxRows);
     }
 
     public static function maxBytes(): int
@@ -116,6 +154,57 @@ final class ActivityPageService
 
         if ($pageKeys !== []) {
             yield $pageKeys;
+        }
+    }
+
+    /**
+     * Distinct values of one column, in the engine's ORDER BY order, one page
+     * at a time. Null sorts first on SQLite, MySQL and MariaDB, and last on
+     * PostgreSQL. lazyById cannot walk a nullable column.
+     *
+     * @return Generator<int, non-empty-list<string|null>>
+     */
+    public static function distinctPages(Builder $query, string $column): Generator
+    {
+        $pageSize = self::maxRows();
+        $nullsLast = Activity::newConfiguredModel()->getConnection()->getDriverName() === 'pgsql';
+        $hasNull = (clone $query)->whereNull($column)->exists();
+
+        if ($hasNull && ! $nullsLast) {
+            yield [null];
+        }
+
+        $lastValue = null;
+        $hasLastValue = false;
+
+        do {
+            $page = (clone $query)->whereNotNull($column)->select($column)->distinct()->orderBy($column)->limit($pageSize);
+
+            if ($hasLastValue) {
+                $page->where($column, '>', $lastValue);
+            }
+
+            $values = [];
+
+            foreach ($page->get([$column]) as $distinctRow) {
+                $value = $distinctRow->{$column};
+
+                if (! is_string($value)) {
+                    throw new InvalidArgumentException('A distinct page value must be a string.');
+                }
+
+                $values[] = $value;
+            }
+
+            if ($values !== []) {
+                yield $values;
+                $lastValue = $values[array_key_last($values)];
+                $hasLastValue = true;
+            }
+        } while (count($values) === $pageSize);
+
+        if ($hasNull && $nullsLast) {
+            yield [null];
         }
     }
 

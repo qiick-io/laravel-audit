@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Qiick\Audit\Services;
 
 use Closure;
+use Generator;
 use Illuminate\Cache\ArrayLock;
 use Illuminate\Cache\ArrayStore;
 use Illuminate\Cache\CacheManager;
@@ -552,14 +553,12 @@ final readonly class RetentionPurgeService
         $now = Carbon::now('UTC');
         $storedNow = $now->format($dateFormat);
         $securityCutoff = $now->copy()->subDays($this->securityRetentionDays)->format($dateFormat);
-        /** @var list<string|null> $logNames */
-        $logNames = $onlyLogName === null ? (clone $rows)->distinct()->orderBy('log_name')->pluck('log_name')->all() : [$onlyLogName];
         $passes = [];
         $expiryScopes = [];
         $capScopes = [];
         $contextScopes = [];
 
-        foreach ($logNames as $logName) {
+        foreach ($this->logNamesToPurge($rows, $onlyLogName) as $logName) {
             $policy = $this->policyFor($logName);
             $storedFloor = $now->copy()->subDays(max($minimumAgeInDays, $policy->minimumAgeDays))->format($dateFormat);
             $ageCutoff = $now->copy()->subDays(max($minimumAgeInDays, $policy->maxAgeDays))->format($dateFormat);
@@ -604,6 +603,26 @@ final readonly class RetentionPurgeService
         }
 
         return $passes;
+    }
+
+    /**
+     * Distinct stored log names, including a null name, in engine ORDER BY order.
+     *
+     * @return Generator<int, string|null>
+     */
+    private function logNamesToPurge(Builder $rows, ?string $onlyLogName): Generator
+    {
+        if ($onlyLogName !== null) {
+            yield $onlyLogName;
+
+            return;
+        }
+
+        foreach (ActivityPageService::distinctPages($rows, 'log_name') as $page) {
+            foreach ($page as $logName) {
+                yield $logName;
+            }
+        }
     }
 
     /**
