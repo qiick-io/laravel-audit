@@ -377,39 +377,34 @@ final class ActivityChainService
         $publicIds = array_unique(array_map(strtolower(...), $publicIds));
 
         $connection->transaction(function () use ($activity, $connection, $table, $hashes, $publicIds, $expires): void {
+            $rows = $connection->table($table)->whereIn('public_id', $publicIds)->orderBy('id')->lockForUpdate()->get(self::retentionColumns());
             $checkpoints = [];
-            $heldRows = 0;
 
-            foreach (array_chunk($publicIds, ActivityPageService::maxRows()) as $publicIdPage) {
-                $rows = $connection->table($table)->whereIn('public_id', $publicIdPage)->orderBy('id')->lockForUpdate()->get(self::retentionColumns());
-                $heldRows += $rows->count();
-
-                foreach ($rows as $row) {
-                    if ($row->chain_position === null || $row->content_hash === null) {
-                        throw new RuntimeException('Every activity row must be sealed before placing a legal hold.');
-                    }
-
-                    if (! self::hasAuthenticRetention($row, $hashes)) {
-                        throw new RuntimeException('Cannot place a legal hold on an activity row that failed retention verification.');
-                    }
-
-                    $partition = self::text($row->chain_key);
-
-                    if (! isset($checkpoints[$partition])) {
-                        $checkpoints[$partition] = self::requireCheckpoint($connection, $table, $partition, $hashes);
-                    }
-
-                    $current = $row->retain_until === null ? null : self::utc($row->retain_until);
-                    $row->retain_until = $activity->fromDateTime($current === null || $expires->isAfter($current) ? $expires : $current);
-                    $connection->table($table)->where('id', $row->id)->update([
-                        'retain_until' => $row->retain_until,
-                        'retention_digest' => $hashes->hash(self::retentionPayload($row)),
-                    ]);
-                }
+            if ($rows->count() !== count($publicIds)) {
+                throw new RuntimeException('One or more activity rows are unavailable for a legal hold.');
             }
 
-            if ($heldRows !== count($publicIds)) {
-                throw new RuntimeException('One or more activity rows are unavailable for a legal hold.');
+            foreach ($rows as $row) {
+                if ($row->chain_position === null || $row->content_hash === null) {
+                    throw new RuntimeException('Every activity row must be sealed before placing a legal hold.');
+                }
+
+                if (! self::hasAuthenticRetention($row, $hashes)) {
+                    throw new RuntimeException('Cannot place a legal hold on an activity row that failed retention verification.');
+                }
+
+                $partition = self::text($row->chain_key);
+
+                if (! isset($checkpoints[$partition])) {
+                    $checkpoints[$partition] = self::requireCheckpoint($connection, $table, $partition, $hashes);
+                }
+
+                $current = $row->retain_until === null ? null : self::utc($row->retain_until);
+                $row->retain_until = $activity->fromDateTime($current === null || $expires->isAfter($current) ? $expires : $current);
+                $connection->table($table)->where('id', $row->id)->update([
+                    'retain_until' => $row->retain_until,
+                    'retention_digest' => $hashes->hash(self::retentionPayload($row)),
+                ]);
             }
 
             foreach ($checkpoints as $partition => $checkpoint) {
@@ -777,6 +772,7 @@ final class ActivityChainService
         $hashes = ActivityHashService::fromConfig($config);
         // Missing rows of any log were protected at least until the longest minimum age.
         $longestRetentionFloor = $now->copy()->subDays(RetentionPurgeService::fromConfig($config)->securityRetentionDays);
+        // shortcut: the verify report maps grow with breaks, reviews and starts, upgrade when a partition can report more findings than fit in memory.
         $report = ['verified' => 0, 'gaps' => 0, 'historical_gaps' => 0, 'breaks' => [], 'reviews' => [], 'initialisations' => [], 'starts' => [], 'warnings' => []];
         $erasedRowDigests = $this->erasedRowDigests($connection, $table, $hashes, $report['breaks']);
 
@@ -1093,6 +1089,7 @@ final class ActivityChainService
         $logKey = $logName ?? "\0";
 
         if (! array_key_exists($logKey, $cutoffs)) {
+            // shortcut: keep_latest witnesses are bounded by the configured keep count, upgrade if that setting can exceed a safe page.
             $witnesses = self::withoutHistoricalRows($connection->table($table)->useWritePdo(), $table)
                 ->whereNotIn('chain_partition', array_keys($failedPartitions))->where('log_name', $logName)
                 ->whereNotNull('chain_position')->whereNotNull('content_hash')->where('is_erasure_record', false)
@@ -1124,6 +1121,7 @@ final class ActivityChainService
      */
     public static function blockedPartitions(ConnectionInterface $connection, string $table): array
     {
+        // shortcut: the blocked partition map grows with historical evidence, upgrade when the public return can no longer hold every partition.
         $partitions = [];
 
         foreach (ActivityPageService::distinctPages(self::evidence($connection, $table)->whereIn('kind', [self::HISTORICAL_BREAK, self::HISTORICAL_GAP, self::INITIALISATION]), 'chain_partition') as $page) {
@@ -1391,6 +1389,7 @@ final class ActivityChainService
      */
     private function erasedRowDigests(ConnectionInterface $connection, string $table, ActivityHashService $hashes, array &$breaks): array
     {
+        // shortcut: the erasure-proof digest map grows with erased public ids, upgrade when verification can no longer hold every proved row.
         $erasedRowDigests = [];
         $records = ActivityPageService::rows($connection->table($table)->useWritePdo()->where('is_erasure_record', true), self::personalColumns());
 

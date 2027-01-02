@@ -37,13 +37,6 @@ final class AuditEraser
 
     public const string ANONYMISE = 'anonymise';
 
-    /**
-     * Session table of the held-row snapshot. The erase set is the locked id
-     * list read once; the table keeps those digests without holding every
-     * full row in PHP, and without a schema migration.
-     */
-    private const string HELD_DIGEST_TABLE = 'audit_erasure_held_digests';
-
     public function __construct(private readonly AuditAnonymiserContract $anonymiser) {}
 
     /**
@@ -82,22 +75,12 @@ final class AuditEraser
                 // The shipped implementation locks only matching rows and releases their digests itself.
                 $shouldCheckReplacement = ! $dryRun && ! ($this->anonymiser instanceof ActivityAnonymiser);
                 $startedAt = Carbon::now('UTC');
+                $heldRowDigests = $shouldCheckReplacement ? $this->heldRowDigests($connection, $activityModel, $organisationId) : [];
+                $report = $this->anonymiser->anonymiseForErasure($activityModel, $subject, $publicIds, $organisationId, $mode, $dryRun);
 
-                try {
-                    if ($shouldCheckReplacement) {
-                        $this->snapshotHeldRowDigests($connection, $activityModel, $organisationId);
-                    }
-
-                    $report = $this->anonymiser->anonymiseForErasure($activityModel, $subject, $publicIds, $organisationId, $mode, $dryRun);
-
-                    if ($shouldCheckReplacement) {
-                        $this->assertHeldRowsUnchanged($connection, $activityModel);
-                        $this->releaseUnrecordedDigests($connection, $activityModel, $startedAt, $organisationId);
-                    }
-                } finally {
-                    if ($shouldCheckReplacement) {
-                        $this->dropHeldDigestSnapshot($activityModel);
-                    }
+                if ($shouldCheckReplacement) {
+                    $this->assertHeldRowsUnchanged($connection, $activityModel, $heldRowDigests, $startedAt, $organisationId);
+                    $this->releaseUnrecordedDigests($connection, $activityModel, $startedAt, $organisationId);
                 }
 
                 if (! $dryRun) {
@@ -114,73 +97,59 @@ final class AuditEraser
     }
 
     /**
-     * Rows under legal hold in the erasure scope, locked, as the anonymiser
-     * must leave them. The package anonymiser skips them itself; this guard
-     * holds a product replacement to the same rule.
+     * Digest of each row under legal hold in the erasure scope, as the
+     * anonymiser must leave it. The package anonymiser skips those rows
+     * itself; this guard holds a product replacement to the same rule.
      *
-     * The held ids are read once, locked and ordered, so later pages cannot
-     * pick up a hold committed after the snapshot started.
+     * @return array<int|string, string> digest of the whole row by id
      */
-    private function snapshotHeldRowDigests(ConnectionInterface $connection, Activity $activityModel, ?string $organisationId): void
+    private function heldRowDigests(ConnectionInterface $connection, Activity $activityModel, ?string $organisationId): array
     {
-        $this->prepareHeldDigestTable($connection, $activityModel);
-        $heldIds = $this->lockedEraseSetIds($this->heldRowsQuery($connection, $activityModel, $organisationId), $activityModel);
+        $qualifiedKey = $activityModel->getQualifiedKeyName();
+        // Read unlocked, then lock by primary key only: a locking range scan
+        // would block unrelated writers on InnoDB for the whole erasure.
+        // shortcut: the held id list is unbounded and kept in PHP, upgrade when legal holds can exceed worker memory.
+        $heldIds = $this->heldRowsQuery($connection, $activityModel, $organisationId)
+            ->useWritePdo()->orderBy($qualifiedKey)->pluck($activityModel->getKeyName())->all();
 
-        if ($heldIds === []) {
-            return;
-        }
-
-        foreach (array_chunk($heldIds, ActivityPageService::maxRows()) as $heldIdPage) {
-            foreach ($this->rowDigests($connection, $activityModel, $heldIdPage, shouldLock: true) as [$id, $digest]) {
-                $connection->table(self::HELD_DIGEST_TABLE)->insert(['id' => $id, 'digest' => $digest]);
-            }
-        }
+        return $this->rowDigests($connection, $activityModel, $heldIds, shouldLock: true);
     }
 
     /**
+     * @param  array<int|string, string>  $heldRowDigests
+     *
      * @throws LogicException rolling the erasure back, when a held row changed
+     *                        or a hold created after the snapshot was anonymised during the run
      */
-    private function assertHeldRowsUnchanged(ConnectionInterface $connection, Activity $activityModel): void
+    private function assertHeldRowsUnchanged(ConnectionInterface $connection, Activity $activityModel, array $heldRowDigests, Carbon $startedAt, ?string $organisationId): void
     {
-        $lastId = null;
+        foreach (array_chunk($heldRowDigests, ActivityPageService::maxRows(), true) as $heldRowDigestPage) {
+            $currentDigests = $this->rowDigests($connection, $activityModel, array_keys($heldRowDigestPage), shouldLock: false);
 
-        do {
-            $page = $connection->table(self::HELD_DIGEST_TABLE)->orderBy('id')->limit(ActivityPageService::maxRows());
-
-            if ($lastId !== null) {
-                $page->where('id', '>', $lastId);
-            }
-
-            $storedPairs = [];
-            $heldIds = [];
-
-            foreach ($page->get(['id', 'digest']) as $storedRow) {
-                $storedId = $storedRow->id;
-                $storedDigest = $storedRow->digest;
-
-                if (! is_numeric($storedId)) {
-                    throw new RuntimeException('The held-row snapshot stored an unreadable digest.');
-                }
-
-                if (! is_string($storedDigest)) {
-                    throw new RuntimeException('The held-row snapshot stored an unreadable digest.');
-                }
-
-                $heldIds[] = $storedId;
-                // String ids keep the later pair comparison independent of driver int/string types.
-                $storedPairs[] = [(string) $storedId, $storedDigest];
-            }
-
-            if ($storedPairs === []) {
-                return;
-            }
-
-            if ($this->rowDigests($connection, $activityModel, $heldIds, shouldLock: false) !== $storedPairs) {
+            if ($currentDigests !== $heldRowDigestPage) {
                 throw new LogicException('The audit anonymiser changed or deleted a row under legal hold: the erasure was rolled back.');
             }
+        }
 
-            $lastId = $heldIds[array_key_last($heldIds)];
-        } while (count($storedPairs) === ActivityPageService::maxRows());
+        $this->assertNoHoldAnonymisedAfterSnapshot($connection, $activityModel, $startedAt, $organisationId);
+    }
+
+    /**
+     * A hold placed after the unlocked snapshot is outside the digest map. If
+     * the replacement still anonymised it, the erasure must roll back.
+     *
+     * @throws LogicException rolling the erasure back, when a new hold was anonymised
+     */
+    private function assertNoHoldAnonymisedAfterSnapshot(ConnectionInterface $connection, Activity $activityModel, Carbon $startedAt, ?string $organisationId): void
+    {
+        $table = $activityModel->getTable();
+        $hasNewlyAnonymisedHold = $this->heldRowsQuery($connection, $activityModel, $organisationId)
+            ->where($table.'.anonymised_at', '>=', $activityModel->fromDateTime($startedAt))
+            ->useWritePdo()->limit(1)->exists();
+
+        if ($hasNewlyAnonymisedHold) {
+            throw new LogicException('The audit anonymiser changed or deleted a row under legal hold: the erasure was rolled back.');
+        }
     }
 
     /** @return Builder held rows of the erasure scope */
@@ -194,52 +163,23 @@ final class AuditEraser
     }
 
     /**
-     * One locked, ordered read of the erase-set ids. A later max() ceiling
-     * would be a new snapshot under repeatable read and could miss or add rows.
-     *
-     * @return list<int|string>
-     */
-    private function lockedEraseSetIds(Builder $rows, Activity $activityModel): array
-    {
-        $qualifiedKey = $activityModel->getQualifiedKeyName();
-
-        /** @var list<int|string> $ids */
-        $ids = $rows->orderBy($qualifiedKey)->lockForUpdate()->pluck($activityModel->getKeyName())->all();
-
-        return $ids;
-    }
-
-    private function prepareHeldDigestTable(ConnectionInterface $connection, Activity $activityModel): void
-    {
-        $this->dropHeldDigestSnapshot($activityModel);
-        $connection->statement('create temporary table '.self::HELD_DIGEST_TABLE.' (id bigint primary key, digest varchar(64) not null)');
-    }
-
-    private function dropHeldDigestSnapshot(Activity $activityModel): void
-    {
-        // DROP TABLE without TEMPORARY commits the open transaction on MySQL and MariaDB.
-        $driverName = $activityModel->getConnection()->getDriverName();
-        $drop = ($driverName === 'mysql' || $driverName === 'mariadb')
-            ? 'drop temporary table if exists '
-            : 'drop table if exists ';
-        $activityModel->getConnection()->statement($drop.self::HELD_DIGEST_TABLE);
-    }
-
-    /**
      * Digests instead of rows: the held rows of an organisation may not fit in memory.
      *
+     * shortcut: the id => digest map stays in PHP for the erasure transaction, upgrade to a bounded digest store once holds can exceed memory.
+     *
      * @param  array<mixed>  $ids  in ascending order
-     * @return list<array{0: string, 1: string}>
+     * @return array<int|string, string>
      */
     private function rowDigests(ConnectionInterface $connection, Activity $activityModel, array $ids, bool $shouldLock): array
     {
         $table = $activityModel->getTable();
+        $qualifiedKey = $activityModel->getQualifiedKeyName();
         $columns = $activityModel->getConnection()->getSchemaBuilder()->getColumnListing($table);
-        $pairs = [];
+        $digests = [];
 
         foreach (array_chunk($ids, ActivityPageService::maxRows()) as $chunkIds) {
-            foreach (ActivityPageService::idPages($connection->table($table)->whereIn($activityModel->getQualifiedKeyName(), $chunkIds), $columns) as $pageIds) {
-                $rows = $connection->table($table)->whereIn($activityModel->getQualifiedKeyName(), $pageIds)->orderBy($activityModel->getQualifiedKeyName())
+            foreach (ActivityPageService::idPages($connection->table($table)->whereIn($qualifiedKey, $chunkIds), $columns) as $pageIds) {
+                $rows = $connection->table($table)->whereIn($qualifiedKey, $pageIds)->orderBy($qualifiedKey)
                     ->when($shouldLock, fn (Builder $query) => $query->lockForUpdate())->get();
 
                 foreach ($rows as $row) {
@@ -249,13 +189,13 @@ final class AuditEraser
                         throw new RuntimeException('An audit row id could not be read for the held-row snapshot.');
                     }
 
-                    // String ids keep snapshot and verification pairs comparable across drivers.
-                    $pairs[] = [(string) $id, hash('sha256', serialize($row))];
+                    // String ids keep snapshot and verification maps comparable across drivers.
+                    $digests[(string) $id] = hash('sha256', serialize($row));
                 }
             }
         }
 
-        return $pairs;
+        return $digests;
     }
 
     /**
@@ -271,14 +211,18 @@ final class AuditEraser
         $releasedRows = $connection->table($table)
             ->where($table.'.anonymised_at', '>=', $activityModel->fromDateTime($startedAt))
             ->when($organisationId !== null, fn (Builder $query) => $query->where($table.'.organisation_id', $organisationId));
-        $releasedIds = $this->lockedEraseSetIds($releasedRows, $activityModel);
+        // Read unlocked, then lock by primary key only: a locking range scan
+        // would block unrelated writers on InnoDB for the whole erasure.
+        // shortcut: the released id list is unbounded and kept in PHP, upgrade when one erasure can anonymise more rows than fit in memory.
+        /** @var list<int|string> $releasedIds */
+        $releasedIds = $releasedRows->useWritePdo()->orderBy($qualifiedKey)->pluck($activityModel->getKeyName())->all();
 
         if ($releasedIds === []) {
             return;
         }
 
         foreach (array_chunk($releasedIds, ActivityPageService::maxRows()) as $releasedIdPage) {
-            $pageRows = $connection->table($table)->whereIn($qualifiedKey, $releasedIdPage)->orderBy($qualifiedKey)->get([$qualifiedKey, $table.'.public_id']);
+            $pageRows = $connection->table($table)->whereIn($qualifiedKey, $releasedIdPage)->orderBy($qualifiedKey)->lockForUpdate()->get([$qualifiedKey, $table.'.public_id']);
             /** @var list<string> $pagePublicIds public_id is a non-null uuid column */
             $pagePublicIds = $pageRows->pluck('public_id')->all();
 
