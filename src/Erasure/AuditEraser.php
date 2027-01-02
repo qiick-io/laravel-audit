@@ -137,7 +137,7 @@ final class AuditEraser
         // Read unlocked, then lock by primary key only: a locking range scan
         // would block unrelated writers on InnoDB for the whole erasure.
         foreach ($this->heldIdPages($heldRows, $qualifiedKey, $activityModel) as $heldIds) {
-            foreach ($this->rowDigests($connection, $activityModel, $heldIds, shouldLock: true) as $id => $digest) {
+            foreach ($this->rowDigests($connection, $activityModel, $heldIds, shouldLock: true) as [$id, $digest]) {
                 $connection->table(self::HELD_DIGEST_TABLE)->insert(['id' => $id, 'digest' => $digest]);
             }
         }
@@ -157,7 +157,8 @@ final class AuditEraser
                 $page->where('id', '>', $lastId);
             }
 
-            $storedDigests = [];
+            $storedPairs = [];
+            $heldIds = [];
 
             foreach ($page->get(['id', 'digest']) as $storedRow) {
                 $storedId = $storedRow->id;
@@ -171,22 +172,21 @@ final class AuditEraser
                     throw new RuntimeException('The held-row snapshot stored an unreadable digest.');
                 }
 
-                $storedDigests[(string) $storedId] = $storedDigest;
+                $heldIds[] = $storedId;
+                // String ids keep the later pair comparison independent of driver int/string types.
+                $storedPairs[] = [(string) $storedId, $storedDigest];
             }
 
-            if ($storedDigests === []) {
+            if ($storedPairs === []) {
                 return;
             }
 
-            $heldIds = array_keys($storedDigests);
-            $currentDigests = $this->rowDigests($connection, $activityModel, $heldIds, shouldLock: false);
-
-            if ($this->digestsByStringId($currentDigests) !== $this->digestsByStringId($storedDigests)) {
+            if ($this->rowDigests($connection, $activityModel, $heldIds, shouldLock: false) !== $storedPairs) {
                 throw new LogicException('The audit anonymiser changed or deleted a row under legal hold: the erasure was rolled back.');
             }
 
             $lastId = $heldIds[array_key_last($heldIds)];
-        } while (count($storedDigests) === ActivityPageService::maxRows());
+        } while (count($storedPairs) === ActivityPageService::maxRows());
     }
 
     /** @return Builder held rows of the erasure scope, without an id ceiling */
@@ -232,7 +232,8 @@ final class AuditEraser
     private function dropHeldDigestSnapshot(Activity $activityModel): void
     {
         // DROP TABLE without TEMPORARY commits the open transaction on MySQL and MariaDB.
-        $drop = in_array($activityModel->getConnection()->getDriverName(), ['mysql', 'mariadb'], true)
+        $driverName = $activityModel->getConnection()->getDriverName();
+        $drop = ($driverName === 'mysql' || $driverName === 'mariadb')
             ? 'drop temporary table if exists '
             : 'drop table if exists ';
         $activityModel->getConnection()->statement($drop.self::HELD_DIGEST_TABLE);
@@ -242,13 +243,13 @@ final class AuditEraser
      * Digests instead of rows: the held rows of an organisation may not fit in memory.
      *
      * @param  array<mixed>  $ids  in ascending order
-     * @return array<int|string, string>
+     * @return list<array{0: string, 1: string}>
      */
     private function rowDigests(ConnectionInterface $connection, Activity $activityModel, array $ids, bool $shouldLock): array
     {
         $table = $activityModel->getTable();
         $columns = $activityModel->getConnection()->getSchemaBuilder()->getColumnListing($table);
-        $digests = [];
+        $pairs = [];
 
         foreach (array_chunk($ids, ActivityPageService::maxRows()) as $chunkIds) {
             foreach (ActivityPageService::idPages($connection->table($table)->whereIn($activityModel->getQualifiedKeyName(), $chunkIds), $columns) as $pageIds) {
@@ -262,29 +263,13 @@ final class AuditEraser
                         throw new RuntimeException('An audit row id could not be read for the held-row snapshot.');
                     }
 
-                    $digests[(string) $id] = hash('sha256', serialize($row));
+                    // String ids keep snapshot and verification pairs comparable across drivers.
+                    $pairs[] = [(string) $id, hash('sha256', serialize($row))];
                 }
             }
         }
 
-        return $digests;
-    }
-
-    /**
-     * Drivers disagree on whether a bigint id is an int or a numeric string.
-     *
-     * @param  array<int|string, string>  $digests
-     * @return array<string, string>
-     */
-    private function digestsByStringId(array $digests): array
-    {
-        $normalised = [];
-
-        foreach ($digests as $id => $digest) {
-            $normalised[(string) $id] = $digest;
-        }
-
-        return $normalised;
+        return $pairs;
     }
 
     /**

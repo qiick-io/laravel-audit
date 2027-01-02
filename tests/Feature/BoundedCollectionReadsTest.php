@@ -179,6 +179,38 @@ it('drops the held-row snapshot after a product anonymiser run', function (): vo
     expect(fn () => DB::table('audit_erasure_held_digests')->count())->toThrow(QueryException::class);
 });
 
+it('replaces a leftover held-row snapshot before a product anonymiser run', function (): void {
+    boundedActivity(['causer_type' => AuthenticatableRecord::class, 'causer_id' => '42']);
+    bindPagingReplacementAnonymiser(changesHeldRow: false);
+    DB::statement('create temporary table audit_erasure_held_digests (id bigint primary key, digest varchar(64) not null)');
+
+    app(AuditEraser::class)->erase('42', (string) Str::uuid(), AuditEraser::ANONYMISE);
+
+    expect(fn () => DB::table('audit_erasure_held_digests')->count())->toThrow(QueryException::class);
+});
+
+it('verifies every held-row digest page when holds span more than one page', function (): void {
+    boundedActivity(['retain_until' => now('UTC')->addDay(), 'description' => 'held first']);
+    boundedActivity(['retain_until' => now('UTC')->addDay(), 'description' => 'held second']);
+    boundedActivity(['retain_until' => now('UTC')->addDay(), 'description' => 'held last']);
+    bindPagingReplacementAnonymiser(changesHeldRow: false);
+    $digestPageQueries = [];
+    DB::listen(function (QueryExecuted $query) use (&$digestPageQueries): void {
+        $sql = strtolower($query->sql);
+
+        if (str_starts_with($sql, 'select') && str_contains($sql, 'audit_erasure_held_digests')) {
+            $digestPageQueries[] = $sql;
+        }
+    });
+
+    app(AuditEraser::class)->erase('42', (string) Str::uuid(), AuditEraser::ANONYMISE);
+
+    expect($digestPageQueries)->toHaveCount(2)
+        ->and(collect($digestPageQueries)->every(fn (string $sql): bool => str_contains($sql, 'limit')))->toBeTrue()
+        ->and(collect($digestPageQueries)->contains(fn (string $sql): bool => str_contains($sql, '>')))->toBeTrue()
+        ->and(DB::table('activity_log')->where('description', 'like', 'held %')->whereNull('anonymised_at')->count())->toBe(3);
+});
+
 it('still detects a held row changed past the first snapshot page', function (): void {
     $firstHeld = boundedActivity(['retain_until' => now('UTC')->addDay(), 'description' => 'held first']);
     boundedActivity(['retain_until' => now('UTC')->addDay(), 'description' => 'held second']);
@@ -250,6 +282,54 @@ it('still rolls back when the scoped organisation hold is changed past the first
         ->and(DB::table('activity_log')->where('id', $heldPastFirstPage)->value('description'))->toBe('org hold last');
 });
 
+it('keeps the held-row snapshot inside the id ceiling taken before paging', function (): void {
+    boundedActivity(['retain_until' => now('UTC')->addDay(), 'description' => 'held first']);
+    boundedActivity(['retain_until' => now('UTC')->addDay(), 'description' => 'held second']);
+    boundedActivity(['retain_until' => now('UTC')->addDay(), 'description' => 'held last']);
+    $lateHold = (object) ['lateHoldId' => null];
+    $hasInsertedLateHold = false;
+    DB::listen(function (QueryExecuted $query) use ($lateHold, &$hasInsertedLateHold): void {
+        $sql = strtolower($query->sql);
+
+        if ($hasInsertedLateHold || ! str_contains($sql, 'max(') || ! str_contains($sql, 'retain_until')) {
+            return;
+        }
+
+        $hasInsertedLateHold = true;
+        $lateHold->lateHoldId = boundedActivity(['retain_until' => now('UTC')->addDay(), 'description' => 'held after ceiling']);
+    });
+    app()->instance(AuditAnonymiserContract::class, new class($lateHold) implements AuditAnonymiserContract
+    {
+        public function __construct(private readonly object $lateHold) {}
+
+        public function anonymise(ErasureSubjectData $subject): AnonymisationReportData
+        {
+            return new AnonymisationReportData(0);
+        }
+
+        public function anonymiseForErasure(Activity $activityModel, ErasureSubjectData $subject, array $publicIds, ?string $organisationId, string $mode, bool $isDryRun): ErasureReport
+        {
+            if (! $isDryRun && is_int($this->lateHold->lateHoldId)) {
+                DB::table('activity_log')->where('id', $this->lateHold->lateHoldId)->update(['description' => 'scrubbed', 'anonymised_at' => now('UTC')]);
+            }
+
+            return new ErasureReport('qiick/laravel-audit', $mode, $isDryRun, []);
+        }
+
+        public function ownedRowsForExport(Activity $activityModel, ErasureSubjectData $subject, array $publicIds, ?string $organisationId): array
+        {
+            return [];
+        }
+    });
+    app()->forgetInstance(AuditEraser::class);
+
+    app(AuditEraser::class)->erase('42', (string) Str::uuid(), AuditEraser::ANONYMISE);
+
+    expect($lateHold->lateHoldId)->toBeInt()
+        ->and(DB::table('activity_log')->where('id', $lateHold->lateHoldId)->value('description'))->toBe('scrubbed')
+        ->and(DB::table('activity_log')->where('description', 'like', 'held %')->whereNull('anonymised_at')->count())->toBe(3);
+});
+
 it('releases salts and records erasure for anonymised rows past the first page', function (): void {
     foreach (range(1, 3) as $rowNumber) {
         boundedActivity(['causer_type' => AuthenticatableRecord::class, 'causer_id' => '42']);
@@ -265,6 +345,36 @@ it('releases salts and records erasure for anonymised rows past the first page',
         ->and(DB::table('activity_log')->where('description', 'created during erasure')->whereNotNull('personal_salt')->exists())->toBeFalse()
         ->and(DB::table('activity_log')->where('event', 'anonymised')->count())->toBe(2)
         ->and($unbounded)->toBe([]);
+});
+
+it('releases salts only for anonymised rows inside the id ceiling taken before paging', function (): void {
+    foreach (range(1, 3) as $rowNumber) {
+        boundedActivity(['causer_type' => AuthenticatableRecord::class, 'causer_id' => '42']);
+    }
+
+    bindPagingReplacementAnonymiser(changesHeldRow: false);
+    $lateAnonymisedId = null;
+    $hasInsertedLateAnonymised = false;
+    DB::listen(function (QueryExecuted $query) use (&$lateAnonymisedId, &$hasInsertedLateAnonymised): void {
+        $sql = strtolower($query->sql);
+
+        if ($hasInsertedLateAnonymised || ! str_contains($sql, 'max(') || ! str_contains($sql, 'anonymised_at')) {
+            return;
+        }
+
+        $hasInsertedLateAnonymised = true;
+        $lateAnonymisedId = boundedActivity([
+            'description' => 'created after release ceiling',
+            'personal_salt' => str_repeat('b', 32),
+            'anonymised_at' => now('UTC'),
+        ]);
+    });
+
+    app(AuditEraser::class)->erase('42', (string) Str::uuid(), AuditEraser::ANONYMISE);
+
+    expect($lateAnonymisedId)->toBeInt()
+        ->and(DB::table('activity_log')->where('id', $lateAnonymisedId)->value('personal_salt'))->toBe(str_repeat('b', 32))
+        ->and(DB::table('activity_log')->where('description', 'created during erasure')->whereNotNull('personal_salt')->exists())->toBeFalse();
 });
 
 it('seals and verifies every chain when partitions span more than one page', function (): void {
