@@ -22,26 +22,32 @@ use stdClass;
 final class ActivityPageService
 {
     /**
-     * Test-only page size. Bound in the container so Octane workers do not
-     * keep a static override after the test request ends.
-     */
-    private const string MAX_ROWS_BINDING = self::class.'.maxRows';
-
-    /**
      * The limits are methods because the mutation gate can only prove executed lines.
      *
      * @return positive-int
      */
     public static function maxRows(): int
     {
-        if (! app()->bound(self::MAX_ROWS_BINDING)) {
+        if (! app()->bound(self::maxRowsBinding())) {
             return 1000;
         }
 
-        /** @var positive-int $maxRows */
-        $maxRows = app(self::MAX_ROWS_BINDING);
+        $maxRows = app(self::maxRowsBinding());
+
+        if (! is_int($maxRows) || $maxRows < 1) {
+            throw new InvalidArgumentException('A page holds at least one row.');
+        }
 
         return $maxRows;
+    }
+
+    /**
+     * Container key for the test-only page size. A method keeps the key on an
+     * executed line, which the mutation gate can score.
+     */
+    private static function maxRowsBinding(): string
+    {
+        return self::class.'.maxRows';
     }
 
     /**
@@ -59,12 +65,12 @@ final class ActivityPageService
         }
 
         if ($maxRows === null) {
-            app()->forgetInstance(self::MAX_ROWS_BINDING);
+            app()->forgetInstance(self::maxRowsBinding());
 
             return;
         }
 
-        app()->instance(self::MAX_ROWS_BINDING, $maxRows);
+        app()->instance(self::maxRowsBinding(), $maxRows);
     }
 
     public static function maxBytes(): int
@@ -186,9 +192,7 @@ final class ActivityPageService
 
             $values = [];
 
-            foreach ($page->get([$column]) as $distinctRow) {
-                $value = $distinctRow->{$column};
-
+            foreach ($page->pluck($column) as $value) {
                 if (! is_string($value)) {
                     throw new InvalidArgumentException('A distinct page value must be a string.');
                 }

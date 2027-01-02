@@ -125,7 +125,7 @@ final class AuditEraser
     {
         $this->prepareHeldDigestTable($connection, $activityModel);
         $heldRows = $this->heldRowsQuery($connection, $activityModel, $organisationId);
-        $qualifiedKey = $activityModel->getTable().'.'.$activityModel->getKeyName();
+        $qualifiedKey = $activityModel->getQualifiedKeyName();
         $ceiling = (clone $heldRows)->max($qualifiedKey);
 
         if ($ceiling === null) {
@@ -160,11 +160,18 @@ final class AuditEraser
             $storedDigests = [];
 
             foreach ($page->get(['id', 'digest']) as $storedRow) {
-                if ((! is_int($storedRow->id) && ! is_string($storedRow->id)) || ! is_string($storedRow->digest)) {
+                $storedId = $storedRow->id;
+                $storedDigest = $storedRow->digest;
+
+                if (! is_int($storedId) && ! is_string($storedId)) {
                     throw new RuntimeException('The held-row snapshot stored an unreadable digest.');
                 }
 
-                $storedDigests[$storedRow->id] = $storedRow->digest;
+                if (! is_string($storedDigest)) {
+                    throw new RuntimeException('The held-row snapshot stored an unreadable digest.');
+                }
+
+                $storedDigests[$storedId] = $storedDigest;
             }
 
             if ($storedDigests === []) {
@@ -219,13 +226,12 @@ final class AuditEraser
     private function prepareHeldDigestTable(ConnectionInterface $connection, Activity $activityModel): void
     {
         $this->dropHeldDigestSnapshot($activityModel);
-        $idType = $activityModel->getConnection()->getDriverName() === 'sqlite' ? 'integer' : 'bigint';
-        $connection->statement('create temporary table '.self::HELD_DIGEST_TABLE." (id {$idType} primary key, digest varchar(64) not null)");
+        $connection->statement('create temporary table '.self::HELD_DIGEST_TABLE.' (id bigint primary key, digest varchar(64) not null)');
     }
 
     private function dropHeldDigestSnapshot(Activity $activityModel): void
     {
-        // MySQL DROP TABLE would remove a permanent table of the same name.
+        // DROP TABLE without TEMPORARY commits the open transaction on MySQL and MariaDB.
         $drop = in_array($activityModel->getConnection()->getDriverName(), ['mysql', 'mariadb'], true)
             ? 'drop temporary table if exists '
             : 'drop table if exists ';
@@ -245,13 +251,17 @@ final class AuditEraser
         $digests = [];
 
         foreach (array_chunk($ids, ActivityPageService::maxRows()) as $chunkIds) {
-            foreach (ActivityPageService::idPages($connection->table($table)->whereIn($table.'.id', $chunkIds), $columns) as $pageIds) {
-                $rows = $connection->table($table)->whereIn($table.'.id', $pageIds)->orderBy($table.'.id')
+            foreach (ActivityPageService::idPages($connection->table($table)->whereIn($activityModel->getQualifiedKeyName(), $chunkIds), $columns) as $pageIds) {
+                $rows = $connection->table($table)->whereIn($activityModel->getQualifiedKeyName(), $pageIds)->orderBy($activityModel->getQualifiedKeyName())
                     ->when($shouldLock, fn (Builder $query) => $query->lockForUpdate())->get();
 
                 foreach ($rows as $row) {
-                    /** @var int|string $id */
                     $id = $row->id;
+
+                    if (! is_int($id) && ! is_string($id)) {
+                        throw new RuntimeException('An audit row id could not be read for the held-row snapshot.');
+                    }
+
                     $digests[$id] = hash('sha256', serialize($row));
                 }
             }
@@ -286,7 +296,7 @@ final class AuditEraser
     private function releaseUnrecordedDigests(ConnectionInterface $connection, Activity $activityModel, Carbon $startedAt, ?string $organisationId): void
     {
         $table = $activityModel->getTable();
-        $qualifiedKey = $table.'.'.$activityModel->getKeyName();
+        $qualifiedKey = $activityModel->getQualifiedKeyName();
         $releasedRows = $connection->table($table)
             ->where($table.'.anonymised_at', '>=', $activityModel->fromDateTime($startedAt))
             ->when($organisationId !== null, fn (Builder $query) => $query->where($table.'.organisation_id', $organisationId));
@@ -297,29 +307,15 @@ final class AuditEraser
         }
 
         $releasedRows->where($qualifiedKey, '<=', $ceiling);
-        $pendingPublicIds = [];
 
         foreach ($this->heldIdPages($releasedRows, $qualifiedKey, $activityModel) as $releasedIds) {
             $pageRows = $connection->table($table)->whereIn($qualifiedKey, $releasedIds)->orderBy($qualifiedKey)->get([$qualifiedKey, $table.'.public_id']);
             /** @var list<string> $pagePublicIds public_id is a non-null uuid column */
             $pagePublicIds = $pageRows->pluck('public_id')->all();
 
-            if ($pagePublicIds === []) {
-                continue;
-            }
-
             // By primary key: an update filtered on unindexed columns would lock every scanned row on InnoDB.
             $connection->table($table)->whereIn($qualifiedKey, $pageRows->pluck('id')->all())->update(['personal_salt' => null]);
-            array_push($pendingPublicIds, ...$pagePublicIds);
-
-            while (count($pendingPublicIds) >= ActivityChainService::ERASED_ROWS_PER_RECORD) {
-                $proofPublicIds = array_splice($pendingPublicIds, 0, ActivityChainService::ERASED_ROWS_PER_RECORD);
-                ActivityChainService::recordErasure($connection, $table, app(ConfigRepository::class), $proofPublicIds, $organisationId);
-            }
-        }
-
-        if ($pendingPublicIds !== []) {
-            ActivityChainService::recordErasure($connection, $table, app(ConfigRepository::class), $pendingPublicIds, $organisationId);
+            ActivityChainService::recordErasure($connection, $table, app(ConfigRepository::class), $pagePublicIds, $organisationId);
         }
     }
 

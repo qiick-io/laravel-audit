@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
@@ -55,11 +56,11 @@ function boundedActivity(array $attributes = []): int
     ]);
 }
 
-function bindPagingReplacementAnonymiser(bool $changesHeldRow): void
+function bindPagingReplacementAnonymiser(bool $changesHeldRow, ?int $changedHeldId = null): void
 {
-    app()->instance(AuditAnonymiserContract::class, new class($changesHeldRow) implements AuditAnonymiserContract
+    app()->instance(AuditAnonymiserContract::class, new class($changesHeldRow, $changedHeldId) implements AuditAnonymiserContract
     {
-        public function __construct(private readonly bool $changesHeldRow) {}
+        public function __construct(private readonly bool $changesHeldRow, private readonly ?int $changedHeldId) {}
 
         public function anonymise(ErasureSubjectData $subject): AnonymisationReportData
         {
@@ -71,7 +72,12 @@ function bindPagingReplacementAnonymiser(bool $changesHeldRow): void
             if (! $isDryRun) {
                 $rows = DB::table('activity_log')->where('is_erasure_record', false);
 
-                if (! $this->changesHeldRow) {
+                if ($this->changedHeldId !== null) {
+                    DB::table('activity_log')->where('id', $this->changedHeldId)->update(['description' => 'scrubbed', 'anonymised_at' => now('UTC')]);
+                    $rows->where(function ($query): void {
+                        $query->whereNull('retain_until')->orWhere('retain_until', '<=', now('UTC'));
+                    });
+                } elseif (! $this->changesHeldRow) {
                     $rows->where(function ($query): void {
                         $query->whereNull('retain_until')->orWhere('retain_until', '<=', now('UTC'));
                     });
@@ -130,11 +136,19 @@ it('pages distinct values and keeps a null log name in engine order', function (
     boundedActivity(['log_name' => null]);
 
     $pages = iterator_to_array(ActivityPageService::distinctPages(DB::table('activity_log'), 'log_name'), false);
-    $values = array_merge(...$pages);
 
-    expect(max(array_map(count(...), $pages)))->toBeLessThanOrEqual(BOUNDED_PAGE_SIZE)
-        ->and($values)->toContain('alpha', 'beta', 'gamma', null)
-        ->and(count($pages))->toBeGreaterThan(1);
+    expect($pages)->toBe([[null], ['alpha', 'beta'], ['gamma']])
+        ->and(max(array_map(count(...), $pages)))->toBeLessThanOrEqual(BOUNDED_PAGE_SIZE);
+});
+
+it('pages distinct values without inventing a null name', function (): void {
+    boundedActivity(['log_name' => 'alpha']);
+    boundedActivity(['log_name' => 'beta']);
+    boundedActivity(['log_name' => 'gamma']);
+
+    $pages = iterator_to_array(ActivityPageService::distinctPages(DB::table('activity_log'), 'log_name'), false);
+
+    expect($pages)->toBe([['alpha', 'beta'], ['gamma']]);
 });
 
 it('rejects a page size below one row', function (): void {
@@ -142,15 +156,94 @@ it('rejects a page size below one row', function (): void {
         ->toThrow(InvalidArgumentException::class, 'A page holds at least one row.');
 });
 
+it('accepts a page of one row and restores the production size afterwards', function (): void {
+    ActivityPageService::overrideMaxRowsForTests(1);
+
+    expect(ActivityPageService::maxRows())->toBe(1);
+
+    ActivityPageService::overrideMaxRowsForTests(null);
+
+    expect(ActivityPageService::maxRows())->toBe(1000);
+});
+
+it('drops the held-row snapshot after a product anonymiser run', function (): void {
+    boundedActivity(['causer_type' => AuthenticatableRecord::class, 'causer_id' => '42']);
+    bindPagingReplacementAnonymiser(changesHeldRow: false);
+
+    app(AuditEraser::class)->erase('42', (string) Str::uuid(), AuditEraser::ANONYMISE);
+
+    expect(fn () => DB::table('audit_erasure_held_digests')->count())->toThrow(QueryException::class);
+});
+
 it('still detects a held row changed past the first snapshot page', function (): void {
-    boundedActivity(['retain_until' => now('UTC')->addDay()]);
-    boundedActivity(['retain_until' => now('UTC')->addDay()]);
+    $firstHeld = boundedActivity(['retain_until' => now('UTC')->addDay(), 'description' => 'held first']);
+    boundedActivity(['retain_until' => now('UTC')->addDay(), 'description' => 'held second']);
     $heldPastFirstPage = boundedActivity(['retain_until' => now('UTC')->addDay(), 'description' => 'held last']);
+    bindPagingReplacementAnonymiser(changesHeldRow: false, changedHeldId: $heldPastFirstPage);
+    $digestPageQueries = [];
+    DB::listen(function (QueryExecuted $query) use (&$digestPageQueries): void {
+        $sql = strtolower($query->sql);
+
+        if (str_starts_with($sql, 'select') && str_contains($sql, 'audit_erasure_held_digests')) {
+            $digestPageQueries[] = $sql;
+        }
+    });
+
+    expect(ActivityPageService::maxRows())->toBe(BOUNDED_PAGE_SIZE)
+        ->and(fn () => app(AuditEraser::class)->erase('42', (string) Str::uuid(), AuditEraser::ANONYMISE))
+        ->toThrow(LogicException::class, 'The audit anonymiser changed or deleted a row under legal hold: the erasure was rolled back.')
+        ->and(DB::table('activity_log')->where('id', $firstHeld)->value('description'))->toBe('held first')
+        ->and(DB::table('activity_log')->where('id', $heldPastFirstPage)->value('description'))->toBe('held last')
+        ->and($digestPageQueries)->not->toBeEmpty()
+        ->and(collect($digestPageQueries)->every(fn (string $sql): bool => str_contains($sql, 'limit')))->toBeTrue()
+        ->and(collect($digestPageQueries)->contains(fn (string $sql): bool => str_contains($sql, '>') || str_contains($sql, 'id >')))->toBeTrue();
+});
+
+it('does not treat another organisation hold as part of a scoped replacement check', function (): void {
+    $otherOrganisation = '0193a3b0-7c1d-7000-8000-0000000000d4';
+    boundedActivity([
+        'organisation_id' => ORGANISATION_PAGE_A,
+        'chain_key' => ORGANISATION_PAGE_A,
+        'causer_type' => AuthenticatableRecord::class,
+        'causer_id' => '42',
+    ]);
+    $otherHeld = boundedActivity([
+        'organisation_id' => $otherOrganisation,
+        'chain_key' => $otherOrganisation,
+        'retain_until' => now('UTC')->addDay(),
+        'description' => 'other organisation hold',
+    ]);
     bindPagingReplacementAnonymiser(changesHeldRow: true);
 
-    expect(fn () => app(AuditEraser::class)->erase('42', (string) Str::uuid(), AuditEraser::ANONYMISE))
+    app(AuditEraser::class)->erase('42', (string) Str::uuid(), AuditEraser::ANONYMISE, organisationId: ORGANISATION_PAGE_A);
+
+    expect(DB::table('activity_log')->where('id', $otherHeld)->value('description'))->toBe('scrubbed');
+});
+
+it('still rolls back when the scoped organisation hold is changed past the first page', function (): void {
+    boundedActivity([
+        'organisation_id' => ORGANISATION_PAGE_A,
+        'chain_key' => ORGANISATION_PAGE_A,
+        'retain_until' => now('UTC')->addDay(),
+        'description' => 'org hold first',
+    ]);
+    boundedActivity([
+        'organisation_id' => ORGANISATION_PAGE_A,
+        'chain_key' => ORGANISATION_PAGE_A,
+        'retain_until' => now('UTC')->addDay(),
+        'description' => 'org hold second',
+    ]);
+    $heldPastFirstPage = boundedActivity([
+        'organisation_id' => ORGANISATION_PAGE_A,
+        'chain_key' => ORGANISATION_PAGE_A,
+        'retain_until' => now('UTC')->addDay(),
+        'description' => 'org hold last',
+    ]);
+    bindPagingReplacementAnonymiser(changesHeldRow: false, changedHeldId: $heldPastFirstPage);
+
+    expect(fn () => app(AuditEraser::class)->erase('42', (string) Str::uuid(), AuditEraser::ANONYMISE, organisationId: ORGANISATION_PAGE_A))
         ->toThrow(LogicException::class, 'The audit anonymiser changed or deleted a row under legal hold: the erasure was rolled back.')
-        ->and(DB::table('activity_log')->where('id', $heldPastFirstPage)->value('description'))->toBe('held last');
+        ->and(DB::table('activity_log')->where('id', $heldPastFirstPage)->value('description'))->toBe('org hold last');
 });
 
 it('releases salts and records erasure for anonymised rows past the first page', function (): void {
@@ -166,7 +259,7 @@ it('releases salts and records erasure for anonymised rows past the first page',
 
     expect(DB::table('activity_log')->where('description', 'scrubbed')->whereNotNull('personal_salt')->exists())->toBeFalse()
         ->and(DB::table('activity_log')->where('description', 'created during erasure')->whereNotNull('personal_salt')->exists())->toBeFalse()
-        ->and(DB::table('activity_log')->where('event', 'anonymised')->count())->toBe(1)
+        ->and(DB::table('activity_log')->where('event', 'anonymised')->count())->toBe(2)
         ->and($unbounded)->toBe([]);
 });
 
